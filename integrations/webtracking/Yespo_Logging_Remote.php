@@ -132,7 +132,7 @@ class Yespo_Logging_Remote
     //added in start() of Yespo_Web_Push class
     public static function get_web_push_script_success($responseBody, $statusCode)
     {
-        $message = "GET_WEB_PUSH_DOMAIN_SUCCESS";
+        $message = "GET_WEB_PUSH_SCRIPT_SUCCESS";
         $log_level = "INFO";
         $data = self::get_data(null, $responseBody, $statusCode);
 
@@ -144,7 +144,7 @@ class Yespo_Logging_Remote
     //added in start() of Yespo_Web_Push class
     public static function get_web_push_script_error($errorMessage, $responseBody, $statusCode)
     {
-        $message = "GET_WEB_PUSH_DOMAIN_FAILED";
+        $message = "GET_WEB_PUSH_SCRIPT_FAILED";
         $log_level = "ERROR";
         $data = self::get_data(null, $responseBody, $statusCode);
 
@@ -352,6 +352,30 @@ class Yespo_Logging_Remote
         else if($response_body && $code < 199 || $code > 299) self::data_sync_error($code);
     }
 
+    //added in enable_app_inbox() of Yespo_Web_Tracking_Script_Configuration class
+    public static function set_app_inbox_enable()
+    {
+        $message = "APP_INBOX_ENABLED";
+        $log_level = "INFO";
+        $data = self::get_data();
+
+        //(new \Yespo\Integrations\Webtracking\Yespo_Logger())->write_to_file('200', self::generate_json($message, $log_level, $data), 'set app inbox enable');
+
+        return self::send_curl_request(self::generate_json($message, $log_level, $data));
+    }
+
+    //added in disable_app_inbox() of Yespo_Web_Tracking_Script_Configuration class
+    public static function set_app_inbox_disable()
+    {
+        $message = "APP_INBOX_DISABLED";
+        $log_level = "INFO";
+        $data = self::get_data();
+
+        //(new \Yespo\Integrations\Webtracking\Yespo_Logger())->write_to_file('200', self::generate_json($message, $log_level, $data), 'set app inbox disable');
+
+        return self::send_curl_request(self::generate_json($message, $log_level, $data));
+    }
+
     /***
      * Private methods
      ***/
@@ -385,7 +409,7 @@ class Yespo_Logging_Remote
         $orgId = self::get_orgid();
         return [
             'orgId'   => intval($orgId),
-            'typeCMS'  => 'Wordpress',
+            'typeCMS'  => 'Wooсommerce',
             'errorMessage' => $errorMessage,
             'data'    => $data,
             'message' => $message,

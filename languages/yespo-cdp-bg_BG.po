@@ -147,3 +147,15 @@ msgstr "Моля, свържете се с поддръжката"
 #: integrations/esputnik/Yespo_Localization.php:47
 msgid "Unable to install Web Push script."
 msgstr "Неуспешно инсталиране на web push скрипта."
+
+#: integrations/esputnik/Yespo_Localization.php:61
+msgid "App Inbox is a communication channel that allows you to deliver rich, personalized content to users directly on your mobile app or website."
+msgstr "App Inbox е комуникационен канал, който ви позволява да доставяте богато и персонализирано съдържание на потребителите директно във вашето мобилно приложение или уебсайт."
+
+#: integrations/esputnik/Yespo_Localization.php:62
+msgid "Enable"
+msgstr "Активиране"
+
+#: integrations/esputnik/Yespo_Localization.php:63
+msgid "Disable"
+msgstr "Деактивиране"

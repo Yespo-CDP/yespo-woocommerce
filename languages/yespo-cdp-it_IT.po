@@ -1,0 +1,161 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: TODO 1.0.0\n"
+"Report-Msgid-Bugs-To: http://wordpress.org/plugins/yespo\n"
+"POT-Creation-Date: 2020-05-21 19:28+0200\n"
+"PO-Revision-Date: 2024-06-03 16:36+0300\n"
+"Last-Translator: \n"
+"Language-Team: LANGUAGE <translations@example.com >\n"
+"Language: bg_BG\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<12 || n%100>14) ? 1 : 2);\n"
+"X-Generator: Poedit 3.4.4\n"
+"X-Poedit-KeywordsList: __;_e;_n;_x;esc_html_e;esc_html__;esc_attr_e;esc_attr__;_ex:1,2c;_nx:4c,1,2;_nx_noop:4c,1,2;_x:1,2c;_n:1,2\n"
+"X-Poedit-Basepath: ..\n"
+"X-Poedit-SearchPathExcluded-11: *.js\n"
+"X-Poedit-SearchPath-0: .\n"
+"X-Poedit-SearchPathExcluded-0: node_modules\n"
+"X-Poedit-SearchPathExcluded-1: vendor\n"
+
+#: backend/views/settings.php:7
+msgid "My account"
+msgstr "Il mio conto"
+
+#: backend/views/settings.php:13
+msgid "Data synchronization"
+msgstr "Sincronizzazione dei dati"
+
+#: backend/views/settings.php:14
+msgid "Synchronize contacts and orders for subsequent analysis and efficient data utilization using Yespo marketing automation tools"
+msgstr "Sincronizza contatti e ordini per ulteriori analisi e un utilizzo efficace dei dati con gli strumenti di automazione marketing Yespo"
+
+#: functions/functions.php:21
+msgid "Customers"
+msgstr "Clienti"
+
+#: functions/functions.php:22
+msgid "Orders"
+msgstr "Ordini"
+
+#: functions/functions.php:23
+msgid "Synchronized"
+msgstr "Sincronizzato"
+
+#: functions/functions.php:24
+msgid "Failed"
+msgstr "Fallito"
+
+#: functions/functions.php:25
+msgid "Total"
+msgstr "Totale"
+
+#: backend/views/settings.php:27
+msgid "API Key"
+msgstr "Chiave API"
+
+#: backend/views/settings.php:33
+msgid "The API key to connect the account can be received by the"
+msgstr "Puoi ottenere la chiave API per collegare il tuo account al seguente"
+
+#: backend/views/settings.php:33
+msgid "link"
+msgstr "link"
+
+#: backend/views/settings.php:39
+msgid "Synchronize"
+msgstr "Sincronizzare"
+
+#: backend/views/settings.php:51
+msgid "Invalid API key"
+msgstr "Chiave API non valida"
+
+#: backend/views/settings.php:56
+msgid "The first data export will take some time; it will happen in the background, and it is not necessary to stay on the page"
+msgstr "Il primo esport dei dati richiederà del tempo; verrà eseguito in background e non è necessario rimanere sulla pagina"
+
+#: backend/views/settings.php:61
+msgid "Synchronization progress"
+msgstr "Avanzamento della sincronizzazione"
+
+#: backend/views/settings.php:64
+msgid "Pause"
+msgstr "Pausa"
+
+#: backend/views/settings.php:65
+msgid "Pause synchronization. Are you sure you want to pause synchronization?"
+msgstr "Metti in pausa la sincronizzazione. Sei sicuro di voler mettere in pausa la sincronizzazione?"
+
+#: backend/views/settings.php:66
+msgid "Cancel"
+msgstr "Cancellare"
+
+#: backend/views/settings.php:73
+msgid "The synchronization process has been paused; you can resume it from the moment of pausing without losing the previous progress"
+msgstr "Il processo di sincronizzazione è stato messo in pausa; è possibile riprenderlo dal momento in cui è stato interrotto senza perdere i progressi precedenti"
+
+#: backend/views/settings.php:78
+msgid "Resume"
+msgstr "Riprendere"
+
+#: backend/views/settings.php:83
+msgid "Some error have occurred. Try to resume synchronization. If it doesn’t help, contact Support"
+msgstr "Si è verificato un errore. Prova a riprendere la sincronizzazione. Se il problema persiste, contatta l'assistenza"
+
+#: backend/views/settings.php:361
+msgid "Invalid API key. Please delete the plugin and start the configuration from scratch using a valid API key. No data will be lost."
+msgstr "Chiave API non valida. Rimuovi il plugin e riavvia la configurazione utilizzando una chiave API valida. I dati non andranno persi."
+
+#: backend/views/settings.php:362
+msgid "Outgoing activity on the server is blocked. Please contact your provider to resolve this issue. Data synchronization will automatically be resumed without any data loss once the issue is resolved."
+msgstr "L’attività in uscita del server è bloccata. Contatta il tuo provider di hosting. La sincronizzazione dei dati riprenderà automaticamente senza perdita di dati dopo la risoluzione del problema. Ricarica la pagina per vedere lo stato attuale."
+
+
+#: backend/views/settings.php:86
+msgid "Contact Support"
+msgstr "Contatta il supporto"
+
+#: backend/views/settings.php:87
+msgid "Data is successfully synchronized"
+msgstr "Dati sincronizzati con successo"
+
+#: integrations/esputnik/Yespo_Localization.php:87
+msgid "Web tracking is successfully configured"
+msgstr "Il tracciamento web è stato configurato con successo"
+
+#: backend/views/settings.php:89
+msgid "Data synchronization has started"
+msgstr "La sincronizzazione dei dati è iniziata"
+
+#: integrations/esputnik/Yespo_Localization.php:19
+msgid "Web push is successfully configured. Manage notifications in your Yespo account."
+msgstr "Web Push è stato configurato con successo. Gestisci le notifiche nel tuo account Yespo."
+
+#: integrations/esputnik/Yespo_Localization.php:44
+msgid "Try again"
+msgstr "Riprova"
+
+#: integrations/esputnik/Yespo_Localization.php:45
+msgid "Unable to install Site script."
+msgstr "Impossibile installare il site script."
+
+#: integrations/esputnik/Yespo_Localization.php:46
+msgid "Please contact support"
+msgstr "Contatta il supporto"
+
+#: integrations/esputnik/Yespo_Localization.php:47
+msgid "Unable to install Web Push script."
+msgstr "Impossibile installare il web push script."
+
+#: integrations/esputnik/Yespo_Localization.php:61
+msgid "App Inbox is a communication channel that allows you to deliver rich, personalized content to users directly on your mobile app or website."
+msgstr "App Inbox è un canale di comunicazione che consente di fornire contenuti ricchi e personalizzati agli utenti direttamente sulla propria app mobile o sul proprio sito web."
+
+#: integrations/esputnik/Yespo_Localization.php:62
+msgid "Enable"
+msgstr "Abilitare"
+
+#: integrations/esputnik/Yespo_Localization.php:63
+msgid "Disable"
+msgstr "Disabilita"

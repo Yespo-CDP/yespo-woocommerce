@@ -9,7 +9,8 @@ The plugin implements:
 * Automatic registration of the store domain in Yespo (to obtain general and web push scripts)  
 * Automatic installation of the required scripts (site tracking, push) and the service worker for push notifications on the site  
 * Web tracking configuration for collecting user activity on the site (product page views, add to cart, etc.)  
-* Logging of errors, events, and export status
+* Optional App Inbox mode of the site tracking script  
+* Logging of errors, events, and export status — locally and to Yespo (remote logging)
 
 Below is detailed information about the technical solutions used in the development of the Yespo for WooCommerce plugin
 
@@ -24,11 +25,12 @@ During plugin installation, the following tables are created in the database:
    * response – response code received (usually 200 when authorization is successful)  
    * time
 
-2. **Prefix \+ wp\_yespo\_contact\_log** — this table logs actions related to users (adding, updating, or deleting).  
+2. **Prefix \+ yespo\_contact\_log** — this table logs actions related to users (adding, updating, or deleting).  
     **Structure:**  
    * id  
    * user\_id  
    * action – the type of action performed on the user  
+   * yespo – the response code from Yespo for the action  
    * log\_date
 
 3. **Prefix \+ yespo\_curl\_json** — this table logs all exported data sent to Yespo (users and orders).  
@@ -88,8 +90,9 @@ During plugin installation, the following tables are created in the database:
     * time
 
 **Cron jobs created:**  
-     yespo\_export\_data\_cron  
-     yespo\_script\_cron\_event
+     yespo\_export\_data\_cron – every minute (custom interval every\_minute): data export, see [Cron export tasks](#cron-export-tasks)  
+     yespo\_script\_cron\_event – hourly: removes yespo\_curl\_json entries older than 30 days  
+     yespo\_remove\_old\_logs – daily: removes old entries from the log file, see [Local log file](#local-log-file)
 
 # Plugin authorization
 
@@ -149,7 +152,7 @@ The **email** and **sms** are passed to Yespo using the **channels** array, wher
 
 ### Order Mapping
 
-Order mapping is performed in the Yespo\_Orders\_Mapping class. The following fields are prepared for sending to Yespo:
+Order mapping is performed in the Yespo\_Order\_Mapping class. The following fields are prepared for sending to Yespo:
 
 * **externalOrderId** (required) – order ID  
 * **externalCustomerId** – user ID, empty if absent  
@@ -171,11 +174,12 @@ Order mapping is performed in the Yespo\_Orders\_Mapping class. The following fi
 * **source** – received from created\_via property, empty if absent  
 * **paymentMethod** – received from payment\_method property, empty if absent  
 * **deliveryAddress** – received via get\_delivery\_address() method, empty if absent  
+* **deliveryMethod** – the name of the first shipping item of the order, empty if absent  
 * **additionalInfo** – received via get\_customer\_note() method, empty if absent
 
 #### Order Items
 
-* **externalItemId** (required) – received via get\_product\_id() method  
+* **externalItemId** (required) – the variation ID (get\_variation\_id()) for a product variation, otherwise get\_product\_id(). The same ID is used for category, url, imageUrl and description  
 * **name** – received via get\_name() method  
 * **category** – received from product\_cat taxonomy  
 * **quantity** (required) – received via get\_quantity() method  
@@ -203,7 +207,7 @@ After the cron is triggered, the method start\_active\_bulk\_export\_users() of 
 3. **do-while loop:**  
    * Used to limit the sending time of contact batches to 7.5 seconds or a maximum of three iterations per minute  
 4. **User retrieval:**  
-   * From the users table, 2000 user ids are selected without the mark yespo\_contact\_id (or fewer if less remain) and with ids greater than yespo\_highest\_exported\_user.  
+   * 2000 user ids (or fewer if less remain) are selected among users of all roles (every user with the Prefix \+ capabilities meta), without the mark yespo\_contact\_id and with ids greater than yespo\_highest\_exported\_user, ordered by registration date.  
 5. **Batch formation and sending:**  
    * Data is mapped using the method create\_bulk\_export\_array() of the class Yespo\_Contact\_Mapping  
    * Sending is performed using the method export\_bulk\_users() of the class Yespo\_Contact to POST [https://yespo.io/api/v1/contacts](https://yespo.io/api/v1/contacts)  
@@ -283,7 +287,7 @@ The progress bar displays the overall export progress across all data — both c
 ### Real-time users data export
 
 1. When a new user is registered or an existing user is updated, the event is captured by the hook profile\_update. In the function yespo\_update\_user\_profile\_function, user data is retrieved  
-2. The method update\_woo\_profile\_yespo() of the class Yespo\_Contact maps the data using update\_woo\_to\_yes() of the class Yespo\_Contact\_Mapping and sends POST [https://esputnik.com/api/v1/contact](https://esputnik.com/api/v1/contact) to Yespo
+2. The method update\_woo\_profile\_yespo() of the class Yespo\_Contact maps the data using update\_woo\_to\_yes() of the class Yespo\_Contact\_Mapping and sends POST [https://yespo.io/api/v1/contact](https://yespo.io/api/v1/contact) to Yespo
 
 #### User deletion
 
@@ -306,6 +310,30 @@ The progress bar displays the overall export progress across all data — both c
    * In a loop, the order IDs are processed, and each order is mapped using the method order\_woo\_to\_yes() of the class Yespo\_Order\_Mapping  
    * The data is sent using the method create\_order\_on\_yespo() of the class Yespo\_Order via POST [https://yespo.io/api/v1/orders](https://yespo.io/api/v1/orders).
 
+The order modification time is kept up to date by the hook woocommerce\_update\_order: when the WooCommerce option woocommerce\_db\_sync\_enabled is not yes, the method update\_last\_modified\_time() of the class Yespo\_Order writes the current time to post\_modified\_gmt of the order in the posts table.
+
+## Cron export tasks
+
+The cron job yespo\_export\_data\_cron runs every minute and calls, in this order:
+
+1. set\_orgId() of the class Yespo\_Account – if yespo\_orgId is absent in yespo\_options, takes orgId from GET [https://yespo.io/api/v1/account/info](https://yespo.io/api/v1/account/info) and saves it. orgId is used by remote logging and web tracking  
+2. start\_unexported\_orders\_because\_errors() of the class Yespo\_Export\_Orders – if the historical orders export is completed and no export is active, re-sends orders created after its completion (and more than 5 minutes ago) that have no mark sent\_order\_to\_yespo  
+3. start\_active\_bulk\_export\_users() of the class Yespo\_Export\_Users – historical users export  
+4. start\_bulk\_export\_orders() of the class Yespo\_Export\_Orders – historical orders export  
+5. schedule\_export\_orders() of the class Yespo\_Export\_Orders – real-time orders export  
+6. remove\_user\_after\_erase() of the class Yespo\_Contact – GDPR deletion of users  
+7. check\_exist\_label\_500() of the classes Yespo\_Web\_Tracking\_Script and Yespo\_Web\_Push – if a script request returned 500, retries it every minute for 5 minutes, then shows the error form
+
+## Data update after plugin reactivation
+
+Changes made while the plugin was deactivated are sent to Yespo when it is activated again (class Yespo\_Act\_Deact\_Export):
+
+1. On deactivation, the time is saved to yespo\_options: yespo\_plugin\_deactivated\_unix and yespo\_plugin\_deactivated\_datetime  
+2. On activation:  
+   * Contacts already sent to Yespo (with yespo\_contact\_id) whose last\_update meta is within the deactivation period (up to 2000) are mapped with create\_bulk\_export\_array() of the class Yespo\_Contact\_Mapping and sent with export\_bulk\_users() of the class Yespo\_Contact  
+   * Orders already sent to Yespo (with sent\_order\_to\_yespo) whose post\_modified\_gmt is after the deactivation time are mapped with create\_bulk\_order\_export\_array() of the class Yespo\_Order\_Mapping and sent with create\_bulk\_orders\_on\_yespo() of the class Yespo\_Order  
+   * Both keys are removed from yespo\_options. The results are written to the [local log file](#local-log-file)
+
 # Web tracking
 
 ## Frontend events (via [eS.js](http://eS.js) function)
@@ -314,14 +342,16 @@ The progress bar displays the overall export progress across all data — both c
 * **ProductPage**: sends the product ID, price, and availability when a user opens a product page. The value is retrieved in the class Yespo\_Product\_Event and passed to Yespo via the method sendProduct().  
 * **MainPage**: sends "MainPage" when the homepage is opened. The value is retrieved in the class Yespo\_Front\_Event and passed to Yespo via the method sendFront().  
 * **NotFound**: sends "NotFound" for 404 pages. The value is retrieved in the class Yespo\_NotFound\_Event and passed to Yespo via the method sendNotFound().  
-* **StatusCartPage**: sends "StatusCartPage" when the cart page is opened. The value is retrieved in the class Yespo\_Cart\_Event, where the method get\_cart\_page() checks whether the current page is the cart. Then, it is passed to Yespo via the method sendCart().
+* **StatusCartPage**: sends "StatusCartPage" when the cart page is opened. The value is retrieved in the class Yespo\_Cart\_Event, where the method get\_cart\_page() checks whether the current page is the cart. Then, it is passed to Yespo via the method sendCart().  
+* **CustomerData**: sent via the method userData() after login or registration through the WooCommerce forms (including login on the checkout page) — once until logout — and on the order received page. The data (externalCustomerId, user\_email, user\_name, user\_phone) is passed to the page by the class Yespo\_Web\_Tracking\_Aggregator when the user has the user\_auth\_label meta, which the backend sets at login and profile update (see Backend events) and removes after passing.
+
+For the block-based cart and checkout, requests to the WooCommerce Store API (/wc/store/v1/batch) are intercepted by the method interceptFetch() to refresh the cart data.
 
 ## Backend events (via curl at https://tracker.yespo.io/api/v2)
 
 * **CustomerData:**  
-  * Tracked by the WordPress hook profile\_update (registration, login, profile update)  
-  * Tracked by the WooCommerce hook woocommerce\_thankyou (after order placement)  
-  * Data is formed using the method handle\_user\_event of the class Yespo\_User\_Event and sent to Yespo  
+  * Tracked by the WordPress hooks wp\_login (login) and profile\_update (profile update). Data is formed using the method handle\_user\_event() of the class Yespo\_User\_Event and sent to Yespo; the user is marked with the user\_auth\_label meta for the frontend CustomerData event  
+  * Tracked by the WooCommerce hook woocommerce\_thankyou (after order placement) via the method after\_order\_complete() of the class Yespo\_User\_Event  
 * **StatusCart:**  
   * Product addition to cart is tracked by the WooCommerce hook woocommerce\_add\_to\_cart. The method add\_to\_cart\_event() of the class Yespo\_Cart\_Event forms and sends the data to Yespo  
   * Product quantity change is tracked by the WooCommerce hook woocommerce\_after\_cart\_item\_quantity\_update. The method after\_cart\_item\_quantity\_update() of the class Yespo\_Cart\_Event forms and sends the data to Yespo  
@@ -333,7 +363,7 @@ For these events, orgId and webId are intercepted by the method actionTenantIdWe
 
 The values are retrieved using the methods get\_webId() and get\_orgId() of the class Yespo\_User\_Event and appended to the events.
 
-The tenantId parameter is obtained during the plugin’s initial activation, stored using the method add\_tenant\_id\_to\_options() of the class Yespo\_Web\_Tracking\_Script in the yespo\_tenant\_id property of the yespo\_options option. Then tenantId  is added to events via the method get\_tenant\_id\_from\_options() of the class Yespo\_Web\_Tracking\_Script.
+The tenantId parameter is the siteId from the response to POST [https://yespo.io/api/v1/site/domains](https://yespo.io/api/v1/site/domains) (domain registration after authorization). It is stored using the method add\_tenant\_id\_to\_options() of the class Yespo\_Web\_Tracking\_Script in the yespo\_tenant\_id property of the yespo\_options option. Then tenantId  is added to events via the method get\_tenant\_id\_from\_options() of the class Yespo\_Web\_Tracking\_Script.
 
 # Web push functionality
 
@@ -358,12 +388,53 @@ If the scripts are saved, the plugin automatically inserts the value of yespo\_w
 
 This enables the automatic display of the Web Push subscription form in the upper left corner of the browser.
 
+# App Inbox
+
+App Inbox mode of the site tracking script is switched on the plugin page (the App Inbox section). The request is processed by the hook wp\_ajax\_change\_configuration\_status (only for users with the manage\_options capability), which calls the method toggle\_app\_inbox() of the class Yespo\_Web\_Tracking\_Script\_Configuration:
+
+* **Enabling** replaces eS('init') in yespo\_tracking\_script of the yespo\_options with eS('init', {APP\_INBOX: true}, {getAuthTokenCallback: ..., language: '...'}). The language is the first two letters of the site locale (get\_locale())  
+* **Disabling** restores eS('init')  
+* The current status is determined by the presence of APP\_INBOX: true in the script. Both actions are sent to [remote logging](#remote-logging) (APP\_INBOX\_ENABLED, APP\_INBOX\_DISABLED)
+
+On the site, the tracking script calls getAuthCallback() of the class YespoTracker, which requests a token from the backend (hooks wp\_ajax\_yespo\_get\_app\_inbox\_auth\_token\_action and wp\_ajax\_nopriv\_yespo\_get\_app\_inbox\_auth\_token\_action). The method get\_auth\_token() sends externalCustomerId, email and phone (billing\_phone) of the current user to POST [https://yespo.io/api/v1/auth/contact/token](https://yespo.io/api/v1/auth/contact/token) and returns the token.
+
+# Logging
+
+## Remote logging
+
+The class Yespo\_Logging\_Remote sends plugin events to POST [https://events.yespo.io/logs/v1/plugin](https://events.yespo.io/logs/v1/plugin) (Basic authorization with the API key). The request body contains orgId (yespo\_orgId, see [Cron export tasks](#cron-export-tasks)), typeCMS, message, log\_level (INFO or ERROR), errorMessage and data: the site domain and, when present, requestBody, responseBody, statusCode and offset.
+
+Logged events (message):
+
+* API key connection: ADD\_API\_KEY\_SUCCESS / ADD\_API\_KEY\_FAILED  
+* Site domain and tracking script: ADD\_DOMAIN\_\*, GET\_SCRIPT\_\*, INSERT\_SITE\_SCRIPT\_\*  
+* Web push: ADD\_WEB\_PUSH\_DOMAIN\_\*, GET\_WEB\_PUSH\_SCRIPT\_\*, INSERT\_WEB\_PUSH\_SCRIPT\_\*, ADD\_SERVICE\_WORKER\_SUCCESS  
+* Data export: SEND\_CONTACTS\_BULK\_\*, SEND\_ORDERS\_BULK\_\*, DATA\_SYNC\_FAILED  
+* Web tracking: WEB\_TRACKING\_STATUSCART\_\*, WEB\_TRACKING\_PURCHASED\_ITEMS\_\*, WEB\_TRACKING\_CUSTOMER\_DATA\_\*, WEB\_TRACKING\_FAILED  
+* App Inbox: APP\_INBOX\_ENABLED, APP\_INBOX\_DISABLED
+
+Suffixes: \_SUCCESS for INFO; \_FAILED (web tracking events: \_ERROR) for ERROR.
+
+## Local log file
+
+The class Yespo\_Logger writes to wp-content/uploads/yespo-cdp/yespo.logs.{MM}{YYYY}.txt (one file per month). The directory is created on the first write and protected with .htaccess (Deny from all). The file contains web tracking requests (StatusCart, PurchasedItems, CustomerData), tracking and web push script requests, data update after reactivation, bulk export results and errors.
+
+The daily cron job yespo\_remove\_old\_logs (method remove\_old\_logs()) removes entries older than 3 days from the current month's file.
+
+## Exported data log
+
+Every exported batch is written to the table yespo\_curl\_json. The hourly cron job yespo\_script\_cron\_event removes entries older than 30 days (method remove\_old\_json\_log\_entries() of the class Yespo\_Export\_Orders).
+
+# Translations
+
+Interface strings use the text domain yespo-cdp, loaded with load\_plugin\_textdomain() from the languages directory. Translations are included for bg\_BG, de\_DE, es\_ES, fr\_FR, it\_IT, pl\_PL, pt\_PT, ro\_RO and uk; the template is languages/yespo.pot. Strings of the admin JavaScript are passed to the page by the method localize\_template() of the class Yespo\_Localization.
+
 # Plugin uninstallation
 
 When the user deletes the plugin, the following tables are removed:
 
 1. Prefix \+ yespo\_auth\_log  
-2. Prefix \+ wp\_yespo\_contact\_log  
+2. Prefix \+ yespo\_contact\_log  
 3. Prefix \+ yespo\_curl\_json  
 4. Prefix \+ yespo\_errors  
 5. Prefix \+ yespo\_export\_status\_log  
@@ -378,7 +449,8 @@ Additionally, the following are deleted:
 * User metadata: yespo\_contact\_id and yespo\_bad\_request  
 * Order metadata: sent\_order\_to\_yespo, yespo\_order\_time, yespo\_customer\_removed, and yespo\_bad\_request  
 * Options: yespo\_options and yespo-version  
-* Cron jobs: yespo\_export\_data\_cron and yespo\_script\_cron\_event
+* Cron jobs: yespo\_export\_data\_cron, yespo\_script\_cron\_event and yespo\_remove\_old\_logs  
+* The log directory wp-content/uploads/yespo-cdp/
 
 If the user reinstalls the plugin, the configuration process starts from scratch. No duplicates will occur.
 
@@ -390,6 +462,12 @@ This project uses **Git Flow** workflow:
 - **`main`** - Production-ready code, stable releases
 - **`develop`** - Active development branch, all PRs should target this branch
 - **Feature branches** - Created from `develop` for new features or fixes
+
+**Release:**
+- The version is updated in `yespo.php` (the `Version` header and `YESPO_VERSION`)
+- A pull request from `develop` to `main` is merged
+- `readme.txt` for WordPress.org (`Stable tag`, `Tested up to`, changelog) is not stored in this repository; it is updated and published to WordPress.org together with the plugin package
+- Git tags are not used
 
 ### 🚀 Quick Start
 
@@ -405,11 +483,10 @@ Ensure the presence of these [hooks, tables, and functions](https://docs.yespo.i
 
 ## Local Development Setup
 
-1. **Fork the Repository**
+1. **Clone the Repository**
    ```bash
-   # Fork on GitHub, then clone your fork
-   git clone --branch develop https://github.com/ardas/yespo-cdp.git
-   cd yespo-cdp
+   git clone --branch develop https://github.com/Yespo-CDP/yespo-woocommerce.git
+   cd yespo-woocommerce
    ```
 
 2. **Set Up Development Environment**
@@ -463,7 +540,7 @@ refactor(export): improve user data export performance
    - Add tests for new functionality
 
 3. **Submit Pull Request to `develop`**
-   - Push to your fork: `git push origin feature/your-feature-name`
+   - Push your branch: `git push origin feature/your-feature-name`
    - Create a Pull Request **targeting the `develop` branch** with:
      - **Clear title** describing the change
      - **Detailed description** explaining:
@@ -485,13 +562,16 @@ yespo-cdp/
 ├── backend/            # Admin panel functionality
 │   ├── views/          # Admin templates
 │   └── ActDeact.php    # Activation/deactivation hooks
+├── cli/                # WP-CLI command example (boilerplate)
 ├── engine/             # Core plugin engine
 ├── frontend/           # Frontend functionality
+│   └── Extras/         # Body class helper (boilerplate)
 ├── functions/          # WordPress hooks and functions
 ├── integrations/       # External service integrations
 │   ├── esputnik/       # Yespo API integration
 │   ├── webpush/        # Yespo WebPush integration
-│   └── webtracking/    # Web tracking functionality
+│   ├── webtracking/    # Web tracking, App Inbox and logging
+│   └── Widgets/        # Widget example (boilerplate)
 ├── internals/          # Internal plugin components
 ├── languages/          # Translation files
 ├── rest/               # REST API endpoints
@@ -500,7 +580,7 @@ yespo-cdp/
 
 #### Code Style
 - **90 characters** line length (max 120)
-- **4 spaces** indentation
+- **Tabs** for indentation (WordPress Coding Standards). Existing files with spaces or mixed indentation are converted to tabs when they are changed, in a separate formatting-only commit
 - Use **meaningful names** (avoid single letters except in loops)
 - Follow **WordPress Coding Standards**
 - Use **proper sanitization** for all user inputs
@@ -608,7 +688,7 @@ class YespoAdmin {
 Found a bug? Help us fix it by providing detailed information.
 
 #### Before Reporting
-- Check if the issue already exists in [GitHub Issues](https://github.com/ardas/yespo-cdp/issues)
+- Check if the issue already exists in [GitHub Issues](https://github.com/Yespo-CDP/yespo-woocommerce/issues)
 - Make sure you're using the latest version
 - Try to reproduce the issue consistently
 - Check WordPress and WooCommerce compatibility
@@ -708,9 +788,9 @@ Each template includes specific sections to help us understand and address your 
 
 ### 📞 Support Channels
 
-- **🐛 Found a bug?** → [Create a Bug Report](https://github.com/ardas/yespo-cdp/issues/new?template=bug_report.md)
-- **💡 Have a feature idea?** → [Submit a Feature Request](https://github.com/ardas/yespo-cdp/issues/new?template=feature_request.md)
-- **❓ Need help?** → [Ask a Question](https://github.com/ardas/yespo-cdp/issues/new?template=question.md)
+- **🐛 Found a bug?** → [Create a Bug Report](https://github.com/Yespo-CDP/yespo-woocommerce/issues/new?template=bug_report.md)
+- **💡 Have a feature idea?** → [Submit a Feature Request](https://github.com/Yespo-CDP/yespo-woocommerce/issues/new?template=feature_request.md)
+- **❓ Need help?** → [Ask a Question](https://github.com/Yespo-CDP/yespo-woocommerce/issues/new?template=question.md)
 - **📚 Check documentation** → [yespo.io/support](https://yespo.io/support)
 - **📧 Direct support** → support@yespo.io
 - **🔒 Security issues** → support@yespo.io

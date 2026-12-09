@@ -96,16 +96,16 @@ class Yespo_Contact
 			else $erase = '&erase=true';
 			$url = self::REMOTE_CONTACT_ESPUTNIK_URL . '?externalCustomerId=' . $yespo_id . $erase;
 
-			$response = Yespo_Curl_Request::curl_request($url, self::CUSTOM_REQUEST_DELETE, $this->authData, $data, null, 1000000);
+			$response = $this->send_request($url, self::CUSTOM_REQUEST_DELETE, $data, null, 1000000);
 			(new \Yespo\Integrations\Esputnik\Yespo_Logging_Data())->update_contact_log($yespo_id, $operation, $response);
 		} else if($operation === 'add_meta_key'){
-			return Yespo_Curl_Request::curl_request($data, self::CUSTOM_REQUEST_GET, $this->authData);
+			return $this->send_request($data, self::CUSTOM_REQUEST_GET);
 		} else if($operation === 'bulk'){
-			return Yespo_Curl_Request::curl_request(self::REMOTE_CONTACTS_ESPUTNIK_URL, $request, $this->authData, $data, 'users', $offset);
+			return $this->send_request(self::REMOTE_CONTACTS_ESPUTNIK_URL, $request, $data, 'users', $offset);
 		} else {
 			if ($operation === 'clean') $url = self::REMOTE_CONTACTS_ESPUTNIK_URL;
 
-			$response = Yespo_Curl_Request::curl_request($url, $request, $this->authData, $data, null, 1000000);
+			$response = $this->send_request($url, $request, $data, null, 1000000);
 
 			$responseArray = json_decode($response, true);
 
@@ -212,4 +212,22 @@ class Yespo_Contact
 		);
 	}
 
+	/**
+	 * Request through the Yespo API client; returns what Yespo_Curl_Request::curl_request() returned in 1.2.2.
+	 */
+	private function send_request($url, $method, $data = '', $type = '', $offset = 0) {
+		$result = (new Yespo_Api_Client())->request(
+			$method,
+			$url,
+			$data,
+			[
+				'options'    => $this->authData,
+				'json_log'   => true,
+				'remote_log' => true,
+				'log_type'   => $type,
+				'offset'     => $offset,
+			]
+		);
+		return Yespo_Api_Client::to_legacy_response($result, $method, $type);
+	}
 }

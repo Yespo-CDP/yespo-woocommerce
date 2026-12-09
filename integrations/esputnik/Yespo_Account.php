@@ -2,51 +2,38 @@
 
 namespace Yespo\Integrations\Esputnik;
 
-use Exception;
-
 class Yespo_Account
 {
 	const YESPO_REMOTE_ESPUTNIK_URL = "https://yespo.io/api/v1/account/info";
 
 	public function send_keys($api_key) {
-		try {
-			$response = wp_remote_get(self::YESPO_REMOTE_ESPUTNIK_URL, [
+		// Adapter: the AJAX callers keep the 1.2.2 JSON string shape (removed when the key form is rewritten).
+		$result = (new Yespo_Api_Client())->request(
+			'GET',
+			self::YESPO_REMOTE_ESPUTNIK_URL,
+			null,
+			[
+				'options' => ['yespo_api_key' => $api_key],
 				'timeout' => 30,
-				'headers' => [
-					'Accept' => 'application/json; charset=UTF-8',
-					'Authorization' => 'Basic ' . base64_encode(':' . $api_key)
-				],
-			]);
+				'headers' => ['Content-Type' => null],
+			]
+		);
 
-			if (is_wp_error($response)) {
-				return 'Error: ' . $response->get_error_message();
-			}
-
-			$code = wp_remote_retrieve_response_code($response);
-			$body = wp_remote_retrieve_body($response);
-
-			$decoded_body = json_decode($body, true);
-
-			$message = '';
-			if (isset($decoded_body['errors']['message'])) {
-				$message = $decoded_body['errors']['message'];
-			} else if ($code < 200 || $code >= 300){
-				$message = $code . ' ERROR';
-			}
-
-			return wp_json_encode([
-				'message' => $message,
-				'response_body' => $decoded_body ?: $body,
-				'code' => $code,
-			], JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
-
-		} catch (Exception $e) {
-			return 'Error: ' . $e->getMessage();
-		}
+		return Yespo_Api_Client::to_legacy_json($result);
 	}
 
 	public function get_profile_name(){
-		return Yespo_Curl_Request::curl_request(self::YESPO_REMOTE_ESPUTNIK_URL, 'GET', get_option('yespo_options'));
+		$result = (new Yespo_Api_Client())->request(
+			'GET',
+			self::YESPO_REMOTE_ESPUTNIK_URL,
+			null,
+			[
+				'json_log'   => true,
+				'remote_log' => true,
+			]
+		);
+
+		return Yespo_Api_Client::to_legacy_response($result, 'GET');
 	}
 
 	public function add_entry_auth_log($api_key, $response){

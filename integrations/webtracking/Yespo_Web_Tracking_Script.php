@@ -3,6 +3,7 @@
 namespace Yespo\Integrations\Webtracking;
 
 use Exception;
+use Yespo\Integrations\Esputnik\Yespo_Api_Client;
 
 class Yespo_Web_Tracking_Script
 {
@@ -173,50 +174,27 @@ class Yespo_Web_Tracking_Script
 		try {
 			if (!empty($auth_data['yespo_api_key'])) {
 
-				$headers = [
-					'Accept' => 'application/json; charset=UTF-8',
-					'Authorization' => 'Basic ' . base64_encode(':' . $auth_data['yespo_api_key']),
-					'Content-Type' => 'application/json',
-				];
+				$headers = [];
 
 				if ($custom_request === 'GET') {
 					$headers = [
 						'Accept' => 'text/plain',
-						'Authorization' => 'Basic ' . base64_encode(':' . $auth_data['yespo_api_key']),
+						'Content-Type' => null,
 					];
 				}
 
-				$args = [
-					'method' => $custom_request,
-					'timeout' => 30,
-					'headers' => $headers,
-					'body' => !empty($data) ? wp_json_encode($data) : '',
-				];
+				$result = (new Yespo_Api_Client())->request(
+					$custom_request,
+					$url,
+					$data,
+					[
+						'options' => $auth_data,
+						'timeout' => 30,
+						'headers' => $headers,
+					]
+				);
 
-				$response = wp_remote_request($url, $args);
-
-				if (is_wp_error($response)) {
-					return 'Error: ' . $response->get_error_message();
-				}
-
-				$code = wp_remote_retrieve_response_code($response);
-				$body = wp_remote_retrieve_body($response);
-
-				$decoded_body = json_decode($body, true);
-
-				$message = '';
-				if (isset($decoded_body['errors']['message'])) {
-					$message = $decoded_body['errors']['message'];
-				} else if ($code < 200 || $code >= 300){
-					$message = $code . ' ERROR';
-				}
-
-				return wp_json_encode([
-					'request_data' => $data,
-					'message' => $message,
-					'response_body' => $decoded_body ?: $body,
-					'code' => $code,
-				], JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
+				return Yespo_Api_Client::to_legacy_json($result, ['request_data' => $data]);
 			}
 
 		} catch (Exception $e) {

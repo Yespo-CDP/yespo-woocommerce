@@ -28,7 +28,7 @@ class Yespo_Order
 		$data = Yespo_Order_Mapping::order_woo_to_yes($order);
 
 		if($data){
-			$response = Yespo_Curl_Request::curl_request(self::REMOTE_ORDER_YESPO_URL, self::CUSTOM_ORDER_REQUEST, $this->authData, $data, 'orders', 1000000);
+			$response = $this->send_request($data, 'orders', 1000000);
 			if (($response > 199 && $response < 300) || $response == 400) {
 				if ($order && is_a($order, 'WC_Order') && $order->get_id()) {
 					update_post_meta($order->get_id(), self::ORDER_META_KEY, 'true');
@@ -56,7 +56,7 @@ class Yespo_Order
 		}
 
 		if (isset($orders['orders']) && $orders['orders'] > 0){
-			$response = Yespo_Curl_Request::curl_request(self::REMOTE_ORDER_YESPO_URL, self::CUSTOM_ORDER_REQUEST, $this->authData, $orders, 'orders', $offset);
+			$response = $this->send_request($orders, 'orders', $offset);
 
 			(new Yespo_Export_Orders())->add_entry_queue_items();
 
@@ -189,4 +189,23 @@ class Yespo_Order
 
 	}
 
+	/**
+	 * Request through the Yespo API client; returns what Yespo_Curl_Request::curl_request() returned in 1.2.2
+	 * (the status code for orders, "Error: ..." without a response).
+	 */
+	private function send_request($data, $type, $offset) {
+		$result = (new Yespo_Api_Client())->request(
+			self::CUSTOM_ORDER_REQUEST,
+			self::REMOTE_ORDER_YESPO_URL,
+			$data,
+			[
+				'options'    => $this->authData,
+				'json_log'   => true,
+				'remote_log' => true,
+				'log_type'   => $type,
+				'offset'     => $offset,
+			]
+		);
+		return Yespo_Api_Client::to_legacy_response($result, self::CUSTOM_ORDER_REQUEST, $type);
+	}
 }

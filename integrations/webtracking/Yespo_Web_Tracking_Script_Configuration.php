@@ -3,6 +3,7 @@
 namespace Yespo\Integrations\Webtracking;
 
 use Exception;
+use Yespo\Integrations\Esputnik\Yespo_Api_Client;
 
 class Yespo_Web_Tracking_Script_Configuration
 {
@@ -176,40 +177,14 @@ class Yespo_Web_Tracking_Script_Configuration
 
 	private function send_curl_request($json)
 	{
-		$auth_data = get_option('yespo_options');
-
 		try {
-			$args = [
-				'method'  => "POST",
-				'timeout' => 60,
-				'headers' => [
-					'Accept'        => 'application/json; charset=UTF-8',
-					'Authorization' => 'Basic ' . base64_encode(':' . $auth_data['yespo_api_key']),
-					'Content-Type'  => 'application/json',
-				],
-				'body'    => !empty($json) ? wp_json_encode($json) : '',
-			];
+			$result = (new Yespo_Api_Client())->request('POST', self::YESPO_TOKEN_URL, $json, ['timeout' => 60]);
 
-			$response = wp_remote_request(self::YESPO_TOKEN_URL, $args);
-
-
-			$code = wp_remote_retrieve_response_code($response);
-			$body = wp_remote_retrieve_body($response);
-
-			$decoded_body = json_decode($body, true);
-
-			$result = wp_json_encode([
-				'response_body' => $decoded_body ?: $body,
-				'code' => $code,
-			], JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
-
-
-			//(new \Yespo\Integrations\Webtracking\Yespo_Logger())->write_to_file($code, $result, 'sent data to remote logs');
-
-			return $result;
+			// Without a response 1.2.2 read an empty code from the WP_Error, so the JSON is returned, not an error string.
+			return Yespo_Api_Client::to_legacy_json($result, [], false, false);
 
 		} catch (Exception $e) {
-			(new \Yespo\Integrations\Webtracking\Yespo_Logger())->write_to_file($code, wp_json_encode($e), 'sent data to remote logs error');
+			(new \Yespo\Integrations\Webtracking\Yespo_Logger())->write_to_file('', wp_json_encode($e), 'sent data to remote logs error');
 			return 'Error: ' . $e->getMessage();
 		}
 

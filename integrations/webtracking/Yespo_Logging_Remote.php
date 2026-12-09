@@ -409,7 +409,7 @@ class Yespo_Logging_Remote
 		$orgId = self::get_orgid();
 		return [
 			'orgId'   => intval($orgId),
-			'typeCMS'  => 'Wooсommerce',
+			'typeCMS'  => 'Woocommerce',
 			'errorMessage' => $errorMessage,
 			'data'    => $data,
 			'message' => $message,

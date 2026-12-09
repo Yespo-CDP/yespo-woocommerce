@@ -104,6 +104,14 @@ The entered key is sent using the method checkSynchronization() via XMLHttpReque
 
 This function passes the key to the method send\_keys() of the class Yespo\_Account to [https://yespo.io/api/v1/account/info](https://yespo.io/api/v1/account/info). If the response from Yespo returns status 200, the API key is saved in the yespo\_options under the property yespo\_api\_key. The plugin then uses this value for further data transfers to Yespo.
 
+All requests to the Yespo API (https://yespo.io/api/v1/...: account, contacts, orders, site domains and script, web push, contact token) are sent by the method request() of the class Yespo\_Api\_Client with wp\_remote\_request(). The tracker (class Yespo\_Web\_Tracking\_Curl\_Request, https://tracker.yespo.io/api/v2) and remote logging (class Yespo\_Logging\_Remote, https://events.yespo.io) keep their own transports. The class has no constructor arguments and keeps no state:
+
+* **Authorization:** Basic with the API key, read from yespo\_options on every call unless the caller passes the options: send\_keys() passes the entered key; the classes Yespo\_Contact, Yespo\_Order and Yespo\_Web\_Tracking\_Script pass the options they read when the object is created  
+* **Timeout:** 60 seconds by default; 30 seconds for the key check (send\_keys()) and the site script and domains requests; a caller can set its own value with the timeout argument  
+* **Result:** an array with code (HTTP status, 0 when there is no response, for example a network error or timeout), body (decoded JSON as an array, otherwise the response string), raw\_body (the response as received), headers (names in lower case), error (message of the network error, empty otherwise) and retry\_after (seconds from the Retry-After header, given in seconds or as an HTTP date in the form Wed, 09 Dec 2026 15:00:00 GMT; null when absent or not readable)  
+* **Helpers:** is\_unauthorized() (401), is\_unavailable() (no response or 5xx), is\_rate\_limited() (429), failed\_contacts() and failed\_orders() (the sent contacts or orders that Yespo rejected in failedContacts / failedOrders: contacts are matched by email, then by phone; orders by externalOrderId). The callers still turn the result into what they handled before: contacts, orders and get\_profile\_name() get the status code for orders, DELETE, 400, 429 and 500 (otherwise the response body), and "Error: ..." when there is no response; the key check, the site script and domains, web push and the token callers get the JSON string with message, response\_body and code (the token one without message); when there is no response, the key check and the site script and domains callers get "Error: ..." and the web push and token callers get that JSON with an empty code  
+* **Logging:** requests for contacts, orders and the account name (method get\_profile\_name()) are logged as before and only when a response was received: the response is passed to [remote logging](#remote-logging) by export\_data\_dealing() and the request body is written to the table yespo\_curl\_json (see [Exported data log](#exported-data-log)), only for requests that have a body: POST contacts and orders write a row, DELETE contact and the account name GET do not. A network error or timeout is not logged. The other requests (key check, site script and domains, web push, token) are not logged by the client; the events listed in [Remote logging](#remote-logging) are sent by their callers
+
 ## Tracking script retrieval
 
 Immediately after authorization on the backend, a POST request is executed by the send\_domain\_to\_yespo() method to [https://yespo.io/api/v1/site/domains](https://yespo.io/api/v1/site/domains). If the response is 200 OK, a GET request is sent using the make\_tracking\_script() method of the Yespo\_Web\_Tracking\_Script class to [https://yespo.io/api/v1/site/script](https://yespo.io/api/v1/site/script). 
@@ -130,6 +138,8 @@ After receiving a positive response (status code 200), the plugin proceeds to in
    * The result is passed to the frontend
 
 # Data export to Yespo
+
+Contacts (POST and DELETE https://yespo.io/api/v1/contact, POST https://yespo.io/api/v1/contacts) and orders (POST https://yespo.io/api/v1/orders) are sent by the class Yespo\_Api\_Client with a timeout of 60 seconds. The body of a POST request is written to the table yespo\_curl\_json (DELETE has no body, so no row) and the response of every request is passed to remote logging; a network error or timeout is not logged. Details of the client — see [Plugin authorization](#plugin-authorization).
 
 ## Fields mapping
 

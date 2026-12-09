@@ -85,7 +85,7 @@ class Yespo_Logging_Data
 			return $wpdb->query(
 				$wpdb->prepare(
 					"INSERT INTO %i (user_id, action, yespo, log_date)
-                    VALUES (%s, %s, %s, %d, %s)",
+                    VALUES (%s, %s, %d, %s)",
 					$table_name,
 					$data['user_id'],
 					$data['action'],

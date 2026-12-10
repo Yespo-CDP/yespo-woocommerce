@@ -8,14 +8,12 @@ class Yespo_Web_Tracking_Curl_Request
 {
 	private static string $url;
 	private static string $custom_request;
-	private static array $auth_data;
 
 	private static function init()
 	{
 		if (!isset(self::$url)) {
 			self::$url = 'https://tracker.yespo.io/api/v2';
 			self::$custom_request = "POST";
-			self::$auth_data = get_option('yespo_options');
 		}
 	}
 
@@ -23,13 +21,17 @@ class Yespo_Web_Tracking_Curl_Request
 	{
 		self::init();
 
+		// The key belongs to the current site: it is read at every call, never kept between calls.
+		$options = get_option('yespo_options');
+		$api_key = (is_array($options) && isset($options['yespo_api_key'])) ? $options['yespo_api_key'] : '';
+
 		try {
 			$args = [
 				'method'  => self::$custom_request,
 				'timeout' => 60,
 				'headers' => [
 					'Accept'        => 'application/json; charset=UTF-8',
-					'Authorization' => 'Basic ' . base64_encode(':' . self::$auth_data['yespo_api_key']),
+					'Authorization' => 'Basic ' . base64_encode(':' . $api_key),
 					'Content-Type'  => 'application/json',
 				],
 				'body'    => !empty($tracking_data) ? wp_json_encode($tracking_data) : '',

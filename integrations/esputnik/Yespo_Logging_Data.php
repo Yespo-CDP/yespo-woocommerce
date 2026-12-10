@@ -7,19 +7,14 @@ use Exception;
 class Yespo_Logging_Data
 {
 	private $wpdb;
-	private $table_name;
-	private $table_name_order;
 
 	public function __construct(){
 		global $wpdb;
 		$this->wpdb = $wpdb;
-		$this->table_name = $this->wpdb->prefix . 'yespo_contact_log';
-		$this->table_name_order = $this->wpdb->prefix . 'yespo_order_log';
-
 	}
 	public function create(string $user_id, string $action){
 		global $wpdb;
-		$table_name = esc_sql($this->table_name);
+		$table_name = esc_sql($this->get_table_name());
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		if ($wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s", $table_name)) === $table_name)
 			return $this->create_log_entry_user($user_id, $action); //if success returns 1
@@ -27,7 +22,7 @@ class Yespo_Logging_Data
 
 	public function update_contact_log($user_id, $action, $response){
 		global $wpdb;
-		$table_name = esc_sql($this->table_name);
+		$table_name = esc_sql($this->get_table_name());
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		if ($wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s", $table_name)) === $table_name)
 			$this->update_log_entry_user($user_id, $action, $response);
@@ -35,7 +30,7 @@ class Yespo_Logging_Data
 
 	public function create_entry_order($order_id, $action = 'update', $status = 200){
 		global $wpdb;
-		$table_name_order = esc_sql($this->table_name_order);
+		$table_name_order = esc_sql($this->get_table_name_order());
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		if ($wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s", $table_name_order)) === $table_name_order)
 			return $this->create_log_entry_order($order_id, $action, $status); //if success returns 1
@@ -53,7 +48,7 @@ class Yespo_Logging_Data
 	//remove contact_id column
 	public function remove_contact_log_column(){
 		global $wpdb;
-		$table_name_contact_id = esc_sql($this->table_name);
+		$table_name_contact_id = esc_sql($this->get_table_name());
 
 		$column_exists_contact_id = $wpdb->get_results("SHOW COLUMNS FROM $table_name_contact_id LIKE 'contact_id'");
 		if (!empty($column_exists_contact_id)) {
@@ -71,7 +66,7 @@ class Yespo_Logging_Data
 	/** create new log user entry in database **/
 	private function create_log_entry_user(string $user_id, string $action){
 		global $wpdb;
-		$table_name = esc_sql($this->table_name);
+		$table_name = esc_sql($this->get_table_name());
 
 		$data = array(
 			'user_id' => sanitize_text_field($user_id),
@@ -101,7 +96,7 @@ class Yespo_Logging_Data
 
 	private function update_log_entry_user($user_id, $action, $response){
 		global $wpdb;
-		$table_name = esc_sql($this->table_name);
+		$table_name = esc_sql($this->get_table_name());
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		$wpdb->query(
@@ -118,7 +113,7 @@ class Yespo_Logging_Data
 	/** create new log order entry in database **/
 	private function create_log_entry_order(string $order_id, string $action, $status){
 		global $wpdb;
-		$table_name_order = esc_sql($this->table_name_order);
+		$table_name_order = esc_sql($this->get_table_name_order());
 
 		if(!$this->check_presence_in_database($order_id, $action, 'completed')) {
 			$data = [
@@ -152,7 +147,7 @@ class Yespo_Logging_Data
 
 	private function check_presence_in_database(string $order_id, string $action, string $status){
 		global $wpdb;
-		$table_name_order = esc_sql($this->table_name_order);
+		$table_name_order = esc_sql($this->get_table_name_order());
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		return $wpdb->get_var(
@@ -166,4 +161,16 @@ class Yespo_Logging_Data
 		);
 	}
 
+	/**
+	 * The log tables belong to the site the code runs on at this moment (it may be another site inside a switch).
+	 */
+	private function get_table_name(){
+		global $wpdb;
+		return $wpdb->prefix . 'yespo_contact_log';
+	}
+
+	private function get_table_name_order(){
+		global $wpdb;
+		return $wpdb->prefix . 'yespo_order_log';
+	}
 }

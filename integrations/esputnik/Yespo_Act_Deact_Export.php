@@ -15,12 +15,18 @@ class Yespo_Act_Deact_Export
 			return;
 		}
 
+		// The catch-up sends data: an idle site waits (the deactivation time stays stored).
+		if (!Yespo_Site_State::gate('activation catch-up')) {
+			return;
+		}
+
 		$deactivated_timestamp_unix = (int) $options['yespo_plugin_deactivated_unix'];
 		$deactivated_timestamp_datetime = sanitize_text_field($options['yespo_plugin_deactivated_datetime']);
 
 		try {
 			self::update_contacts($deactivated_timestamp_unix);
-			self::update_orders($deactivated_timestamp_datetime);
+			if (class_exists('WooCommerce')) self::update_orders($deactivated_timestamp_datetime);
+			else Yespo_Site_State::log_not_sent('activation catch-up', 'WooCommerce is not loaded, orders left out');
 		} catch (Exception $e) {
 			(new Yespo_Logger())->write_to_file('ACT DEACT', $e->getMessage(), 'EXCEPTION');
 		}

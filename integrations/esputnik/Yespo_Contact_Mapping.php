@@ -63,14 +63,56 @@ class Yespo_Contact_Mapping
 			$data['dedupeOn'] = 'externalCustomerId';
 
 			$user_objects = get_users(['include' => $users]);
+			$skipped = 0;
 
 			foreach($user_objects as $user){
+				if(!self::is_mappable($user)){
+					$skipped++;
+					continue;
+				}
 				$user_array = self::user_transformation_to_array($user);
 				$data['contacts'][] = self::data_woo_to_yes($user_array);
 				$contact->add_entry_queue_items($user->user_email);
 			}
+
+			if($skipped > 0) Yespo_Site_State::log_not_sent('bulk contacts', 'WooCommerce is not loaded, contacts with a state left out', $skipped . ' contacts');
+			if(empty($data['contacts'])) return [];
 		}
 		return $data;
+	}
+
+	/**
+	 * A contact with a billing or shipping state needs WooCommerce (the state name comes from its country list);
+	 * without WooCommerce such a contact is not sent. A contact without a state is mapped as usual.
+	 */
+	public static function is_mappable($user){
+		return class_exists('WooCommerce') || !self::has_state($user);
+	}
+
+	/**
+	 * Ids of the users that cannot be mapped now (empty while WooCommerce is loaded).
+	 */
+	public static function get_unmappable_user_ids($user_ids){
+		$unmappable = [];
+
+		if(class_exists('WooCommerce')) return $unmappable;
+
+		foreach($user_ids as $user_id){
+			$user = get_userdata($user_id);
+			if($user && self::has_state($user)) $unmappable[] = $user_id;
+		}
+
+		return $unmappable;
+	}
+
+	/**
+	 * Language of the site a contact is sent for: the language of the site it is sent to (the locale is switched to that
+	 * site for the time of a cross-site send). The one place to extend for multilingual plugins.
+	 */
+	public static function get_site_language(){
+		$language = get_bloginfo('language');
+
+		return $language ? $language : '';
 	}
 
 	//remove user phone
@@ -114,7 +156,7 @@ class Yespo_Contact_Mapping
 			'address_2' => !empty($user->billing_address_2) ? sanitize_text_field($user->billing_address_2) : (!empty($user->shipping_address_2) ? sanitize_text_field($user->shipping_address_2) : ''),
 			'phone' => !empty($user->billing_phone) ? sanitize_text_field($user->billing_phone) : (!empty($user->shipping_phone) ? sanitize_text_field($user->shipping_phone) : ''),
 			'postcode' => !empty($user->billing_postcode) ? sanitize_text_field($user->billing_postcode) : (!empty($user->shipping_postcode) ? sanitize_text_field($user->shipping_postcode) : ''),
-			'languageCode' => !empty(substr(get_user_meta($user->ID, 'locale', true), 0, 2)) ? substr(get_user_meta($user->ID, 'locale', true), 0, 2) : ( get_bloginfo('language') ? get_bloginfo('language') : '')
+			'languageCode' => !empty(substr(get_user_meta($user->ID, 'locale', true), 0, 2)) ? substr(get_user_meta($user->ID, 'locale', true), 0, 2) : self::get_site_language()
 		];
 	}
 
@@ -143,5 +185,9 @@ class Yespo_Contact_Mapping
 				return $states[$state_id];
 			}
 		}
+	}
+
+	private static function has_state($user){
+		return (!empty($user->billing_country) && !empty($user->billing_state)) || (!empty($user->shipping_country) && !empty($user->shipping_state));
 	}
 }

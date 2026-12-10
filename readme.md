@@ -106,11 +106,11 @@ This function passes the key to the method send\_keys() of the class Yespo\_Acco
 
 All requests to the Yespo API (https://yespo.io/api/v1/...: account, contacts, orders, site domains and script, web push, contact token) are sent by the method request() of the class Yespo\_Api\_Client with wp\_remote\_request(). The tracker (class Yespo\_Web\_Tracking\_Curl\_Request, https://tracker.yespo.io/api/v2) and remote logging (class Yespo\_Logging\_Remote, https://events.yespo.io) keep their own transports. The class has no constructor arguments and keeps no state:
 
-* **Authorization:** Basic with the API key, read from yespo\_options on every call unless the caller passes the options: send\_keys() passes the entered key; the classes Yespo\_Contact, Yespo\_Order and Yespo\_Web\_Tracking\_Script pass the options they read when the object is created  
-* **Timeout:** 60 seconds by default; 30 seconds for the key check (send\_keys()) and the site script and domains requests; a caller can set its own value with the timeout argument  
+* **Authorization:** Basic with the API key, read from yespo\_options of the current site on every call unless the caller passes the options: only send\_keys() passes the entered key (the key is never kept in an object, so a call inside another site of a network uses that site's key)  
+* **Timeout:** 60 seconds by default; 30 seconds for the key check (send\_keys()) and the site script and domains requests; a caller can set its own value with the timeout argument; the runtime contact and order sends and the retry jobs use 10 seconds (see [Cron export tasks](#cron-export-tasks))  
 * **Result:** an array with code (HTTP status, 0 when there is no response, for example a network error or timeout), body (decoded JSON as an array, otherwise the response string), raw\_body (the response as received), headers (names in lower case), error (message of the network error, empty otherwise) and retry\_after (seconds from the Retry-After header, given in seconds or as an HTTP date in the form Wed, 09 Dec 2026 15:00:00 GMT; null when absent or not readable)  
 * **Helpers:** is\_unauthorized() (401), is\_unavailable() (no response or 5xx), is\_rate\_limited() (429), failed\_contacts() and failed\_orders() (the sent contacts or orders that Yespo rejected in failedContacts / failedOrders: contacts are matched by email, then by phone; orders by externalOrderId). The callers still turn the result into what they handled before: contacts, orders and get\_profile\_name() get the status code for orders, DELETE, 400, 429 and 500 (otherwise the response body), and "Error: ..." when there is no response; the key check, the site script and domains, web push and the token callers get the JSON string with message, response\_body and code (the token one without message); when there is no response, the key check and the site script and domains callers get "Error: ..." and the web push and token callers get that JSON with an empty code  
-* **Logging:** requests for contacts, orders and the account name (method get\_profile\_name()) are logged as before and only when a response was received: the response is passed to [remote logging](#remote-logging) by export\_data\_dealing() and the request body is written to the table yespo\_curl\_json (see [Exported data log](#exported-data-log)), only for requests that have a body: POST contacts and orders write a row, DELETE contact and the account name GET do not. A network error or timeout is not logged. The other requests (key check, site script and domains, web push, token) are not logged by the client; the events listed in [Remote logging](#remote-logging) are sent by their callers
+* **Logging:** requests for contacts, orders and the account name (method get\_profile\_name()) are logged as before and only when a response was received: the response is passed to [remote logging](#remote-logging) by export\_data\_dealing() and the request body is written to the table yespo\_curl\_json (see [Exported data log](#exported-data-log)), only for requests that have a body: POST contacts and orders write a row, DELETE contact and the account name GET do not. The client itself logs nothing for a network error or timeout: for contacts and orders the method after\_request() of the class Yespo\_Send\_Queue passes the answer to export\_data\_dealing() (with remote\_log off in the client) and writes a failed attempt without a response as described in [Remote logging](#remote-logging). The other requests (key check, site script and domains, web push, token) are not logged by the client; the events listed in [Remote logging](#remote-logging) are sent by their callers
 
 ## Tracking script retrieval
 
@@ -137,9 +137,26 @@ After receiving a positive response (status code 200), the plugin proceeds to in
    * The response with the number of orders is formed by the method get\_export\_orders\_count() of the Yespo\_Export\_Orders class  
    * The result is passed to the frontend
 
+## Site state
+
+A site sends nothing to Yespo while the class Yespo\_Site\_State (method get\_idle\_reason()) names a reason. Some reasons are stored states in the site option yespo\_site\_state (not in yespo\_options), the others are read from the site itself. The stored states are only read by this version: the plugin does not set them automatically yet (the key check, the activation and the update flows set them when those flows support it), so a 401 answer does not switch a site to idle by itself:
+
+* the site is archived, marked as spam or deleted (Multisite)  
+* stored states: the key was rejected (401), the Yespo account is used by another site, or the site is an unconnected clone of another one  
+* there is no API key  
+* stored state: the plugin is being updated  
+
+While a reason applies, the export cron does nothing except the local cleanup, no runtime event (profile, login, deletion, cart, purchase, orders) is sent, the tracking script and web push scripts are not printed, the storefront AJAX actions (cart, web ID, App Inbox token) answer empty, and the admin actions that start or resume an export or install a script answer with the reason. The key form and the key check keep working. Saving a valid key clears the rejected-key and account-used-by-another-site reasons; the clone and update reasons stay. Every send class also checks the state before sending (the methods gate() and run\_for\_site() of Yespo\_Site\_State), so an entry point that forgot to check still sends nothing.
+
+When WooCommerce is not active (or not loaded in the current process) the site is not idle: only what needs WooCommerce is skipped, checked with class\_exists('WooCommerce') right before that code. Orders (cron export, historical export, runtime order) are not selected and their marks and cursors stay as they are; the tracker events for category, product, cart and purchase are not collected (the tracker script, login events and web push stay); a contact with a billing or shipping state is not sent, because the state name comes from WooCommerce (a contact without a state is sent). In the historical contacts export such contacts are counted as processed and the cursor passes them. No retry job is queued without WooCommerce.
+
+The options of this version (yespo\_site\_state, yespo\_send\_pause, yespo\_send\_attempt\_{hash}) are not removed on uninstallation yet, see [Pause and retries](#pause-and-retries).
+
+Every refusal is written to the [local log file](#local-log-file) with the entry NOT SENT, the place and the reason, at most once an hour per place and reason.
+
 # Data export to Yespo
 
-Contacts (POST and DELETE https://yespo.io/api/v1/contact, POST https://yespo.io/api/v1/contacts) and orders (POST https://yespo.io/api/v1/orders) are sent by the class Yespo\_Api\_Client with a timeout of 60 seconds. The body of a POST request is written to the table yespo\_curl\_json (DELETE has no body, so no row) and the response of every request is passed to remote logging; a network error or timeout is not logged. Details of the client — see [Plugin authorization](#plugin-authorization).
+Contacts (POST and DELETE https://yespo.io/api/v1/contact, POST https://yespo.io/api/v1/contacts) and orders (POST https://yespo.io/api/v1/orders) are sent by the class Yespo\_Api\_Client. The body of a POST request is written to the table yespo\_curl\_json (DELETE has no body, so no row) and the response is passed to remote logging. Runtime sends and retry jobs use a 10 second timeout, a temporary error starts the pause and the retries described in [Pause and retries](#pause-and-retries), and network errors and timeouts are written to the remote log by the job or the export batch, see [Remote logging](#remote-logging). Details of the client — see [Plugin authorization](#plugin-authorization).
 
 ## Fields mapping
 
@@ -206,7 +223,7 @@ After the cron is triggered, the method start\_active\_bulk\_export\_users() of 
 
 1. **Start conditions:**  
    * There is an entry with active status for user export in the table yespo\_export\_status\_log  
-   * No errors 0, 429, or 500 from the previous session  
+   * The account is not paused after a temporary error (see [Cron export tasks](#cron-export-tasks))  
    * The previous cron export iteration is completed  
 2. **Initialization:**  
    * Start time  
@@ -224,8 +241,8 @@ After the cron is triggered, the method start\_active\_bulk\_export\_users() of 
 6. **API response handling:**  
    * 200: yespo\_contact\_id is added, yespo\_highest\_exported\_user in the yespo\_options is updated  
    * 400: the mark yespo\_bad\_request is added to contacts, and the process continues as in the 200 case  
-   * 429, 500: the batch is marked as FINISHED. The error is written to yespo\_errors. The next attempt will occur only after 5 minutes  
-   * 401, 0: export is paused, a message is displayed. The batch is marked as FINISHED.  
+   * No response, 429, 5xx: the batch is not marked, the cursor and the counters stay, the pause of the account is set and the batch is written to the remote log. The next attempt occurs after the pause  
+   * 401: export is paused, a message is displayed. The batch is marked as FINISHED.  
 7. **Indicator update:**  
    * The ID of the last exported contact in the batch is stored in the property yespo\_highest\_exported\_user of yespo\_options.  
 8. **Export status update:**  
@@ -237,7 +254,7 @@ After the cron is triggered, the method start\_active\_bulk\_export\_users() of 
    * There are orders without the mark sent\_order\_to\_yespo, whose last update was more than 5 minutes ago  
    * No active export process is running  
    * A record with status active exists for order export in the table yespo\_export\_status\_log  
-   * No errors 0, 429, or 500 from the previous session  
+   * The account is not paused after a temporary error (see [Cron export tasks](#cron-export-tasks))  
    * The previous cron export iteration is completed  
 2. **Initialization:**  
    * Start time  
@@ -255,8 +272,8 @@ After the cron is triggered, the method start\_active\_bulk\_export\_users() of 
 6. **API response handling:**  
    * 200: the mark sent\_order\_to\_yespo is added, the batch is logged in yespo\_curl\_json  
    * 400: the mark yespo\_bad\_request is added to the orders, and the process continues as in the 200 case  
-   * 429, 500: the batch is marked as FINISHED. The error is recorded in yespo\_errors. The next attempt will occur only after 5 minutes  
-   * 401, 0: export is paused, a message is displayed. The batch is marked as FINISHED  
+   * No response, 429, 5xx: the cursor and the counters stay, the pause of the account is set and the batch is written to the remote log. The next attempt occurs after the pause  
+   * 401: export is paused, a message is displayed. The batch is marked as FINISHED  
 7. **Indicator update:**  
    * The ID of the last exported order in the batch is stored in the property yespo\_highest\_exported\_order of yespo\_options  
 8. **Export status update:**  
@@ -297,7 +314,9 @@ The progress bar displays the overall export progress across all data — both c
 ### Real-time users data export
 
 1. When a new user is registered or an existing user is updated, the event is captured by the hook profile\_update. In the function yespo\_update\_user\_profile\_function, user data is retrieved  
-2. The method update\_woo\_profile\_yespo() of the class Yespo\_Contact maps the data using update\_woo\_to\_yes() of the class Yespo\_Contact\_Mapping and sends POST [https://yespo.io/api/v1/contact](https://yespo.io/api/v1/contact) to Yespo
+2. The method update\_woo\_profile\_yespo() of the class Yespo\_Contact maps the data using update\_woo\_to\_yes() of the class Yespo\_Contact\_Mapping and sends POST [https://yespo.io/api/v1/contact](https://yespo.io/api/v1/contact) to Yespo with a timeout of 10 seconds (the contact is rebuilt from the user when the call is retried)  
+3. 2xx and 409 (a repeated contact) count as sent. A temporary error (no response, timeout, 429, 5xx) sets the pause of the account and queues a retry job (see [Cron export tasks](#cron-export-tasks)); while the account is paused the change is queued at once without a request. 400 and other data errors are not retried and are written to the remote log. Phone removal and contact deletion keep their earlier behavior: they are sent in the request and are not retried; a temporary failure counts for the pause of the account and is written to the remote log only when it happens outside the request of a customer (cron, WP-CLI), never while a customer waits (other answers are logged as before; a failed GDPR deletion is repeated by the cron from the table yespo\_contact\_log)  
+4. In a network the same send can go to the account of another site (method run\_for\_site() of Yespo\_Site\_State): it switches to that site, checks that site's state, uses that site's API key, language (switch\_to\_locale() with the site's WPLANG, used for languageCode) and log tables, and switches back. Objects that send (Yespo\_Contact, Yespo\_Order) remember the site they were created on and refuse to send from another one. The retry job of such a send is stored on the site the request came from and carries the target site id
 
 #### User deletion
 
@@ -309,16 +328,16 @@ The progress bar displays the overall export progress across all data — both c
 ##### GDPR deletion
 
 1. The GDPR deletion request is captured by the hook wp\_privacy\_personal\_data\_erased. The hook triggers the function yespo\_clean\_user\_data\_after\_data\_erased\_function, which retrieves the user by email  
-2. The event is logged into the table yespo\_contact\_log using the method create() of the class Yespo\_Logging\_Data  
+2. The event is logged into the table yespo\_contact\_log using the method create() of the class Yespo\_Logging\_Data (in 1.2.2 the insert had a wrong number of values and wrote no rows; fixed)  
 3.  After being processed by the cron job, the user is deleted using delete\_from\_yespo() of the class Yespo\_Contact via DELETE [https://yespo.io/api/v1/contact?externalCustomerId={ID}\&erase=true](https://yespo.io/api/v1/contact?externalCustomerId={ID}&erase=true). This occurs within 15–20 minutes
 
 ### Real-time orders data export
 
 1. The method schedule\_export\_orders() of the class Yespo\_Export\_Orders selects the IDs of orders that were modified more than 5 minutes ago  
-2. If there are errors — the export is stopped  
-3. If the number of orders is greater than 0:  
+2. If the number of orders is greater than 0:  
    * In a loop, the order IDs are processed, and each order is mapped using the method order\_woo\_to\_yes() of the class Yespo\_Order\_Mapping  
-   * The data is sent using the method create\_order\_on\_yespo() of the class Yespo\_Order via POST [https://yespo.io/api/v1/orders](https://yespo.io/api/v1/orders).
+   * The data is sent using the method create\_order\_on\_yespo() of the class Yespo\_Order via POST [https://yespo.io/api/v1/orders](https://yespo.io/api/v1/orders) with a timeout of 10 seconds  
+   * 2xx and 400 mark the order (400 also adds yespo\_bad\_request); 401 stops the order export; a temporary error sets the pause of the account and queues a retry job, which sends the order as it is when the job runs. While the account is paused the order is queued at once without a request (the order is not selected again by the 5-minute window)  
 
 The order modification time is kept up to date by the hook woocommerce\_update\_order: when the WooCommerce option woocommerce\_db\_sync\_enabled is not yes, the method update\_last\_modified\_time() of the class Yespo\_Order writes the current time to post\_modified\_gmt of the order in the posts table.
 
@@ -334,12 +353,27 @@ The cron job yespo\_export\_data\_cron runs every minute and calls, in this orde
 6. remove\_user\_after\_erase() of the class Yespo\_Contact – GDPR deletion of users  
 7. check\_exist\_label\_500() of the classes Yespo\_Web\_Tracking\_Script and Yespo\_Web\_Push – if a script request returned 500, retries it every minute for 5 minutes, then shows the error form
 
+Steps 2–4 wait while the account of the site is paused (see below); step 5 queues the orders as retry jobs instead of sending them; steps 1, 6 and 7 do not wait; a site that does not send (see [Site state](#site-state)) skips the whole task.
+
+### Pause and retries
+
+A temporary error is no response (network error, timeout), 429 or any 5xx. Any request to Yespo for contacts or orders that ends so sets or lengthens the pause of the account of the site (site option yespo\_send\_pause: until timestamp and step). The pause grows with every such failure: 1, 3, 5, 10 and 15 minutes, then stays at 15 minutes. With 429 the pause is at least Retry-After (at most 1 hour; a longer value is cut and logged). The first answer that is not a temporary error (including 400, 401 and 409) removes the pause.
+
+* While the pause lasts, the historical export waits (the batches and start\_unexported\_orders\_because\_errors() send nothing) and the runtime sends are queued instead of sent. An export stopped by a temporary error resumes after the pause  
+* A retry is an Action Scheduler job: hook yespo\_send\_retry, group yespo, arguments: the site id of the account, the type (contact or order) and the user or order id. It is listed in WooCommerce → Status → Scheduled Actions of the site that started the send. The attempt number is kept in a site option yespo\_send\_attempt\_{hash}, not in the arguments, so a pending job of the same item is not duplicated. The payload is built from the current data when the job runs  
+* The job runs when the pause ends: retries after 1, 3, 5, 10, 15 and 15 minutes (the delay is the current step of the account). When the pause is not over the job moves itself without a request; only the first job after the pause sends (one probe per account) and the others wait for the new pause end if it fails  
+* A retry job and a runtime send use a 10 second timeout  
+* After the 6th failed retry the item is given up and RETRIES EXHAUSTED is written to the [local log file](#local-log-file); the pause stays until a success. RETRIES EXHAUSTED is also written when no job can be queued: Action Scheduler is not available or not started, WooCommerce is not loaded, or the job could not be scheduled. Retries need Action Scheduler 3.3 or newer (bundled with WooCommerce)  
+* Data errors (400, failedContacts, failedOrders) are not retried; 401 is not retried either. 409 on POST contact counts as sent  
+* The table yespo\_errors is no longer written or read (it stays until the plugin is deleted); the pause replaces it. The options yespo\_site\_state, yespo\_send\_pause and yespo\_send\_attempt\_{hash} are not removed by the plugin uninstallation yet  
+
 ## Data update after plugin reactivation
 
 Changes made while the plugin was deactivated are sent to Yespo when it is activated again (class Yespo\_Act\_Deact\_Export):
 
 1. On deactivation, the time is saved to yespo\_options: yespo\_plugin\_deactivated\_unix and yespo\_plugin\_deactivated\_datetime  
 2. On activation:  
+   * Nothing is sent while the site does not send or the account is paused (see [Site state](#site-state)); orders are skipped without WooCommerce  
    * Contacts already sent to Yespo (with yespo\_contact\_id) whose last\_update meta is within the deactivation period (up to 2000) are mapped with create\_bulk\_export\_array() of the class Yespo\_Contact\_Mapping and sent with export\_bulk\_users() of the class Yespo\_Contact  
    * Orders already sent to Yespo (with sent\_order\_to\_yespo) whose post\_modified\_gmt is after the deactivation time are mapped with create\_bulk\_order\_export\_array() of the class Yespo\_Order\_Mapping and sent with create\_bulk\_orders\_on\_yespo() of the class Yespo\_Order  
    * Both keys are removed from yespo\_options. The results are written to the [local log file](#local-log-file)
@@ -423,11 +457,13 @@ Logged events (message):
 * Web tracking: WEB\_TRACKING\_STATUSCART\_\*, WEB\_TRACKING\_PURCHASED\_ITEMS\_\*, WEB\_TRACKING\_CUSTOMER\_DATA\_\*, WEB\_TRACKING\_FAILED  
 * App Inbox: APP\_INBOX\_ENABLED, APP\_INBOX\_DISABLED
 
+A failed attempt of a runtime or retry send (and of a bulk export batch) is sent with the same messages as before (DATA\_SYNC\_FAILED, SEND\_CONTACTS\_BULK\_FAILED, SEND\_ORDERS\_BULK\_FAILED); a network error or timeout is now sent too, with the errorMessage "Error no response: ..." (method export\_no\_response()). A temporary error of a send made in the request of a customer is not logged there: the retry job writes it (the first failure is kept with the job). Data errors (400) are logged in the request. Every remote log call has a 10 second timeout (60 before).
+
 Suffixes: \_SUCCESS for INFO; \_FAILED (web tracking events: \_ERROR) for ERROR.
 
 ## Local log file
 
-The class Yespo\_Logger writes to wp-content/uploads/yespo-cdp/yespo.logs.{MM}{YYYY}.txt (one file per month). The directory is created on the first write and protected with .htaccess (Deny from all). The file contains web tracking requests (StatusCart, PurchasedItems, CustomerData), tracking and web push script requests, data update after reactivation, bulk export results and errors.
+The class Yespo\_Logger writes to wp-content/uploads/yespo-cdp/yespo.logs.{MM}{YYYY}.txt (one file per month). The directory is created on the first write and protected with .htaccess (Deny from all). The file contains web tracking requests (StatusCart, PurchasedItems, CustomerData), tracking and web push script requests, data update after reactivation, bulk export results and errors. It also gets NOT SENT (a send refused by the site state, see [Site state](#site-state)), RETRIES EXHAUSTED, RETRY DROPPED (the site of a job does not send any more) and RETRY-AFTER CAPPED (see [Cron export tasks](#cron-export-tasks)).
 
 The daily cron job yespo\_remove\_old\_logs (method remove\_old\_logs()) removes entries older than 3 days from the current month's file.
 

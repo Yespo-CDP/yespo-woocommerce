@@ -21,11 +21,13 @@ class Yespo_Web_Tracking_Aggregator
 
 	public function localize_scripts(){
 
-		$category = $this->category->get_data();
-		$product = $this->product->get_data();
+		// Category, product and cart page events need WooCommerce; without it they are skipped, the other events stay.
+		$woocommerce_loaded = class_exists('WooCommerce');
+		$category = $woocommerce_loaded ? $this->category->get_data() : null;
+		$product = $woocommerce_loaded ? $this->product->get_data() : null;
 		$front = $this->front->get_data();
 		$notFound = $this->notFound->get_data();
-		$cart = $this->cart->get_cart_page();
+		$cart = $woocommerce_loaded ? $this->cart->get_cart_page() : null;
 		$userData = $this->userData->get_data();
 
 		$tracking_data = $this->get_localization_map(

@@ -23,9 +23,27 @@ function yespo_get_settings() {
 }
 
 /**
+ * Answer an admin AJAX action that would send data with the reason and stop, when the site is idle.
+ *
+ * @param string $where Name of the action (goes to the local log).
+ */
+function yespo_refuse_when_idle( $where ) {
+	if ( \Yespo\Integrations\Esputnik\Yespo_Site_State::gate( $where ) ) {
+		return;
+	}
+
+	wp_send_json_error( array( 'reason' => \Yespo\Integrations\Esputnik\Yespo_Site_State::get_idle_reason() ) );
+}
+
+/**
  * show error api key notice
  */
 function yespo_error_api_key_admin_notice_function() {
+	// An idle site or a site without a key makes no Yespo call on admin pages.
+	if ( ! \Yespo\Integrations\Esputnik\Yespo_Site_State::can_send() ) {
+		return;
+	}
+
 	if ( get_option( 'yespo_options' ) !== false ) {
 		$options = get_option('yespo_options', array());
 		if (isset($options['yespo_api_key'])) $yespo_api_key = sanitize_text_field($options['yespo_api_key']);
@@ -119,7 +137,8 @@ function yespo_check_api_authorization_function(){
 			(new \Yespo\Integrations\Esputnik\Yespo_Account())->add_entry_auth_log($yespo_api_key, $result);
 			if (isset($result) && strpos($result->code, 'Connection refused') !== false) $result->code = 0;
 			if ($result && $result->code === 200) {
-				(new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->start_unexported_orders_because_errors();
+				$can_send = \Yespo\Integrations\Esputnik\Yespo_Site_State::gate('key check');
+				if ($can_send) (new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->start_unexported_orders_because_errors();
 
 				/* webtracking */
 				$is_webtracking = (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->is_script_in_options();
@@ -136,7 +155,7 @@ function yespo_check_api_authorization_function(){
 				if($get_webtracking_response && $get_webtracking_response === 500 && !$is_webtracking){
 
 					(new \Yespo\Integrations\Webtracking\Yespo_Logger())->write_to_file('500', $get_webtracking_response, 'umova inside 500 api');
-					$is_webtracking = (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->check_exist_label_500();
+					if ($can_send) $is_webtracking = (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->check_exist_label_500();
 				}
 				if($get_webtracking_response > 199 && $get_webtracking_response < 300){
 					(new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->remove_label_500();
@@ -159,7 +178,7 @@ function yespo_check_api_authorization_function(){
 
 					(new \Yespo\Integrations\Webtracking\Yespo_Logger())->write_to_file('500', $get_push_response, 'umova inside 500 api');
 					
-					$is_webpush = (new Yespo\Integrations\Webpush\Yespo_Web_Push())->check_exist_label_500();
+					if ($can_send) $is_webpush = (new Yespo\Integrations\Webpush\Yespo_Web_Push())->check_exist_label_500();
 				}
 				if($get_push_response > 199 && $get_push_response < 300){
 					(new Yespo\Integrations\Webpush\Yespo_Web_Push())->remove_label_500();
@@ -201,6 +220,7 @@ function yespo_save_settings_via_form_function() {
 		if (isset($result) && strpos($result->code, 'Connection refused') !== false) $result->code = 0;
 		if ($result->code === 200) {
 			update_option('yespo_options', $options);
+			\Yespo\Integrations\Esputnik\Yespo_Site_State::clear_after_key_save();
 			$userData = $accountClass->get_profile_name();
 			if (!empty($userData)) {
 				$objResponse = json_decode($userData);
@@ -282,6 +302,8 @@ function yespo_get_yespo_tracking_code_function() {
 		return;
 	}
 
+	yespo_refuse_when_idle('install tracking script');
+
 	if (get_option('yespo_options') !== false) {
 		$options = get_option('yespo_options', array());
 		if (isset($options['yespo_api_key'])) $yespo_api_key = sanitize_text_field($options['yespo_api_key']);
@@ -341,6 +363,8 @@ function yespo_get_yespo_webpush_code_function() {
 	if ( ! current_user_can( 'manage_options' ) ) {
 		return;
 	}
+
+	yespo_refuse_when_idle('install web push script');
 
 	if (get_option('yespo_options') !== false) {
 		$options = get_option('yespo_options', array());
@@ -448,6 +472,10 @@ function yespo_update_user_profile_function($user_id, $old_user_data) {
 		return;
 	}
 
+	if (!\Yespo\Integrations\Esputnik\Yespo_Site_State::gate('profile update')) {
+		return;
+	}
+
 	if (isset($_POST['woocommerce-edit-address-nonce'])) {
 		if (!check_admin_referer('woocommerce-edit-address', 'woocommerce-edit-address-nonce')) {
 			return;
@@ -485,6 +513,19 @@ function yespo_update_user_profile_function($user_id, $old_user_data) {
 }
 
 add_action('profile_update', 'yespo_update_user_profile_function', 10, 2);
+
+/**
+ * Retry of a send that failed for a temporary reason (Action Scheduler job of the send queue). Runs on the site that
+ * owns the job store; the target site's state is checked inside.
+ *
+ * @param int    $blog_id Blog id of the account the item belongs to.
+ * @param string $type    Item type: contact or order.
+ * @param int    $item_id User id or order id.
+ */
+function yespo_send_retry_function( $blog_id, $type, $item_id ) {
+	( new \Yespo\Integrations\Esputnik\Yespo_Send_Queue() )->run_job( $blog_id, $type, $item_id );
+}
+add_action( 'yespo_send_retry', 'yespo_send_retry_function', 10, 3 );
 
 /***
  * EXPORT USERS
@@ -543,6 +584,8 @@ function yespo_export_user_data_to_esputnik_function(){
 		wp_die();
 	}
 
+	yespo_refuse_when_idle('start users export');
+
 	if(isset($_POST['action']) && sanitize_text_field(wp_unslash($_POST['action'])) === 'yespo_export_user_data_to_esputnik' ) {
 		$service = sanitize_key( wp_unslash( $_POST['service'] ?? '' ) );
 		if( $service !== '' ){
@@ -581,12 +624,18 @@ function yespo_delete_woocommerce_user_function( $user_id ) {
 	if($user && $user->user_email){
 		(new Yespo\Integrations\Esputnik\Yespo_Contact())->add_entry_removed_user($user->user_email);
 	}
+	if (!\Yespo\Integrations\Esputnik\Yespo_Site_State::gate('delete user')) {
+		return;
+	}
 	(new Yespo\Integrations\Esputnik\Yespo_Contact())->delete_from_yespo($user_id, true);
 }
 add_action( 'delete_user', 'yespo_delete_woocommerce_user_function');
 
 /*** Remove personal data from Yespo after erase personal data ***/
 function yespo_clean_user_data_after_data_erased_function( $erased ){
+	if ( ! \Yespo\Integrations\Esputnik\Yespo_Site_State::gate( 'personal data erased' ) ) {
+		return;
+	}
 	if ( is_numeric( $erased ) && $erased > 0 ){
 		$order = get_post( $erased );
 		if ( $order && $order instanceof WP_Post ){
@@ -666,6 +715,8 @@ function yespo_export_order_data_function(){
 		wp_die();
 	}
 
+	yespo_refuse_when_idle('start orders export');
+
 	if(isset($_POST['action']) && sanitize_text_field(wp_unslash($_POST['action'])) === 'yespo_export_order_data_to_esputnik' ) {
 		$service = sanitize_key( wp_unslash( $_POST['service'] ?? '' ) );
 		if( $service !== '' ){
@@ -706,7 +757,7 @@ add_action('wp_ajax_yespo_get_process_export_orders_data_to_esputnik', 'yespo_ge
 
 /*** set label of creation time to order ***/
 function yespo_add_order_time($order_id) {
-	if (!$order_id) {
+	if (!$order_id || !class_exists('WooCommerce')) {
 		return;
 	}
 
@@ -757,6 +808,8 @@ function yespo_resume_export_function(){
 		wp_die();
 	}
 
+	yespo_refuse_when_idle('resume export');
+
 	if(isset($_GET['action']) && sanitize_text_field(wp_unslash($_GET['action'])) === 'yespo_resume_export_data' ) {
 		$exported = Yespo\Integrations\Esputnik\Yespo_Export_Service::get_exported_number();
 		$total = Yespo\Integrations\Esputnik\Yespo_Export_Service::get_export_total();
@@ -785,6 +838,10 @@ add_filter( 'cron_schedules', 'yespo_establish_custom_cron_interval_function' );
 
 /*** START CRON JOB ***/
 function yespo_export_data_cron_function(){
+	// Nothing is sent by an idle site or a site without a key; the hourly and daily tasks below only clean local data.
+	if (!\Yespo\Integrations\Esputnik\Yespo_Site_State::gate('export cron')) {
+		return;
+	}
 	set_time_limit(60);
 	(new \Yespo\Integrations\Esputnik\Yespo_Account())->set_orgId(); //set orgId value
 	(new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->start_unexported_orders_because_errors();
@@ -827,6 +884,9 @@ add_action( 'admin_enqueue_scripts', 'yespo_enqueue_scripts_localization' );
  **/
 //add tracking code and send tracking data to yespo
 function yespo_add_tracking_codes() {
+	if (!\Yespo\Integrations\Esputnik\Yespo_Site_State::can_send()) {
+		return;
+	}
 	$script = (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->get_script_from_options();
 	if ( $script ) {
 		$script_content = (string) $script;
@@ -852,6 +912,9 @@ add_action('yespo_after_scripts', 'yespo_enqueue_tracking_scripts');
 
 // get cart data due ajax request
 function yespo_get_cart_contents_function(){
+	if (!\Yespo\Integrations\Esputnik\Yespo_Site_State::can_send()) {
+		wp_send_json_error(0);
+	}
 	if ( ! isset( $_POST['yespo_get_cart_nonce_name'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash ($_POST['yespo_get_cart_nonce_name'])), 'yespo_get_cart_content_nonce' ) ) {
 		return;
 	}
@@ -868,6 +931,9 @@ add_action('wp_ajax_nopriv_yespo_get_cart_contents', 'yespo_get_cart_contents_fu
 
 // UPDATE ORDER LAST MODIFIED TIME
 add_action('woocommerce_update_order', function($order_id) {
+	if ( ! class_exists( 'WooCommerce' ) ) {
+		return false;
+	}
 	if ( 'yes' !== get_option( 'woocommerce_db_sync_enabled', 'no' ) ) {
 		if ( ! is_numeric( $order_id ) || $order_id <= 0 ) {
 			return false;
@@ -880,6 +946,9 @@ add_action('woocommerce_update_order', function($order_id) {
 /**** BACKEND TRACKING CODE ****/
 // Getting and saving webid from frontend
 function yespo_save_webid_to_session() {
+	if (!\Yespo\Integrations\Esputnik\Yespo_Site_State::can_send()) {
+		wp_send_json_error(array());
+	}
 	if ( ! isset( $_POST['yespo_tenant_webid_nonce_name'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash ($_POST['yespo_tenant_webid_nonce_name'])), 'yespo_send_tenant_webid' ) ) {
 		return;
 	}
@@ -936,11 +1005,18 @@ add_action('wp_ajax_nopriv_save_webid', 'yespo_save_webid_to_session');
 
 // user events
 function yespo_handle_user_event_function($user_id_or_login, $user = null) {
+	if (!\Yespo\Integrations\Esputnik\Yespo_Site_State::gate('login event')) {
+		return;
+	}
 	(new Yespo\Integrations\Webtracking\Yespo_User_Event())->handle_user_event($user_id_or_login, $user);
 }
 add_action('wp_login', 'yespo_handle_user_event_function', 10, 2); // user authorization
 
 function yespo_update_user_event_function($user_id_or_login, $user = null) {
+
+	if (!\Yespo\Integrations\Esputnik\Yespo_Site_State::gate('profile update event')) {
+		return;
+	}
 
 	if (get_transient('yespo_user_event_triggered')) return;
 
@@ -959,6 +1035,7 @@ add_action('profile_update', 'yespo_update_user_event_function', 10, 2); // user
 
 //cart events
 function yespo_add_to_cart_event_function($cart_item_key, $product_id, $quantity, $variation_id, $variation, $cart_item_data) {
+	if (!class_exists('WooCommerce') || !\Yespo\Integrations\Esputnik\Yespo_Site_State::gate('add to cart event')) return;
 	if (get_transient('yespo_add_to_cart_event_triggered')) return;
 	set_transient('yespo_add_to_cart_event_triggered', true, 3);
 	(new Yespo\Integrations\Webtracking\Yespo_Cart_Event())->add_to_cart_event();
@@ -966,6 +1043,7 @@ function yespo_add_to_cart_event_function($cart_item_key, $product_id, $quantity
 add_action('woocommerce_add_to_cart', 'yespo_add_to_cart_event_function', 10, 6);
 
 function yespo_update_cart_event_function($cart_item_key, $quantity, $old_quantity, $cart ) {
+	if (!class_exists('WooCommerce') || !\Yespo\Integrations\Esputnik\Yespo_Site_State::gate('update cart event')) return;
 	if (get_transient('yespo_update_cart_event_triggered')) return;
 	set_transient('yespo_update_cart_event_triggered', true, 3);
 	(new Yespo\Integrations\Webtracking\Yespo_Cart_Event())->after_cart_item_quantity_update();
@@ -973,12 +1051,14 @@ function yespo_update_cart_event_function($cart_item_key, $quantity, $old_quanti
 add_action('woocommerce_after_cart_item_quantity_update', 'yespo_update_cart_event_function', 10, 4);
 
 function yespo_remove_cart_items_event_function($cart_item_key, $quantity ) {
+	if (!class_exists('WooCommerce') || !\Yespo\Integrations\Esputnik\Yespo_Site_State::gate('remove from cart event')) return;
 	(new Yespo\Integrations\Webtracking\Yespo_Cart_Event())->cart_item_removed();
 }
 add_action('woocommerce_cart_item_removed', 'yespo_remove_cart_items_event_function', 10, 2);
 
 //purchased items
 function yespo_send_purchased_data_function($order_id) {
+	if (!class_exists('WooCommerce') || !\Yespo\Integrations\Esputnik\Yespo_Site_State::gate('purchase event')) return;
 	(new Yespo\Integrations\Webtracking\Yespo_User_Event())->after_order_complete($order_id);
 	(new Yespo\Integrations\Webtracking\Yespo_Purchased_Event())->send_order_to_yespo($order_id);
 }
@@ -989,6 +1069,9 @@ add_action('woocommerce_thankyou', 'yespo_send_purchased_data_function', 10, 1);
  * WEB PUSH
  **/
 function yespo_add_webpush_codes() {
+	if (!\Yespo\Integrations\Esputnik\Yespo_Site_State::can_send()) {
+		return;
+	}
 	$script = (new Yespo\Integrations\Webpush\Yespo_Web_Push())->get_script_from_options();
 	if ( $script ) {
 		$script_content = (string) $script;
@@ -1054,6 +1137,9 @@ add_action('wp_ajax_change_configuration_status', 'yespo_change_configuration_st
 
 
 function yespo_get_app_inbox_auth_token_function() {
+	if (!\Yespo\Integrations\Esputnik\Yespo_Site_State::can_send()) {
+		wp_send_json(['success' => false, 'token' => '']);
+	}
 	if (
 		! isset($_POST['yespo_get_app_inbox_auth_token_nonce']) ||
 		! wp_verify_nonce(

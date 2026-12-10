@@ -6,6 +6,8 @@ use Exception;
 
 class Yespo_Logging_Remote
 {
+	// Seconds a log call may take: a log must not hold a request or a job for long (the API calls themselves keep their own timeouts).
+	const REQUEST_TIMEOUT = 10;
 
 	//added in functions yespo_save_settings_via_form_function()
 	public static function add_api_key_success()
@@ -343,7 +345,7 @@ class Yespo_Logging_Remote
 	}
 
 	/*
-	 * added in curl_request of Yespo_Curl_Request class */
+	 * added in request() of Yespo_Api_Client (calls with remote_log) and in after_request() of Yespo_Send_Queue */
 	public static function export_data_dealing($response_body, $code, $type_response, $offset){
 		if($response_body && $code > 199 && $code < 300 && $type_response === 'users' && $offset > 0) self::add_contacts_bulk_success($response_body, $code, $offset);
 		else if($response_body && $code < 199 || $code > 299 && $type_response === 'users' && $offset > 0) self::add_contacts_bulk_error($code, $response_body, $code, $offset);
@@ -374,6 +376,16 @@ class Yespo_Logging_Remote
 		//(new \Yespo\Integrations\Webtracking\Yespo_Logger())->write_to_file('200', self::generate_json($message, $log_level, $data), 'set app inbox disable');
 
 		return self::send_curl_request(self::generate_json($message, $log_level, $data));
+	}
+
+	/*
+	 * Same places as export_data_dealing(), for a request that got no response (network error, timeout): the entry is
+	 * written from a retry job or an export batch, never from the request of a customer. */
+	public static function export_no_response($error_message, $type_response, $offset){
+		$error_message = 'no response: ' . $error_message;
+		if($type_response === 'users' && $offset > 0) self::add_contacts_bulk_error($error_message, '', 0, $offset);
+		else if($type_response === 'orders' && $offset > 0) self::add_orders_bulk_error($error_message, '', 0, $offset);
+		else self::data_sync_error($error_message);
 	}
 
 	/***
@@ -421,11 +433,12 @@ class Yespo_Logging_Remote
 	{
 		$url = "https://events.yespo.io/logs/v1/plugin";
 		$auth_data = get_option('yespo_options');
+		$code = null;
 
 		try {
 			$args = [
 				'method'  => "POST",
-				'timeout' => 60,
+				'timeout' => self::REQUEST_TIMEOUT,
 				'headers' => [
 					'Accept'        => 'application/json; charset=UTF-8',
 					'Authorization' => 'Basic ' . base64_encode(':' . $auth_data['yespo_api_key']),
@@ -434,12 +447,9 @@ class Yespo_Logging_Remote
 				'body'    => !empty($json) ? wp_json_encode($json) : '',
 			];
 
+			// On a WP_Error the code and the body below are empty and the result carries an empty code; a log call never throws.
 			$response = wp_remote_request($url, $args);
-/*
-			if (is_wp_error($response)) {
-				return 'Error: ' . $response->get_error_message();
-			}
-*/
+
 			$code = wp_remote_retrieve_response_code($response);
 			$body = wp_remote_retrieve_body($response);
 

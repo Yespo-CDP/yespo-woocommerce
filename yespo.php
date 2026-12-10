@@ -21,7 +21,7 @@
 
 // If this file is called directly, abort.
 if ( !defined( 'ABSPATH' ) ) {
-    die( 'We\'re sorry, but you can not directly access this file.' );
+	die( 'We\'re sorry, but you can not directly access this file.' );
 }
 
 define( 'YESPO_VERSION', '1.2.2' );
@@ -36,33 +36,33 @@ define( 'YESPO_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 
 
 add_action(
-    'init',
-    static function () {
-        load_plugin_textdomain( YESPO_TEXTDOMAIN, false, dirname( plugin_basename( __FILE__ ) ) . '/languages' );
-    }
+	'init',
+	static function () {
+		load_plugin_textdomain( YESPO_TEXTDOMAIN, false, dirname( plugin_basename( __FILE__ ) ) . '/languages' );
+	}
 );
 
 if ( version_compare( PHP_VERSION, YESPO_MIN_PHP_VERSION, '<=' ) ) {
-    add_action(
-        'admin_init',
-        static function() {
-            deactivate_plugins( plugin_basename( __FILE__ ) );
-        }
-    );
-    add_action(
-        'admin_notices',
-        static function() {
-            echo wp_kses_post(
-                sprintf(
-                    '<div class="notice notice-error"><p>%s</p></div>',
-                    __( '"Yespo" requires PHP 7.4 or newer.', 'yespo-cdp' )
-                )
-            );
-        }
-    );
+	add_action(
+		'admin_init',
+		static function() {
+			deactivate_plugins( plugin_basename( __FILE__ ) );
+		}
+	);
+	add_action(
+		'admin_notices',
+		static function() {
+			echo wp_kses_post(
+				sprintf(
+					'<div class="notice notice-error"><p>%s</p></div>',
+					__( '"Yespo" requires PHP 7.4 or newer.', 'yespo-cdp' )
+				)
+			);
+		}
+	);
 
-    // Return early to prevent loading the plugin.
-    return;
+	// Return early to prevent loading the plugin.
+	return;
 }
 
 $yespo_libraries = require YESPO_PLUGIN_ROOT . 'vendor/autoload.php'; //phpcs:ignore
@@ -71,43 +71,43 @@ require_once YESPO_PLUGIN_ROOT . 'functions/functions.php';
 require_once YESPO_PLUGIN_ROOT . 'functions/debug.php';
 
 $requirements = new \Micropackage\Requirements\Requirements(
-    'Yespo',
-    array(
-        'php'            => YESPO_MIN_PHP_VERSION,
-        'php_extensions' => array( 'mbstring' ),
-        'wp'             => YESPO_WP_VERSION,
-    )
+	'Yespo',
+	array(
+		'php'            => YESPO_MIN_PHP_VERSION,
+		'php_extensions' => array( 'mbstring' ),
+		'wp'             => YESPO_WP_VERSION,
+	)
 );
 
 if ( ! $requirements->satisfied() ) {
-    $requirements->print_notice();
+	$requirements->print_notice();
 
-    return;
+	return;
 }
 
 if ( ! wp_installing() ) {
-    register_activation_hook( YESPO_MAIN_PLUGIN_FOLDER . '/' . 'yespo' . '.php', array( new \Yespo\Backend\ActDeact, 'activate' ) );
-    register_deactivation_hook( YESPO_MAIN_PLUGIN_FOLDER . '/' . 'yespo' . '.php', array( new \Yespo\Backend\ActDeact, 'deactivate' ) );
-    add_action(
-        'plugins_loaded',
-        static function () use ( $yespo_libraries ) {
-            new \Yespo\Engine\Initialize( $yespo_libraries );
-        }
-    );
+	register_activation_hook( YESPO_MAIN_PLUGIN_FOLDER . '/' . 'yespo' . '.php', array( new \Yespo\Backend\ActDeact, 'activate' ) );
+	register_deactivation_hook( YESPO_MAIN_PLUGIN_FOLDER . '/' . 'yespo' . '.php', array( new \Yespo\Backend\ActDeact, 'deactivate' ) );
+	add_action(
+		'plugins_loaded',
+		static function () use ( $yespo_libraries ) {
+			new \Yespo\Engine\Initialize( $yespo_libraries );
+		}
+	);
 }
 
 function yespo_export_data_activation(){
-    if (!wp_next_scheduled('yespo_export_data_cron')) {
-        wp_schedule_event(time(), 'every_minute', 'yespo_export_data_cron');
-    }
+	if (!wp_next_scheduled('yespo_export_data_cron')) {
+		wp_schedule_event(time(), 'every_minute', 'yespo_export_data_cron');
+	}
 
-    if (!wp_next_scheduled('yespo_script_cron_event')) {
-        wp_schedule_event(time(), 'hourly', 'yespo_script_cron_event');
-    }
+	if (!wp_next_scheduled('yespo_script_cron_event')) {
+		wp_schedule_event(time(), 'hourly', 'yespo_script_cron_event');
+	}
 
-    if (!wp_next_scheduled('yespo_remove_old_logs')) {
-        wp_schedule_event(time(), 'daily', 'yespo_remove_old_logs');
-    }
+	if (!wp_next_scheduled('yespo_remove_old_logs')) {
+		wp_schedule_event(time(), 'daily', 'yespo_remove_old_logs');
+	}
 
 }
 

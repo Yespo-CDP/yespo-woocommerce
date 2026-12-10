@@ -153,9 +153,13 @@ class Yespo_Site_State
 	 * Entry-point check: true when the current site may send, otherwise the refusal is logged and false returned.
 	 *
 	 * @param string $where Short name of the place that is about to send (goes to the log).
+	 * @param array  $flag  Optional customer or order the place is about to send: 'type' (Yespo_Send_Queue::TYPE_CONTACT or
+	 *                      TYPE_ORDER) and 'id'. When the site is idle the item gets a "change not sent" flag, so it is sent
+	 *                      when the site can send again. A site that was never connected (no key) flags nothing: the
+	 *                      initial export sends everything.
 	 * @return bool
 	 */
-	public static function gate( $where ) {
+	public static function gate( $where, $flag = array() ) {
 		$reason = self::get_idle_reason();
 
 		if ( '' === $reason ) {
@@ -163,6 +167,10 @@ class Yespo_Site_State
 		}
 
 		self::log_not_sent( $where, 'site is idle: ' . $reason );
+
+		if ( ! empty( $flag['type'] ) && ! empty( $flag['id'] ) && self::REASON_NO_KEY !== $reason ) {
+			Yespo_Change_Flags::set( $flag['type'], $flag['id'] );
+		}
 
 		return false;
 	}

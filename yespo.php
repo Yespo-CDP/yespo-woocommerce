@@ -42,6 +42,16 @@ add_action(
 	}
 );
 
+// The plugin works with the high-performance order storage (custom order tables).
+add_action(
+	'before_woocommerce_init',
+	static function () {
+		if ( class_exists( '\Automattic\WooCommerce\Utilities\FeaturesUtil' ) ) {
+			\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'custom_order_tables', YESPO_PLUGIN_ABSOLUTE, true );
+		}
+	}
+);
+
 if ( version_compare( PHP_VERSION, YESPO_MIN_PHP_VERSION, '<=' ) ) {
 	add_action(
 		'admin_init',

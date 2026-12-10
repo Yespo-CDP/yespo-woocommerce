@@ -10,7 +10,6 @@ class Yespo_Order
 	const CUSTOM_ORDER_REQUEST = 'POST';
 	private $wpdb;
 	private $blog_id;
-	const ORDER_META_KEY = 'sent_order_to_yespo';
 
 	public function __construct(){
 		global $wpdb;
@@ -24,8 +23,8 @@ class Yespo_Order
 			return __( 'The site does not send data to Yespo', 'yespo-cdp' );
 		}
 
-		// Backstop: an entry point that did not check the site state sends nothing either.
-		if (!Yespo_Site_State::gate('order ' . $operation)) {
+		// Backstop: an entry point that did not check the site state sends nothing either. The idle site flags the order.
+		if (!Yespo_Site_State::gate('order ' . $operation, ['type' => Yespo_Send_Queue::TYPE_ORDER, 'id' => $order->get_id()])) {
 			return __( 'The site does not send data to Yespo', 'yespo-cdp' );
 		}
 
@@ -56,7 +55,9 @@ class Yespo_Order
 				$queue->queue_item(Yespo_Send_Queue::TYPE_ORDER, $order->get_id());
 			}
 		} else{
-			update_post_meta($order->get_id(), self::ORDER_META_KEY, 'true');
+			$pending_flag = Yespo_Change_Flags::read(Yespo_Send_Queue::TYPE_ORDER, [$order->get_id()]);
+			Yespo_Marks::mark_orders([$order->get_id()]);
+			Yespo_Change_Flags::clear(Yespo_Send_Queue::TYPE_ORDER, $pending_flag);
 		}
 		return true;
 
@@ -91,6 +92,8 @@ class Yespo_Order
 		}
 
 		if (isset($orders['orders']) && $orders['orders'] > 0){
+			$pending_flags = Yespo_Change_Flags::read(Yespo_Send_Queue::TYPE_ORDER, array_column($orders['orders'], 'externalOrderId'));
+
 			// An export batch writes a temporary error to the remote log itself (nobody waits for it).
 			$result = $this->request_result($orders, 'orders', $offset, null, true);
 			$response = (int) $result['code'];
@@ -113,7 +116,8 @@ class Yespo_Order
 					}
 				}
 
-				if (!empty($values)) $this->add_labels_to_orders($values, self::ORDER_META_KEY, 'true');
+				if (!empty($values)) Yespo_Marks::mark_orders($values);
+				if (!empty($values)) Yespo_Change_Flags::clear(Yespo_Send_Queue::TYPE_ORDER, array_intersect_key($pending_flags, array_flip($values)));
 				if(isset($error_400) && count($error_400) > 0) Yespo_Errors::error_400($error_400,'orders');
 
 				//add log entries
@@ -131,34 +135,6 @@ class Yespo_Order
 			}
 		}
 		return false;
-	}
-
-	public function add_labels_to_orders($values, $meta_key, $meta_value){
-		global $wpdb;
-
-		$ordermeta_table = esc_sql($wpdb->usermeta);
-		$placeholders = [];
-		$query_values = [];
-		$post_meta = esc_sql( $wpdb->postmeta );
-
-		foreach ($values as $order_id) {
-			$placeholders[] = "(%d, %s, %s)";
-			$query_values[] = $order_id;
-			$query_values[] = $meta_key;
-			$query_values[] = $meta_value;
-		}
-
-		if (!empty($query_values)) {
-			$placeholders_string = implode(", ", $placeholders);
-
-			// phpcs:ignore WordPress.DB
-			return $wpdb->query($wpdb->prepare("INSERT INTO {$post_meta} (post_id, meta_key, meta_value) VALUES {$placeholders_string} ON DUPLICATE KEY UPDATE meta_value = VALUES(meta_value)",...$query_values));
-		}
-		return false;
-	}
-
-	public function get_meta_key(){
-		return self::ORDER_META_KEY;
 	}
 
 	public function add_time_label($order_id){
@@ -250,7 +226,9 @@ class Yespo_Order
 
 		$data = Yespo_Order_Mapping::order_woo_to_yes($order);
 		if (!$data) {
-			update_post_meta($order->get_id(), self::ORDER_META_KEY, 'true');
+			$pending_flag = Yespo_Change_Flags::read(Yespo_Send_Queue::TYPE_ORDER, [$order->get_id()]);
+			Yespo_Marks::mark_orders([$order->get_id()]);
+			Yespo_Change_Flags::clear(Yespo_Send_Queue::TYPE_ORDER, $pending_flag);
 			return ['status' => Yespo_Send_Queue::SENT];
 		}
 
@@ -268,19 +246,25 @@ class Yespo_Order
 	 * @return array status (an outcome constant of Yespo_Send_Queue).
 	 */
 	private function send_order($order, $data, $operation, $from_job) {
+		$pending_flag = $order && is_a($order, 'WC_Order') ? Yespo_Change_Flags::read(Yespo_Send_Queue::TYPE_ORDER, [$order->get_id()]) : [];
+
 		$result = $this->request_result($data, 'orders', 1000000, Yespo_Send_Queue::REQUEST_TIMEOUT, $from_job, !$from_job);
 		$status = Yespo_Send_Queue::classify($result);
 		$response = (int) $result['code'];
 
 		if ($status === Yespo_Send_Queue::SENT || $response == 400) {
 			if ($order && is_a($order, 'WC_Order') && $order->get_id()) {
-				update_post_meta($order->get_id(), self::ORDER_META_KEY, 'true');
-				if($response == 400) update_post_meta($order->get_id(), Yespo_Errors::get_mark_br(), 'true'); //400 error
+				Yespo_Marks::mark_orders([$order->get_id()]);
+				if($response == 400) Yespo_Marks::upsert_order_meta([$order->get_id()], Yespo_Errors::get_mark_br(), 'true'); //400 error
+				Yespo_Change_Flags::clear(Yespo_Send_Queue::TYPE_ORDER, $pending_flag);
 				(new Yespo_Logging_Data())->create_entry_order($order->get_id(), $operation, $response); //add entry to logfile
 				(new Yespo_Logging_Data())->create_single_contact_log($order->get_billing_email()); //add entry contact log file
 			}
 		} else if($status === Yespo_Send_Queue::UNAUTHORIZED){
 			(new Yespo_Export_Orders())->stop_export_orders();
+		} else if($status === Yespo_Send_Queue::DATA){
+			// Yespo rejected the data: it is not retried, so the flag would only make the same request again every hour.
+			Yespo_Change_Flags::clear(Yespo_Send_Queue::TYPE_ORDER, $pending_flag);
 		}
 
 		return ['status' => $status];

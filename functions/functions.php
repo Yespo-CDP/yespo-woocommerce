@@ -472,7 +472,8 @@ function yespo_update_user_profile_function($user_id, $old_user_data) {
 		return;
 	}
 
-	if (!\Yespo\Integrations\Esputnik\Yespo_Site_State::gate('profile update')) {
+	// An idle site sends nothing: the customer is flagged and sent when the site can send again.
+	if (!\Yespo\Integrations\Esputnik\Yespo_Site_State::gate('profile update', array('type' => \Yespo\Integrations\Esputnik\Yespo_Send_Queue::TYPE_CONTACT, 'id' => $user_id))) {
 		return;
 	}
 
@@ -844,6 +845,7 @@ function yespo_export_data_cron_function(){
 	}
 	set_time_limit(60);
 	(new \Yespo\Integrations\Esputnik\Yespo_Account())->set_orgId(); //set orgId value
+	\Yespo\Integrations\Esputnik\Yespo_Change_Flags::hand_over();
 	(new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->start_unexported_orders_because_errors();
 	(new \Yespo\Integrations\Esputnik\Yespo_Export_Users())->start_active_bulk_export_users();
 	(new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->start_bulk_export_orders();
@@ -934,7 +936,14 @@ add_action('woocommerce_update_order', function($order_id) {
 	if ( ! class_exists( 'WooCommerce' ) ) {
 		return false;
 	}
-	if ( 'yes' !== get_option( 'woocommerce_db_sync_enabled', 'no' ) ) {
+	// An idle site sends nothing: the order is flagged and sent when the site can send again.
+	if ( is_numeric( $order_id ) && $order_id > 0 ) {
+		\Yespo\Integrations\Esputnik\Yespo_Site_State::gate( 'order update', array( 'type' => \Yespo\Integrations\Esputnik\Yespo_Send_Queue::TYPE_ORDER, 'id' => (int) $order_id ) );
+	}
+	// The modification date in the posts table is kept only while posts are the authoritative order storage; the orders
+	// table keeps its own date.
+	$orders_table_in_use = class_exists( '\Automattic\WooCommerce\Utilities\OrderUtil' ) && \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled();
+	if ( ! $orders_table_in_use ) {
 		if ( ! is_numeric( $order_id ) || $order_id <= 0 ) {
 			return false;
 		}

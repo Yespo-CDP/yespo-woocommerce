@@ -16,7 +16,6 @@ class Yespo_Contact
 	const CUSTOM_REQUEST = "POST";
 	const CUSTOM_REQUEST_DELETE = "DELETE";
 	const CUSTOM_REQUEST_GET = "GET";
-	const USER_META_KEY = 'yespo_contact_id';
 	// Result of export_bulk_users() when Yespo did not take the batch for a temporary reason (the account waits).
 	const RESULT_TEMPORARY = 'temporary';
 	private $wpdb;
@@ -49,6 +48,8 @@ class Yespo_Contact
 	public function export_bulk_users($data, $offset = 1){
 		if(!empty($data)){
 
+			$pending_flags = Yespo_Change_Flags::read(Yespo_Send_Queue::TYPE_CONTACT, isset($data['contacts']) ? array_column($data['contacts'], 'externalCustomerId') : []);
+
 			$response = $this->process_on_yespo($data, 'bulk', null, null, false, $offset);
 			if($response === self::RESULT_TEMPORARY) return $response;
 			if($response === 0) {
@@ -60,6 +61,7 @@ class Yespo_Contact
 			if($response) $response = json_decode($response, true);
 
 			if(isset($response["asyncSessionId"])){
+				Yespo_Change_Flags::clear(Yespo_Send_Queue::TYPE_CONTACT, $pending_flags);
 				(new Yespo_Export_Users())->add_entry_yespo_queue($response["asyncSessionId"]);
 
 				return $response["asyncSessionId"];
@@ -98,8 +100,13 @@ class Yespo_Contact
 			return esc_html__( 'The site does not send data to Yespo', 'yespo-cdp' );
 		}
 
-		// Backstop: an entry point that did not check the site state sends nothing either.
-		if (!Yespo_Site_State::gate('contact ' . $operation)) {
+		// Backstop: an entry point that did not check the site state sends nothing either. A change of one customer that
+		// the idle site could not send is flagged.
+		$flag = array();
+		if ($wc_id !== null && in_array($operation, ['create', 'update', 'guest', 'subscription'], true)) {
+			$flag = ['type' => Yespo_Send_Queue::TYPE_CONTACT, 'id' => $wc_id];
+		}
+		if (!Yespo_Site_State::gate('contact ' . $operation, $flag)) {
 			return esc_html__( 'The site does not send data to Yespo', 'yespo-cdp' );
 		}
 
@@ -130,6 +137,8 @@ class Yespo_Contact
 			if ($operation === 'update' && $wc_id !== null) return $this->update_on_yespo_runtime($data, $wc_id);
 			if ($operation === 'clean') $url = self::REMOTE_CONTACTS_ESPUTNIK_URL;
 
+			$pending_flag = $wc_id !== null ? Yespo_Change_Flags::read(Yespo_Send_Queue::TYPE_CONTACT, [$wc_id]) : [];
+
 			$response = $this->send_request($url, $request, $data, null, 1000000);
 
 			$responseArray = json_decode($response, true);
@@ -137,7 +146,8 @@ class Yespo_Contact
 			if (isset($responseArray['id'])) {
 				if ($operation !== 'delete') {
 					if ($wc_id !== null) {
-						$this->add_esputnik_id_to_userprofile($wc_id, $responseArray['id']);
+						Yespo_Marks::mark_contacts([$wc_id]);
+						Yespo_Change_Flags::clear(Yespo_Send_Queue::TYPE_CONTACT, $pending_flag);
 						$log_operation = ($operation === 'create') ? 'create' : (($operation === 'guest') ? 'guest' : (($operation === 'subscription') ? 'subscription' : 'update'));
 						(new Yespo_Logging_Data())->create((string)$wc_id, $log_operation); //add entry to logfile
 						return true;
@@ -149,46 +159,6 @@ class Yespo_Contact
 			}
 		}
 		return esc_html__( 'Other user authorization operation', 'yespo-cdp' );
-	}
-
-	public function get_meta_key(){
-		return self::USER_META_KEY;
-	}
-
-	public function add_esputnik_id_to_userprofile($user_id, $external_id){
-		if (empty(get_user_meta($user_id, self::USER_META_KEY, true))) update_user_meta($user_id, self::USER_META_KEY, $external_id);
-		else add_user_meta($user_id, self::USER_META_KEY, $external_id, true);
-	}
-
-	public function add_bulk_esputnik_id_to_userprofile($usersForExport, $meta_value) {
-		global $wpdb;
-
-		$usermeta_table = esc_sql($wpdb->usermeta);
-		$values = [];
-		$placeholders = [];
-
-		foreach ($usersForExport as $user_id) {
-			$placeholders[] = "(%d, %s, %s)";
-			$values[] = $user_id;
-			$values[] = self::USER_META_KEY;
-			$values[] = $meta_value;
-		}
-
-		if (!empty($values)) {
-			$placeholders_string = implode(", ", $placeholders);
-
-			$sql = "
-				INSERT INTO {$usermeta_table} (user_id, meta_key, meta_value) 
-				VALUES {$placeholders_string}
-				ON DUPLICATE KEY UPDATE meta_value = VALUES(meta_value)
-			";
-
-			// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-			$prepared_sql = $wpdb->prepare($sql, ...$values);
-
-			// phpcs:ignore WordPress.DB
-			return $wpdb->query($prepared_sql);
-		}
 	}
 
 	private function get_latest_users_activity(){
@@ -313,12 +283,18 @@ class Yespo_Contact
 	 * @return array status (an outcome constant of Yespo_Send_Queue).
 	 */
 	private function send_update($data, $user_id, $from_job){
+		$pending_flag = Yespo_Change_Flags::read(Yespo_Send_Queue::TYPE_CONTACT, [$user_id]);
+
 		$result = $this->request_result(self::REMOTE_CONTACT_ESPUTNIK_URL, self::CUSTOM_REQUEST, $data, '', 1000000, Yespo_Send_Queue::REQUEST_TIMEOUT, $from_job, !$from_job);
 		$status = Yespo_Send_Queue::classify($result, true);
 
-		if ($status === Yespo_Send_Queue::SENT && is_array($result['body']) && isset($result['body']['id'])) {
-			$this->add_esputnik_id_to_userprofile($user_id, $result['body']['id']);
-			(new Yespo_Logging_Data())->create((string)$user_id, 'update'); //add entry to logfile
+		if ($status === Yespo_Send_Queue::SENT) {
+			Yespo_Marks::mark_contacts([$user_id]);
+			Yespo_Change_Flags::clear(Yespo_Send_Queue::TYPE_CONTACT, $pending_flag);
+			if (is_array($result['body']) && isset($result['body']['id'])) (new Yespo_Logging_Data())->create((string)$user_id, 'update'); //add entry to logfile
+		} else if ($status === Yespo_Send_Queue::DATA) {
+			// Yespo rejected the data: it is not retried, so the flag would only make the same request again every hour.
+			Yespo_Change_Flags::clear(Yespo_Send_Queue::TYPE_CONTACT, $pending_flag);
 		}
 
 		return ['status' => $status];

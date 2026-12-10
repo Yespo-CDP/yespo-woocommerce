@@ -14,7 +14,6 @@ class Yespo_Order_Mapping
 	const CANCELLED = 'CANCELLED';
 	const DELIVERED = 'DELIVERED';
 	const NO_CATEGORY = 'no category';
-	const ORDER_META_KEY = 'sent_order_to_yespo';
 
 	public static function order_woo_to_yes($order){
 		$orderArray = self::order_transformation_to_array($order);

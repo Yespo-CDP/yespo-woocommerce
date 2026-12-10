@@ -49,6 +49,12 @@ class Yespo_Act_Deact_Export
 	}
 
 	private static function update_contacts($deactivated_timestamp) {
+		// Only contacts with a valid mark of this site are updated; without an orgId there are none.
+		if (Yespo_Marks::get_org_id() === '') {
+			(new Yespo_Logger())->write_to_file('ACT DEACT', 'NO ORGID', 'EMPTY');
+			return;
+		}
+
 		$deactivated_timestamp = (int) $deactivated_timestamp;
 		$current_timestamp = time();
 
@@ -62,8 +68,9 @@ class Yespo_Act_Deact_Export
 					'type'    => 'NUMERIC',
 				],
 				[
-					'key'     => 'yespo_contact_id',
-					'compare' => 'EXISTS',
+					'key'     => Yespo_Marks::get_contact_key(),
+					'value'   => Yespo_Marks::get_org_id(),
+					'compare' => '=',
 				],
 			],
 			'fields' => ['ID'],
@@ -129,22 +136,14 @@ class Yespo_Act_Deact_Export
 
 	private static function get_updated_orders($timestamp){
 		global $wpdb;
+		$order_sql = Yespo_Marks::get_order_sql();
 
-		return  $wpdb->get_results(
+		// Orders of this site that carry a valid mark and were changed after the deactivation (refunds are not orders here).
+		// phpcs:ignore WordPress.DB
+		return $wpdb->get_results(
 			$wpdb->prepare(
-				"
-                SELECT DISTINCT p.ID
-                FROM {$wpdb->prefix}posts p
-                INNER JOIN {$wpdb->prefix}postmeta pm ON p.ID = pm.post_id
-                WHERE p.post_type LIKE %s
-                    AND p.post_modified_gmt > %s
-                    AND pm.meta_key = %s
-                    AND pm.meta_value IS NOT NULL
-                    AND pm.meta_value != ''
-                ",
-				$wpdb->esc_like('shop_order') . '%',
-				$timestamp,
-				'sent_order_to_yespo'
+				"SELECT {$order_sql['id']} AS ID FROM {$order_sql['from']} WHERE {$order_sql['eligible']} AND {$order_sql['marked']} AND {$order_sql['modified']} > %s",
+				$timestamp
 			),
 			OBJECT
 		);

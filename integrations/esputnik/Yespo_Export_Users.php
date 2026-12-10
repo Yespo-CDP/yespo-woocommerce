@@ -51,12 +51,13 @@ class Yespo_Export_Users
 	//after getting result bulk users export
 	public function start_active_bulk_export_users() {
 		$status = $this->get_user_export_status_processed('active');
-		$error = Yespo_Errors::get_error_entry();
+		$queue = new Yespo_Send_Queue();
 
+		// The account waits after a temporary error (see Yespo_Send_Queue): the export goes on when the pause ends.
 		if (
 			!empty($status) &&
 			$status->status == 'active' &&
-			$error == null &&
+			!$queue->is_waiting() &&
 			$this->check_sessios_importing() !== true
 		){
 			$startTime = microtime(true);
@@ -65,6 +66,7 @@ class Yespo_Export_Users
 			$current_status = $status->status;
 			$live_exported = 0;
 			$export_quantity = 0;
+			$http_code = null;
 
 			do {
 				$export_quantity++;
@@ -73,13 +75,24 @@ class Yespo_Export_Users
 				$usersForExport = $this->get_bulk_users_object();
 				$last_element = end($usersForExport);
 
+				// Without WooCommerce a contact with a state is left out: not sent, not marked, the cursor moves on.
+				$skipped_users = [];
+				if($usersForExport && count($usersForExport) > 0) {
+					$skipped_users = Yespo_Contact_Mapping::get_unmappable_user_ids($usersForExport);
+					if(!empty($skipped_users)) {
+						Yespo_Site_State::log_not_sent('bulk contacts', 'WooCommerce is not loaded, contacts with a state left out', count($skipped_users) . ' contacts');
+						$usersForExport = array_values(array_diff($usersForExport, $skipped_users));
+						$live_exported += count($skipped_users);
+					}
+				}
+
 				if($usersForExport && count($usersForExport) > 0) {
 					$response = $this->esputnikContact->export_bulk_users(Yespo_Contact_Mapping::create_bulk_export_array($usersForExport), $last_element);
 					$endTime = microtime(true);
 
-					if ($response == 429 || $response == 500) {
-						$this->update_entry_yespo_queue($response, "FINISHED", "FINISHED");
-						Yespo_Errors::set_error_entry($response);
+					if ($response === Yespo_Contact::RESULT_TEMPORARY) {
+						// No response, 429 or 5xx: the pause of the account is set, the cursor and the counters stay.
+						$live_exported -= count($skipped_users);
 					} else if($response == 'blocked' || strpos($response, 'Connection refused') !== false){
 						$this->update_entry_yespo_queue($response, "FINISHED", "FINISHED");
 						$http_code = '0';
@@ -92,17 +105,21 @@ class Yespo_Export_Users
 						if(isset($response) && $this->check_queue_items_for_session($response)) $this->update_entry_yespo_queue($response, "FINISHED", "FINISHED");
 						$live_exported += count($usersForExport);
 						if(count($usersForExport) > 0 ) $this->set_exported_user_id($last_element);
+						if(!empty($skipped_users)) $this->id_more_then = $last_element;
 						$http_code = 200;
 					}
+				} else if(!empty($skipped_users)){
+					$this->set_exported_user_id($last_element);
+					// The skipped contacts stay unmarked: the next iteration of this run must start after them.
+					$this->id_more_then = $last_element;
+					$http_code = 200;
 				} else if(count($usersForExport) === 0){
 					$current_status = 'completed';
 					$exported = $total;
 					$this->set_exported_user_id(0);
 				}
 
-				$error = Yespo_Errors::get_error_entry();
-
-			} while ( ($endTime - $startTime) <= $this->export_time && $export_quantity < 3 && $error == null);
+			} while ( !$queue->is_waiting() && ($endTime - $startTime) <= $this->export_time && $export_quantity < 3);
 
 			if(($total <= $exported + $live_exported) || $this->get_users_export_count() < 1){
 				$current_status = 'completed';

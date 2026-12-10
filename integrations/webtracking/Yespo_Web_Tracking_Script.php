@@ -188,7 +188,6 @@ class Yespo_Web_Tracking_Script
 					$url,
 					$data,
 					[
-						'options' => $auth_data,
 						'timeout' => 30,
 						'headers' => $headers,
 					]

@@ -22,7 +22,6 @@ class Yespo_Export_Orders
 	private $table_yespo_curl_json;
 	private $table_yespo_removed;
 	private $id_more_then;
-	private $is_response_error;
 
 	public function __construct(){
 		global $wpdb;
@@ -37,7 +36,6 @@ class Yespo_Export_Orders
 		$this->table_yespo_curl_json = $wpdb->prefix . 'yespo_curl_json';
 		$this->table_yespo_removed = $this->wpdb->prefix . 'yespo_removed_users';
 		$this->id_more_then = $this->get_exported_order_id();
-		$this->is_response_error = Yespo_Errors::get_error_entry();
 	}
 
 	public function add_orders_export_task(){
@@ -61,28 +59,27 @@ class Yespo_Export_Orders
 
 	public function schedule_export_orders(){
 
+		if (!$this->is_woocommerce_loaded('schedule orders export')) return;
+
 		$orders = $this->get_latest_orders();
 		$status = $this->get_order_export_status_processed('error');
-		$orders_when_error = $this->get_orders_while_error();
 		$this->update_after_activation();
 
-		if($this->is_response_error == null) {
-			if (count($orders) > 0) {
-				foreach ($orders as $order) {
-					$item = wc_get_order($order);
-					if (!empty($item) && !is_bool($item) && method_exists($item, 'get_billing_email') ) {
-						if (!$this->is_email_in_removed_users($item->get_billing_email())) {
-							(new Yespo_Order())->create_order_on_yespo($item, 'update');
-						}
+		if (count($orders) > 0) {
+			// While the account waits after a temporary error, create_order_on_yespo() queues the order instead of sending it.
+			foreach ($orders as $order) {
+				$item = wc_get_order($order);
+				if (!empty($item) && !is_bool($item) && method_exists($item, 'get_billing_email') ) {
+					if (!$this->is_email_in_removed_users($item->get_billing_email())) {
+						(new Yespo_Order())->create_order_on_yespo($item, 'update');
 					}
 				}
-			} else if(!empty($status) && $status->status == 'error') {
-				$fresh_error = Yespo_Errors::get_error_entry();
-				if ($fresh_error === null) {
-					$error = Yespo_Errors::get_error_entry_old();
-					if ($error !== null && isset($error->error) && ($error->error === 429 || $error->error === 500)) {
-						$this->update_table_data($status->id, intval($status->exported), 'active', '200');
-					}
+			}
+		} else if(!$this->is_account_waiting()) {
+			if(!empty($status) && $status->status == 'error') {
+				// An export stopped by a temporary error (no response, 429, 5xx) goes on when the pause is over.
+				if ($this->is_temporary_code($status->code)) {
+					$this->update_table_data($status->id, intval($status->exported), 'active', '200');
 				}
 			} else {
 				$status = $this->get_order_export_status();
@@ -95,9 +92,11 @@ class Yespo_Export_Orders
 	}
 
 	public function start_bulk_export_orders(){
+		if (!$this->is_woocommerce_loaded('bulk orders export')) return;
+
 		$status = $this->get_order_export_status_processed('active');
 
-		if(!empty($status) && $status->status == 'active' && !$this->check_queue_items_for_session() && $this->is_response_error == null){
+		if(!empty($status) && $status->status == 'active' && !$this->check_queue_items_for_session() && !$this->is_account_waiting()){
 			$startTime = microtime(true);
 			$total = intval($status->total);
 			$exported = intval($status->exported);
@@ -118,17 +117,21 @@ class Yespo_Export_Orders
 
 				$export_res = (new Yespo_Order())->create_bulk_orders_on_yespo(Yespo_Order_Mapping::create_bulk_order_export_array($orders), 'update', $last_element);
 
+				// Nothing was sent (the site cannot send, no WooCommerce): the cursor and the counters stay as they are.
+				if($export_res === null) {
+					if($live_exported === 0) return;
+					break;
+				}
+
 				if(count($orders) <= 0) {
 					$current_status = 'completed';
 					$exported = $total;
 				}
 
-				if(is_array($export_res) && isset($export_res['error']) && ($export_res['error'] == 429 || $export_res['error'] == 500)){
+				if(is_array($export_res) && isset($export_res['error'])){
+					// No response (0), 429 or 5xx: the pause of the account is set, the cursor and the counters stay.
 					$this->update_entry_queue_items('FINISHED');
-					Yespo_Errors::set_error_entry($export_res['error']);
-				} else if (is_array($export_res) && $export_res['error'] == 0){
-					$this->update_entry_queue_items('FINISHED');
-					$code = '0';
+					if($export_res['error'] == 0) $code = '0';
 				} else {
 					$code = '200';
 					//$last_element = end($orders);
@@ -141,9 +144,7 @@ class Yespo_Export_Orders
 					if (count($orders) > 0) $this->set_exported_order_id($last_element);
 				}
 
-				$this->is_response_error = Yespo_Errors::get_error_entry();
-
-			} while ( ($endTime - $startTime) <= $this->export_time && $export_quantity < 3 && $this->is_response_error == null);
+			} while ( !$this->is_account_waiting() && ($endTime - $startTime) <= $this->export_time && $export_quantity < 3);
 
 			if(($total <= $exported + $live_exported)){
 				$current_status = 'completed';
@@ -181,6 +182,11 @@ class Yespo_Export_Orders
 	}
 
 	public function start_unexported_orders_because_errors(){
+		if (!$this->is_woocommerce_loaded('unexported orders export')) return;
+
+		// The account waits after a temporary error: nothing is sent until the pause ends.
+		if ($this->is_account_waiting()) return;
+
 		if($this->get_export_orders_count() > 0){
 			$entry_active = $this->get_order_export_status_processed('active');
 			if($entry_active == null){
@@ -582,30 +588,6 @@ class Yespo_Export_Orders
 		}
 	}
 
-	private function get_orders_while_error(){
-		$error = Yespo_Errors::get_error_entry_old();
-		if(!empty($error)){
-			return $this->get_unsent_orders_since_time($error->time);
-		}
-	}
-
-	public function get_unsent_orders_since_time($time){
-		global $wpdb;
-		$table_posts = esc_sql($this->table_posts);
-		$postmeta = esc_sql($this->wpdb->postmeta);
-
-		// phpcs:ignore WordPress.DB
-		return $wpdb->get_results($wpdb->prepare("SELECT p.ID FROM %i p LEFT JOIN {$postmeta} pm ON p.ID = pm.post_id AND pm.meta_key = 'sent_order_to_yespo' WHERE p.post_type LIKE %s AND p.post_status != %s AND p.post_parent = %d AND p.post_modified_gmt BETWEEN %s AND %s AND pm.post_id IS NULL",
-				$table_posts,
-				'shop_order%',
-				'wc-checkout-draft',
-				0,
-				gmdate('Y-m-d H:i:s', time() - $time),
-				gmdate('Y-m-d H:i:s', time() - $this->period_selection)
-			)
-		);
-	}
-
 	private function insert_export_orders_data($data) {
 		global $wpdb;
 
@@ -640,5 +622,31 @@ class Yespo_Export_Orders
 		);
 	}
 
+	/**
+	 * Orders are selected and mapped with WooCommerce; without it the step is skipped, export cursors and order marks stay as they are.
+	 */
+	private function is_woocommerce_loaded($where) {
+		if (class_exists('WooCommerce')) {
+			return true;
+		}
+
+		Yespo_Site_State::log_not_sent($where, 'WooCommerce is not loaded');
+
+		return false;
+	}
+
+	/**
+	 * The account of the site waits after a temporary error of Yespo: bulk exports do not send until the pause ends.
+	 */
+	private function is_account_waiting() {
+		return (new Yespo_Send_Queue())->is_waiting();
+	}
+
+	/**
+	 * Code of an export status that a temporary error left: no response, 429 or 5xx.
+	 */
+	private function is_temporary_code($code) {
+		return in_array((string) $code, array('0', '429'), true) || (is_numeric($code) && intval($code) >= 500 && intval($code) <= 599);
+	}
 
 }

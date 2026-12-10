@@ -8,38 +8,52 @@ class Yespo_Order
 {
 	const REMOTE_ORDER_YESPO_URL = 'https://yespo.io/api/v1/orders';
 	const CUSTOM_ORDER_REQUEST = 'POST';
-	private $authData;
-	private $table_name_order;
 	private $wpdb;
+	private $blog_id;
 	const ORDER_META_KEY = 'sent_order_to_yespo';
 
 	public function __construct(){
 		global $wpdb;
 		$this->wpdb = $wpdb;
-		$this->authData = get_option('yespo_options');
-		$this->table_name_order = $this->wpdb->prefix . 'yespo_order_log';
+		$this->blog_id = get_current_blog_id();
 	}
 	public function create_order_on_yespo($order, $operation = 'update'){
 
-		if (empty($this->authData)) {
+		// An object built on one site never sends from another one (and so never to the wrong account).
+		if (!Yespo_Site_State::is_built_on_current_site($this->blog_id, 'order ' . $operation)) {
+			return __( 'The site does not send data to Yespo', 'yespo-cdp' );
+		}
+
+		// Backstop: an entry point that did not check the site state sends nothing either.
+		if (!Yespo_Site_State::gate('order ' . $operation)) {
+			return __( 'The site does not send data to Yespo', 'yespo-cdp' );
+		}
+
+		// Without WooCommerce an order cannot be read or mapped; it stays unmarked.
+		if (!class_exists('WooCommerce')) {
+			Yespo_Site_State::log_not_sent('order ' . $operation, 'WooCommerce is not loaded');
+			return __( 'Orders cannot be sent without WooCommerce', 'yespo-cdp' );
+		}
+
+		if (empty(get_option('yespo_options'))) {
 			return __( 'Empty user authorization data', 'yespo-cdp' );
 		}
 
 		$data = Yespo_Order_Mapping::order_woo_to_yes($order);
 
 		if($data){
-			$response = $this->send_request($data, 'orders', 1000000);
-			if (($response > 199 && $response < 300) || $response == 400) {
-				if ($order && is_a($order, 'WC_Order') && $order->get_id()) {
-					update_post_meta($order->get_id(), self::ORDER_META_KEY, 'true');
-					if($response == 400) update_post_meta($order->get_id(), Yespo_Errors::get_mark_br(), 'true'); //400 error
-					(new Yespo_Logging_Data())->create_entry_order($order->get_id(), $operation, $response); //add entry to logfile
-					(new Yespo_Logging_Data())->create_single_contact_log($order->get_billing_email()); //add entry contact log file
-				}
-			} else if($response == 401){
-				(new Yespo_Export_Orders())->stop_export_orders();
-			} else if($response == 429 || $response == 500){
-				Yespo_Errors::set_error_entry($response);
+			$queue = new Yespo_Send_Queue();
+
+			// During an outage nothing is sent: the order is queued (the cron window never picks it again).
+			if ($queue->should_queue_at_once()) {
+				$queue->queue_item(Yespo_Send_Queue::TYPE_ORDER, $order->get_id());
+				return true;
+			}
+
+			$outcome = $this->send_order($order, $data, $operation, false);
+
+			if ($outcome['status'] === Yespo_Send_Queue::TEMPORARY) {
+				$queue->queue_item(Yespo_Send_Queue::TYPE_ORDER, $order->get_id());
 			}
 		} else{
 			update_post_meta($order->get_id(), self::ORDER_META_KEY, 'true');
@@ -51,12 +65,35 @@ class Yespo_Order
 	public function create_bulk_orders_on_yespo($orders, $operation = 'update', $offset = 1){
 
 		global $wpdb;
-		if (empty($this->authData)) {
+
+		if (!Yespo_Site_State::is_built_on_current_site($this->blog_id, 'bulk orders ' . $operation)) {
+			return null;
+		}
+
+		// Backstop: an entry point that did not check the site state sends nothing either.
+		// null (not false, not a message) tells the callers that nothing was sent and nothing was decided about the orders.
+		if (!Yespo_Site_State::gate('bulk orders ' . $operation)) {
+			return null;
+		}
+
+		if (!class_exists('WooCommerce')) {
+			Yespo_Site_State::log_not_sent('bulk orders ' . $operation, 'WooCommerce is not loaded');
+			return null;
+		}
+
+		// Backstop: a bulk send that did not check the pause sends nothing while the account waits after a temporary error.
+		if ((new Yespo_Send_Queue())->is_waiting()) {
+			return null;
+		}
+
+		if (empty(get_option('yespo_options'))) {
 			return __( 'Empty user authorization data', 'yespo-cdp' );
 		}
 
 		if (isset($orders['orders']) && $orders['orders'] > 0){
-			$response = $this->send_request($orders, 'orders', $offset);
+			// An export batch writes a temporary error to the remote log itself (nobody waits for it).
+			$result = $this->request_result($orders, 'orders', $offset, null, true);
+			$response = (int) $result['code'];
 
 			(new Yespo_Export_Orders())->add_entry_queue_items();
 
@@ -88,9 +125,8 @@ class Yespo_Order
 
 			} else if($response === 401){
 				(new Yespo_Export_Orders())->error_export_orders('401');
-			} else if($response === 0 || strpos($response, 'Connection refused') !== false){
-				return ['error'=> 0];
-			} else if($response == 429 || $response == 500){
+			} else if(Yespo_Send_Queue::is_temporary($result)){
+				// No response (error 0), 429 or 5xx: the account waits (pause set by the send queue), the batch stays where it is.
 				return ['error'=> $response];
 			}
 		}
@@ -143,7 +179,7 @@ class Yespo_Order
 	private function add_log_order_entry($order_logs, $operation, $response, $time){
 		global $wpdb;
 
-		$table_name_order = esc_sql($this->table_name_order);
+		$table_name_order = esc_sql($wpdb->prefix . 'yespo_order_log');
 		$placeholders = [];
 		$query_values = [];
 
@@ -190,22 +226,86 @@ class Yespo_Order
 	}
 
 	/**
-	 * Request through the Yespo API client; returns what Yespo_Curl_Request::curl_request() returned in 1.2.2
-	 * (the status code for orders, "Error: ..." without a response).
+	 * One retry of an order by the send queue, inside the account's site: the payload is built from the order as it is now.
+	 *
+	 * @param int $order_id Order id.
+	 * @return array status (an outcome constant of Yespo_Send_Queue).
 	 */
-	private function send_request($data, $type, $offset) {
-		$result = (new Yespo_Api_Client())->request(
-			self::CUSTOM_ORDER_REQUEST,
-			self::REMOTE_ORDER_YESPO_URL,
-			$data,
-			[
-				'options'    => $this->authData,
-				'json_log'   => true,
-				'remote_log' => true,
-				'log_type'   => $type,
-				'offset'     => $offset,
-			]
-		);
-		return Yespo_Api_Client::to_legacy_response($result, self::CUSTOM_ORDER_REQUEST, $type);
+	public function retry_on_yespo($order_id){
+		if (!Yespo_Site_State::is_built_on_current_site($this->blog_id, 'order retry') || !Yespo_Site_State::gate('order retry')) {
+			return ['status' => Yespo_Send_Queue::REFUSED];
+		}
+
+		if (!class_exists('WooCommerce')) {
+			Yespo_Site_State::log_not_sent('order retry', 'WooCommerce is not loaded');
+			return ['status' => Yespo_Send_Queue::REFUSED];
+		}
+
+		if (empty(get_option('yespo_options'))) return ['status' => Yespo_Send_Queue::REFUSED];
+
+		$order = wc_get_order($order_id);
+		if (empty($order) || !is_a($order, 'WC_Order')) return ['status' => Yespo_Send_Queue::MISSING];
+
+		if ((new Yespo_Export_Orders())->is_email_in_removed_users($order->get_billing_email())) return ['status' => Yespo_Send_Queue::MISSING];
+
+		$data = Yespo_Order_Mapping::order_woo_to_yes($order);
+		if (!$data) {
+			update_post_meta($order->get_id(), self::ORDER_META_KEY, 'true');
+			return ['status' => Yespo_Send_Queue::SENT];
+		}
+
+		return $this->send_order($order, $data, 'update', true);
+	}
+
+	/**
+	 * One send of an order (runtime, or a retry job) and what it leads to: the order is marked after a 2xx or a 400 (as in
+	 * 1.2.2), a 401 stops the export, a temporary error is left to the caller.
+	 *
+	 * @param \WC_Order $order    Order.
+	 * @param array     $data     Mapped order.
+	 * @param string    $operation Name of the operation for the log.
+	 * @param bool      $from_job  Called by a retry job: a temporary error is written to the remote log at once.
+	 * @return array status (an outcome constant of Yespo_Send_Queue).
+	 */
+	private function send_order($order, $data, $operation, $from_job) {
+		$result = $this->request_result($data, 'orders', 1000000, Yespo_Send_Queue::REQUEST_TIMEOUT, $from_job, !$from_job);
+		$status = Yespo_Send_Queue::classify($result);
+		$response = (int) $result['code'];
+
+		if ($status === Yespo_Send_Queue::SENT || $response == 400) {
+			if ($order && is_a($order, 'WC_Order') && $order->get_id()) {
+				update_post_meta($order->get_id(), self::ORDER_META_KEY, 'true');
+				if($response == 400) update_post_meta($order->get_id(), Yespo_Errors::get_mark_br(), 'true'); //400 error
+				(new Yespo_Logging_Data())->create_entry_order($order->get_id(), $operation, $response); //add entry to logfile
+				(new Yespo_Logging_Data())->create_single_contact_log($order->get_billing_email()); //add entry contact log file
+			}
+		} else if($status === Yespo_Send_Queue::UNAUTHORIZED){
+			(new Yespo_Export_Orders())->stop_export_orders();
+		}
+
+		return ['status' => $status];
+	}
+
+	/**
+	 * Request through the Yespo API client with the bookkeeping of the send queue (pause of the account, remote log).
+	 *
+	 * @param int|float|null $timeout       Seconds, null for the client's default.
+	 * @param bool           $log_temporary Write a temporary error to the remote log now (a job or an export batch).
+	 * @param bool           $keep_failure  A job is queued for a temporary error: keep the failure for the job's log.
+	 * @return array Result of Yespo_Api_Client::request().
+	 */
+	private function request_result($data, $type, $offset, $timeout, $log_temporary, $keep_failure = false) {
+		$args = [
+			'json_log'   => true,
+			'remote_log' => false,
+			'log_type'   => $type,
+			'offset'     => $offset,
+		];
+		if ($timeout !== null) $args['timeout'] = $timeout;
+
+		$result = (new Yespo_Api_Client())->request(self::CUSTOM_ORDER_REQUEST, self::REMOTE_ORDER_YESPO_URL, $data, $args);
+		(new Yespo_Send_Queue())->after_request($result, (string) $type, $offset, $log_temporary, $keep_failure);
+
+		return $result;
 	}
 }

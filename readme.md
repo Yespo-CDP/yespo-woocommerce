@@ -215,6 +215,18 @@ Order mapping is performed in the Yespo\_Order\_Mapping class. The following fie
 * **imageUrl** – received via wp\_get\_attachment\_image\_src() function  
 * **description** – received via get\_short\_description() method, empty if absent
 
+## Sent marks
+
+A mark tells the export that a contact or an order has already been sent to the Yespo account of the site:
+
+* Contact mark: the user meta key {blog prefix}yespo\_contact (wp\_yespo\_contact on the main site, wp\_2\_yespo\_contact on site 2). A user of a network has one such key per site.
+* Order mark: the order meta sent\_order\_to\_yespo, in the order storage of the site.
+* The value of both is the orgId of the Yespo account (yespo\_orgId in yespo\_options). A mark counts only when its value equals the current orgId of the site, so a site connected to another account is exported again in full. Marks of version 1.2.2 (the value true, the Yespo contact id) are not counted any more and are not converted: those contacts and orders are sent again. The contact id is no longer written and is not read anywhere.
+* A site without an orgId marks nothing, and its historical export and the re-send of unexported orders do not run until the orgId is saved (see [Cron export tasks](#cron-export-tasks)).
+* The marks are read and written by the class Yespo\_Marks with SQL: an existing row is updated, a missing one is inserted, and only for users and orders that exist (the meta tables have no unique key). Orders are marked in the order storage in use: wc\_orders and wc\_orders\_meta with the high-performance order storage, posts and postmeta otherwise. When WooCommerce keeps both storages in sync, the plugin writes the authoritative one first and the other one only after that write succeeded, so a later switch between the storages finds the marks in the new one. Refunds and checkout drafts are not orders for the export and get no mark.
+* The plugin declares itself compatible with the WooCommerce feature custom\_order\_tables (hook before\_woocommerce\_init in yespo.php).
+* The mark yespo\_bad\_request (a 400 answer) is written the same way, as the plain key yespo\_bad\_request.
+
 ## Historical data export
 
 After the cron is triggered, the method start\_active\_bulk\_export\_users() of the Yespo\_Export\_Users class is activated, and the export of historical data begins.
@@ -234,12 +246,12 @@ After the cron is triggered, the method start\_active\_bulk\_export\_users() of 
 3. **do-while loop:**  
    * Used to limit the sending time of contact batches to 7.5 seconds or a maximum of three iterations per minute  
 4. **User retrieval:**  
-   * 2000 user ids (or fewer if less remain) are selected among users of all roles (every user with the Prefix \+ capabilities meta), without the mark yespo\_contact\_id and with ids greater than yespo\_highest\_exported\_user, ordered by registration date.  
+   * 2000 user ids (or fewer if less remain) are selected among users of all roles (every user with the Prefix \+ capabilities meta), without a valid mark of the site (see [Sent marks](#sent-marks)) and with ids greater than yespo\_highest\_exported\_user, ordered by registration date.  
 5. **Batch formation and sending:**  
    * Data is mapped using the method create\_bulk\_export\_array() of the class Yespo\_Contact\_Mapping  
    * Sending is performed using the method export\_bulk\_users() of the class Yespo\_Contact to POST [https://yespo.io/api/v1/contacts](https://yespo.io/api/v1/contacts)  
 6. **API response handling:**  
-   * 200: yespo\_contact\_id is added, yespo\_highest\_exported\_user in the yespo\_options is updated  
+   * 200: the contacts get the mark yespo\_contact of the site (value orgId), yespo\_highest\_exported\_user in the yespo\_options is updated  
    * 400: the mark yespo\_bad\_request is added to contacts, and the process continues as in the 200 case  
    * No response, 429, 5xx: the batch is not marked, the cursor and the counters stay, the pause of the account is set and the batch is written to the remote log. The next attempt occurs after the pause  
    * 401: export is paused, a message is displayed. The batch is marked as FINISHED.  
@@ -251,7 +263,7 @@ After the cron is triggered, the method start\_active\_bulk\_export\_users() of 
 ### Historical orders data export
 
 1. **Start conditions:**  
-   * There are orders without the mark sent\_order\_to\_yespo, whose last update was more than 5 minutes ago  
+   * There are orders without a valid mark sent\_order\_to\_yespo (see [Sent marks](#sent-marks)), whose last update was more than 5 minutes ago  
    * No active export process is running  
    * A record with status active exists for order export in the table yespo\_export\_status\_log  
    * The account is not paused after a temporary error (see [Cron export tasks](#cron-export-tasks))  
@@ -265,12 +277,12 @@ After the cron is triggered, the method start\_active\_bulk\_export\_users() of 
 3. **do-while loop:**  
    * Used to limit the sending time of order batches to 7.5 seconds or a maximum of three iterations per minute  
 4. **Order retrieval:**  
-   * From the orders table, 1000 order ids are selected without the mark sent\_order\_to\_yespo (or fewer if less remain) and with ids greater than yespo\_highest\_exported\_order  
+   * 1000 order ids are selected from the order storage in use (orders only, no refunds or checkout drafts) without a valid mark sent\_order\_to\_yespo (or fewer if less remain) and with ids greater than yespo\_highest\_exported\_order  
 5. **Batch formation and sending:**  
    * Data is mapped using the method create\_bulk\_order\_export\_array() of the class Yespo\_Order\_Mapping  
    * Sending is performed using the method create\_bulk\_orders\_on\_yespo() of the class Yespo\_Order to POST  [https://yespo.io/api/v1/orders](https://yespo.io/api/v1/orders)  
 6. **API response handling:**  
-   * 200: the mark sent\_order\_to\_yespo is added, the batch is logged in yespo\_curl\_json  
+   * 200: the mark sent\_order\_to\_yespo (value orgId) is added, the batch is logged in yespo\_curl\_json  
    * 400: the mark yespo\_bad\_request is added to the orders, and the process continues as in the 200 case  
    * No response, 429, 5xx: the cursor and the counters stay, the pause of the account is set and the batch is written to the remote log. The next attempt occurs after the pause  
    * 401: export is paused, a message is displayed. The batch is marked as FINISHED  
@@ -333,27 +345,37 @@ The progress bar displays the overall export progress across all data — both c
 
 ### Real-time orders data export
 
-1. The method schedule\_export\_orders() of the class Yespo\_Export\_Orders selects the IDs of orders that were modified more than 5 minutes ago  
+1. The method schedule\_export\_orders() of the class Yespo\_Export\_Orders selects the IDs of orders that were modified between 5 minutes and 30 seconds ago, by the modification date of the order storage in use: wc\_orders.date\_updated\_gmt with the high-performance order storage, posts.post\_modified\_gmt otherwise  
 2. If the number of orders is greater than 0:  
    * In a loop, the order IDs are processed, and each order is mapped using the method order\_woo\_to\_yes() of the class Yespo\_Order\_Mapping  
    * The data is sent using the method create\_order\_on\_yespo() of the class Yespo\_Order via POST [https://yespo.io/api/v1/orders](https://yespo.io/api/v1/orders) with a timeout of 10 seconds  
    * 2xx and 400 mark the order (400 also adds yespo\_bad\_request); 401 stops the order export; a temporary error sets the pause of the account and queues a retry job, which sends the order as it is when the job runs. While the account is paused the order is queued at once without a request (the order is not selected again by the 5-minute window)  
 
-The order modification time is kept up to date by the hook woocommerce\_update\_order: when the WooCommerce option woocommerce\_db\_sync\_enabled is not yes, the method update\_last\_modified\_time() of the class Yespo\_Order writes the current time to post\_modified\_gmt of the order in the posts table.
+The order modification time is kept up to date by the hook woocommerce\_update\_order. The orders table keeps wc\_orders.date\_updated\_gmt itself. When the posts table is the authoritative storage (the high-performance order storage is not in use), the method update\_last\_modified\_time() of the class Yespo\_Order writes the current time to post\_modified\_gmt of the order.
+
+### "Change not sent" flags
+
+A change of a customer or an order that could not be sent is remembered by a flag, so it is sent when the site can send again:
+
+* Keys: the user meta {blog prefix}yespo\_change\_pending and the order meta yespo\_change\_pending (in the order storage in use). The value is the Unix time the item is to be tried at.
+* A flag is set to now when a profile update or an order update arrives on an idle site (see [Site state](#site-state)); a site without an API key sets none. A flag is also set when the retries of an item run out or when its retry job is refused or dropped; in these cases an existing flag keeps its time.
+* Once a minute the export cron hands the due flags to the send queue: at most 50 per run, the oldest first, customers and orders together. Each handed flag is moved one hour ahead, so an item that fails again is tried again after an hour. A flag whose item has no valid mark of the site (it was never sent, or was sent to another account) is dropped instead, because the historical export sends such items. Nothing is handed over while the site has no orgId.
+* A successful send deletes the flag, but only if it still has the value read before the send, so a change made during the send keeps its flag. A data error (any other answer except 401 and temporary errors: network error, timeout, 429, 5xx) and an item that no longer exists delete it too. A 401 answer and temporary errors keep it.
 
 ## Cron export tasks
 
 The cron job yespo\_export\_data\_cron runs every minute and calls, in this order:
 
 1. set\_orgId() of the class Yespo\_Account – if yespo\_orgId is absent in yespo\_options, takes orgId from GET [https://yespo.io/api/v1/account/info](https://yespo.io/api/v1/account/info) and saves it. orgId is used by remote logging and web tracking  
-2. start\_unexported\_orders\_because\_errors() of the class Yespo\_Export\_Orders – if the historical orders export is completed and no export is active, re-sends orders created after its completion (and more than 5 minutes ago) that have no mark sent\_order\_to\_yespo  
-3. start\_active\_bulk\_export\_users() of the class Yespo\_Export\_Users – historical users export  
-4. start\_bulk\_export\_orders() of the class Yespo\_Export\_Orders – historical orders export  
-5. schedule\_export\_orders() of the class Yespo\_Export\_Orders – real-time orders export  
-6. remove\_user\_after\_erase() of the class Yespo\_Contact – GDPR deletion of users  
-7. check\_exist\_label\_500() of the classes Yespo\_Web\_Tracking\_Script and Yespo\_Web\_Push – if a script request returned 500, retries it every minute for 5 minutes, then shows the error form
+2. hand\_over() of the class Yespo\_Change\_Flags – hands the due "change not sent" flags to the send queue (see ["Change not sent" flags](#change-not-sent-flags))  
+3. start\_unexported\_orders\_because\_errors() of the class Yespo\_Export\_Orders – if the historical orders export is completed and no export is active, re-sends orders created after its completion (and more than 5 minutes ago) that have no valid mark sent\_order\_to\_yespo  
+4. start\_active\_bulk\_export\_users() of the class Yespo\_Export\_Users – historical users export  
+5. start\_bulk\_export\_orders() of the class Yespo\_Export\_Orders – historical orders export  
+6. schedule\_export\_orders() of the class Yespo\_Export\_Orders – real-time orders export  
+7. remove\_user\_after\_erase() of the class Yespo\_Contact – GDPR deletion of users  
+8. check\_exist\_label\_500() of the classes Yespo\_Web\_Tracking\_Script and Yespo\_Web\_Push – if a script request returned 500, retries it every minute for 5 minutes, then shows the error form
 
-Steps 2–4 wait while the account of the site is paused (see below); step 5 queues the orders as retry jobs instead of sending them; steps 1, 6 and 7 do not wait; a site that does not send (see [Site state](#site-state)) skips the whole task.
+Steps 3–5 wait while the account of the site is paused (see below); step 6 queues the orders as retry jobs instead of sending them; steps 1, 2, 7 and 8 do not wait; a site that does not send (see [Site state](#site-state)) skips the whole task.
 
 ### Pause and retries
 
@@ -373,9 +395,9 @@ Changes made while the plugin was deactivated are sent to Yespo when it is activ
 
 1. On deactivation, the time is saved to yespo\_options: yespo\_plugin\_deactivated\_unix and yespo\_plugin\_deactivated\_datetime  
 2. On activation:  
-   * Nothing is sent while the site does not send or the account is paused (see [Site state](#site-state)); orders are skipped without WooCommerce  
-   * Contacts already sent to Yespo (with yespo\_contact\_id) whose last\_update meta is within the deactivation period (up to 2000) are mapped with create\_bulk\_export\_array() of the class Yespo\_Contact\_Mapping and sent with export\_bulk\_users() of the class Yespo\_Contact  
-   * Orders already sent to Yespo (with sent\_order\_to\_yespo) whose post\_modified\_gmt is after the deactivation time are mapped with create\_bulk\_order\_export\_array() of the class Yespo\_Order\_Mapping and sent with create\_bulk\_orders\_on\_yespo() of the class Yespo\_Order  
+   * Nothing is sent while the site has no orgId, does not send or the account is paused (see [Site state](#site-state)); orders are skipped without WooCommerce  
+   * Contacts already sent to Yespo (with a valid mark yespo\_contact of the site, see [Sent marks](#sent-marks)) whose last\_update meta is within the deactivation period (up to 2000) are mapped with create\_bulk\_export\_array() of the class Yespo\_Contact\_Mapping and sent with export\_bulk\_users() of the class Yespo\_Contact  
+   * Orders of the site already sent to Yespo (with a valid mark sent\_order\_to\_yespo; orders only, no refunds) whose modification date in the order storage in use (wc\_orders.date\_updated\_gmt or posts.post\_modified\_gmt) is after the deactivation time are mapped with create\_bulk\_order\_export\_array() of the class Yespo\_Order\_Mapping and sent with create\_bulk\_orders\_on\_yespo() of the class Yespo\_Order  
    * Both keys are removed from yespo\_options. The results are written to the [local log file](#local-log-file)
 
 # Web tracking
@@ -498,7 +520,9 @@ Additionally, the following are deleted:
 * Cron jobs: yespo\_export\_data\_cron, yespo\_script\_cron\_event and yespo\_remove\_old\_logs  
 * The log directory wp-content/uploads/yespo-cdp/
 
-If the user reinstalls the plugin, the configuration process starts from scratch. No duplicates will occur.
+The keys written by this version are not removed: the user meta {blog prefix}yespo\_contact (one per site) and {blog prefix}yespo\_change\_pending, and the order meta yespo\_change\_pending. The order metadata above is deleted from the posts storage only (postmeta); the same keys in wc\_orders\_meta stay. The user meta yespo\_bad\_request is deleted, the contact marks are not.
+
+If the user reinstalls the plugin, the configuration process starts from scratch. Marks that are left behind count again when the orgId of the Yespo account is the same, so the contacts and orders they cover are not sent again; with another account they are sent again.
 
 ### 
 

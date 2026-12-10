@@ -10,7 +10,6 @@ class Yespo_Export_Users
 	private $table_name;
 	private $table_yespo_queue;
 	private $table_yespo_queue_items;
-	private $meta_key;
 	private $wpdb;
 	private $esputnikContact;
 	private $id_more_then;
@@ -18,7 +17,6 @@ class Yespo_Export_Users
 	public function __construct(){
 		global $wpdb;
 		$this->esputnikContact = new Yespo_Contact();
-		$this->meta_key = $this->esputnikContact->get_meta_key();
 		$this->wpdb = $wpdb;
 		$this->table_name = $this->wpdb->prefix . 'yespo_export_status_log';
 		$this->table_yespo_queue = $this->wpdb->prefix . 'yespo_queue';
@@ -50,6 +48,12 @@ class Yespo_Export_Users
 
 	//after getting result bulk users export
 	public function start_active_bulk_export_users() {
+		// Without the orgId of the account nothing can be marked as sent: the export waits for it.
+		if (Yespo_Marks::get_org_id() === '') {
+			Yespo_Site_State::log_not_sent('bulk contacts export', 'the site has no orgId yet');
+			return;
+		}
+
 		$status = $this->get_user_export_status_processed('active');
 		$queue = new Yespo_Send_Queue();
 
@@ -98,7 +102,7 @@ class Yespo_Export_Users
 						$http_code = '0';
 					} else if($response){
 						//$last_element = end($usersForExport);
-						$this->esputnikContact->add_bulk_esputnik_id_to_userprofile($usersForExport, 'true');
+						Yespo_Marks::mark_contacts($usersForExport);
 						if($response == 400){
 							Yespo_Errors::error_400($usersForExport, 'users');
 						}
@@ -228,14 +232,28 @@ class Yespo_Export_Users
 		global $wpdb;
 		$capabilities_meta_key = esc_sql($wpdb->prefix . 'capabilities');
 		$user_meta = esc_sql($wpdb->usermeta);
-		$esputnikContact = esc_sql($this->esputnikContact->get_meta_key());
 
 		// phpcs:ignore WordPress.DB
-		return $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$user_meta} um WHERE um.meta_key = %s AND NOT EXISTS ( SELECT 1 FROM {$user_meta} um2 WHERE um2.user_id = um.user_id AND um2.meta_key = %s)",
-				$capabilities_meta_key,
-				$esputnikContact
+		return $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$user_meta} um WHERE um.meta_key = %s AND " . $this->get_unmarked_condition('um.user_id'),
+				$capabilities_meta_key
 			)
 		);
+	}
+
+	/**
+	 * Condition on a user id column: the contact has no valid mark of this site (no mark of the site's key that equals the
+	 * orgId the site has now). The count and the selection of the export use this one condition.
+	 */
+	private function get_unmarked_condition($user_id_column){
+		global $wpdb;
+		$org_id = Yespo_Marks::get_org_id();
+
+		// A site without an orgId has no valid marks.
+		if ($org_id === '') return '1 = 1';
+
+		$user_meta = esc_sql($wpdb->usermeta);
+
+		return "NOT EXISTS (SELECT 1 FROM {$user_meta} mk WHERE mk.user_id = {$user_id_column} AND mk.meta_key = '" . esc_sql(Yespo_Marks::get_contact_key()) . "' AND mk.meta_value = '" . esc_sql($org_id) . "')";
 	}
 
 	public function get_bulk_users_object(){
@@ -243,13 +261,12 @@ class Yespo_Export_Users
 		$prefix_postmeta_capabilities = esc_sql($wpdb->prefix . 'capabilities');
 		$table_users = esc_sql($wpdb->users);
 		$user_meta = esc_sql($wpdb->usermeta);
-		$meta_key = esc_sql($this->meta_key);
 		$number_for_export = absint($this->number_for_export);
 		$id_more_then = absint($this->id_more_then);
 
 		// phpcs:ignore WordPress.DB
-		return $wpdb->get_col($wpdb->prepare(" SELECT u.ID FROM {$table_users} u INNER JOIN {$user_meta} um ON u.ID = um.user_id WHERE um.meta_key = '{$prefix_postmeta_capabilities}' AND u.ID > %d AND u.ID NOT IN (SELECT user_id FROM {$user_meta} WHERE meta_key = %s AND meta_value != '') ORDER BY u.user_registered ASC LIMIT %d",
-				$id_more_then, $meta_key, $number_for_export)
+		return $wpdb->get_col($wpdb->prepare(" SELECT u.ID FROM {$table_users} u INNER JOIN {$user_meta} um ON u.ID = um.user_id WHERE um.meta_key = '{$prefix_postmeta_capabilities}' AND u.ID > %d AND " . $this->get_unmarked_condition('u.ID') . " ORDER BY u.user_registered ASC LIMIT %d",
+				$id_more_then, $number_for_export)
 		);
 	}
 

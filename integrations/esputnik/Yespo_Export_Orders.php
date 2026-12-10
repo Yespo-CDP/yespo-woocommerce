@@ -11,8 +11,6 @@ class Yespo_Export_Orders
 	private $export_time = 7.5;
 	private $table_name;
 	private $table_yespo_queue_orders;
-	private $table_posts;
-	private $meta_key;
 	private $wpdb;
 	private $time_limit;
 	private $gmt;
@@ -25,9 +23,7 @@ class Yespo_Export_Orders
 
 	public function __construct(){
 		global $wpdb;
-		$this->meta_key = (new Yespo_Order())->get_meta_key();
 		$this->wpdb = $wpdb;
-		$this->table_posts = $this->wpdb->prefix . 'posts';
 		$this->table_name = $this->wpdb->prefix . 'yespo_export_status_log';
 		$this->table_yespo_queue_orders = $this->wpdb->prefix . 'yespo_queue_orders';
 		$this->time_limit = current_time('timestamp') - $this->period_selection;
@@ -93,6 +89,12 @@ class Yespo_Export_Orders
 
 	public function start_bulk_export_orders(){
 		if (!$this->is_woocommerce_loaded('bulk orders export')) return;
+
+		// Without the orgId of the account nothing can be marked as sent: the export waits for it.
+		if (Yespo_Marks::get_org_id() === '') {
+			Yespo_Site_State::log_not_sent('bulk orders export', 'the site has no orgId yet');
+			return;
+		}
 
 		$status = $this->get_order_export_status_processed('active');
 
@@ -183,6 +185,11 @@ class Yespo_Export_Orders
 
 	public function start_unexported_orders_because_errors(){
 		if (!$this->is_woocommerce_loaded('unexported orders export')) return;
+
+		if (Yespo_Marks::get_org_id() === '') {
+			Yespo_Site_State::log_not_sent('unexported orders export', 'the site has no orgId yet');
+			return;
+		}
 
 		// The account waits after a temporary error: nothing is sent until the pause ends.
 		if ($this->is_account_waiting()) return;
@@ -323,46 +330,27 @@ class Yespo_Export_Orders
 
 	public function get_total_orders(){
 		global $wpdb;
-		$table_posts = esc_sql($this->table_posts);
+		$order_sql = Yespo_Marks::get_order_sql();
 
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		return $wpdb->get_var(
-			$wpdb->prepare(
-				"SELECT COUNT(*) FROM %i
-                 WHERE post_type LIKE %s 
-                 AND post_status != %s
-                 AND post_parent = %d",
-				$table_posts,
-				'shop_order%',
-				'wc-checkout-draft',
-				0
-			)
-		);
+		// phpcs:ignore WordPress.DB
+		return $wpdb->get_var("SELECT COUNT(*) FROM {$order_sql['from']} WHERE {$order_sql['eligible']}");
 	}
 	public function get_export_orders_count(){
 		global $wpdb;
-		$table_posts = esc_sql($this->table_posts);
-		$prefix = esc_sql($this->wpdb->prefix);
-		$prefix_postmeta_table = esc_sql($prefix . 'postmeta');
-		$meta_key = esc_sql($this->meta_key);
+		$order_sql = Yespo_Marks::get_order_sql();
 
 		// phpcs:ignore WordPress.DB
-		return $wpdb->get_var($wpdb->prepare("SELECT COUNT(p.ID) FROM %i AS p LEFT JOIN {$prefix_postmeta_table} AS m ON m.post_id = p.ID AND m.meta_key = %s AND m.meta_value = 'true' WHERE p.post_type IN ('shop_order','shop_order_placehold') AND p.post_status <> %s AND p.post_parent = %d AND p.ID > 0 AND m.post_id IS NULL", $table_posts, $meta_key, 'wc-checkout-draft', 0));
-		//return $wpdb->get_var($wpdb->prepare("SELECT COUNT(p.ID) FROM %i AS p LEFT JOIN {$prefix_postmeta_table} AS m ON m.post_id = p.ID AND m.meta_key = %s AND m.meta_value = 'true' WHERE p.post_type IN ('shop_order','shop_order_placehold') AND p.post_status <> %s AND p.post_parent = %d AND p.ID > 0 )", $table_posts, $meta_key, 'wc-checkout-draft', 0));
-		//return $wpdb->get_var($wpdb->prepare("SELECT COUNT(p.ID) FROM %i AS p WHERE p.post_type IN ('shop_order','shop_order_placehold') AND p.post_status <> %s AND p.post_parent = %d AND p.ID > 0 AND NOT EXISTS (SELECT 1 FROM {$prefix_postmeta_table} AS m WHERE m.post_id = p.ID AND m.meta_key = %s AND m.meta_value = 'true')", $table_posts, 'wc-checkout-draft', 0, $meta_key));
+		return $wpdb->get_var("SELECT COUNT({$order_sql['id']}) FROM {$order_sql['from_unmarked']} WHERE {$order_sql['eligible']} AND {$order_sql['unmarked']}");
 	}
 
 	public function get_bulk_export_orders_count(){
 		global $wpdb;
 		$period_start = gmdate('Y-m-d H:i:s', time() - absint($this->period_selection));
-		$table_posts = esc_sql($this->table_posts);
-		$prefix = esc_sql($wpdb->prefix);
-		$prefix_postmeta_table = esc_sql($prefix . 'postmeta');
-		$meta_key = esc_sql($this->meta_key);
 		$id_more_then = absint($this->id_more_then);
+		$order_sql = Yespo_Marks::get_order_sql();
 
 		// phpcs:ignore WordPress.DB
-		return $wpdb->get_var($wpdb->prepare("SELECT COUNT(ID) FROM %i WHERE post_type LIKE %s AND post_status != %s AND post_parent = %d AND ID NOT IN ( SELECT post_id FROM {$prefix_postmeta_table} WHERE meta_key = %s AND meta_value = 'true' ) AND post_date_gmt < %s AND ID > %d", $table_posts, 'shop_order%', 'wc-checkout-draft', 0, $meta_key, $period_start, $id_more_then));
+		return $wpdb->get_var($wpdb->prepare("SELECT COUNT({$order_sql['id']}) FROM {$order_sql['from_unmarked']} WHERE {$order_sql['eligible']} AND {$order_sql['unmarked']} AND {$order_sql['created']} < %s AND {$order_sql['id']} > %d", $period_start, $id_more_then));
 	}
 
 	/**
@@ -467,65 +455,38 @@ class Yespo_Export_Orders
 	public function get_bulk_export_orders(){
 		global $wpdb;
 		$period_start = gmdate('Y-m-d H:i:s', time() - $this->period_selection);
-		$table_posts = esc_sql($this->table_posts);
-		$prefix = esc_sql($wpdb->prefix);
-		$prefix_postmeta_table = esc_sql($prefix . 'postmeta');
-		$meta_key = esc_sql($this->meta_key);
 		$number_for_export = absint($this->number_for_export);
 		$id_more_then = absint($this->id_more_then);
+		$order_sql = Yespo_Marks::get_order_sql();
 
 		// phpcs:ignore WordPress.DB
-		return $wpdb->get_results($wpdb->prepare("SELECT ID FROM %i WHERE post_type LIKE %s AND post_status != %s AND post_parent = %d AND ID NOT IN ( SELECT post_id FROM {$prefix_postmeta_table} WHERE meta_key = %s AND meta_value = 'true' ) AND post_date_gmt < %s AND ID > %d ORDER BY ID ASC LIMIT %d",$table_posts, 'shop_order%', 'wc-checkout-draft', 0, $meta_key, $period_start, $id_more_then, $number_for_export),OBJECT);
+		return $wpdb->get_results($wpdb->prepare("SELECT {$order_sql['id']} AS ID FROM {$order_sql['from_unmarked']} WHERE {$order_sql['eligible']} AND {$order_sql['unmarked']} AND {$order_sql['created']} < %s AND {$order_sql['id']} > %d ORDER BY {$order_sql['id']} ASC LIMIT %d", $period_start, $id_more_then, $number_for_export), OBJECT);
 	}
 
 	public function get_unexported_orders_because_error($last_exported) {
 		global $wpdb;
 		$period_start = gmdate('Y-m-d H:i:s', time() - $this->period_selection);
-		$table_posts = esc_sql($this->table_posts);
-		$prefix = esc_sql($this->wpdb->prefix);
-		$prefix_postmeta_table = esc_sql($prefix . 'postmeta');
-		$meta_key = esc_sql($this->meta_key);
 		$number_for_export = absint($this->number_for_export);
 		$id_more_then = absint($this->id_more_then);
+		$order_sql = Yespo_Marks::get_order_sql();
 
 		// phpcs:ignore WordPress.DB
-		return $wpdb->get_results($wpdb->prepare("SELECT ID FROM %i WHERE post_type LIKE %s AND post_status != %s AND post_parent = %d AND ID NOT IN ( SELECT post_id FROM {$prefix_postmeta_table} WHERE meta_key = %s AND meta_value = 'true' ) AND post_date_gmt >= %s AND post_date_gmt <= %s AND ID > %d ORDER BY ID ASC LIMIT %d",$table_posts, 'shop_order%', 'wc-checkout-draft', 0, $meta_key, $last_exported, $period_start, $id_more_then, $number_for_export),OBJECT);
+		return $wpdb->get_results($wpdb->prepare("SELECT {$order_sql['id']} AS ID FROM {$order_sql['from_unmarked']} WHERE {$order_sql['eligible']} AND {$order_sql['unmarked']} AND {$order_sql['created']} >= %s AND {$order_sql['created']} <= %s AND {$order_sql['id']} > %d ORDER BY {$order_sql['id']} ASC LIMIT %d", $last_exported, $period_start, $id_more_then, $number_for_export), OBJECT);
 	}
 
 	private function get_orders_from_db($time){
 		global $wpdb;
-		$table_posts = esc_sql($this->table_posts);
+		$order_sql = Yespo_Marks::get_order_sql();
 
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		/*
+		// Orders changed in the window, by the modification date of the order storage in use.
+		// phpcs:ignore WordPress.DB
 		return $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT * FROM %i WHERE post_type LIKE %s AND post_status != %s AND post_parent = %d AND post_modified_gmt BETWEEN %s AND %s",
-				$table_posts,
-				'shop_order%',
-				'wc-checkout-draft',
-				0,
+				"SELECT {$order_sql['id']} AS ID FROM {$order_sql['from']} WHERE {$order_sql['eligible']} AND {$order_sql['modified']} BETWEEN %s AND %s",
 				gmdate('Y-m-d H:i:s', time() - $this->period_selection_since),
 				gmdate('Y-m-d H:i:s', time() - $this->period_selection_up)
 			)
 		);
-		*/
-		return $wpdb->get_results(
-			$wpdb->prepare(
-				"SELECT *
-                FROM %i AS p
-                WHERE p.post_type IN ('shop_order','shop_order_placehold')
-                    AND p.post_status <> %s
-                    AND p.post_parent = %d
-                    AND p.post_modified_gmt BETWEEN %s AND %s",
-						$table_posts,
-						'wc-checkout-draft',
-						0,
-						gmdate('Y-m-d H:i:s', time() - $this->period_selection_since),
-						gmdate('Y-m-d H:i:s', time() - $this->period_selection_up)
-			)
-		);
-
 	}
 
 	public function is_email_in_removed_users($email) {

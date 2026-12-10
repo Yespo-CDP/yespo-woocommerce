@@ -273,6 +273,8 @@ class Yespo_Send_Queue
 		if ( ! is_array( $outcome ) || ! isset( $outcome['status'] ) ) {
 			$this->forget_attempt( $blog_id, $type, $item_id );
 			$this->log( 'RETRY DROPPED', $type . ' ' . $item_id . ' of site ' . $blog_id . ': the site does not send' );
+			// The item waits for the site (a site that is gone gets no flag).
+			Yespo_Change_Flags::set( $type, $item_id, $blog_id, false );
 			return;
 		}
 
@@ -287,6 +289,12 @@ class Yespo_Send_Queue
 
 		if ( self::TEMPORARY !== $outcome['status'] ) {
 			$this->forget_attempt( $blog_id, $type, $item_id );
+
+			// The attempt was refused (the site, the key or WooCommerce were not ready): the item waits for the next try.
+			if ( self::REFUSED === $outcome['status'] ) {
+				Yespo_Change_Flags::set( $type, $item_id, $blog_id, false );
+			}
+
 			return;
 		}
 
@@ -328,6 +336,11 @@ class Yespo_Send_Queue
 
 		if ( self::TEMPORARY === $outcome['status'] ) {
 			$outcome['until'] = $this->get_pause_until();
+		}
+
+		// The item no longer exists (or is not sent any more): nothing is left to send, so it needs no flag.
+		if ( self::MISSING === $outcome['status'] ) {
+			Yespo_Change_Flags::clear( $type, Yespo_Change_Flags::read( $type, array( $item_id ) ) );
 		}
 
 		return $outcome;
@@ -404,7 +417,8 @@ class Yespo_Send_Queue
 	}
 
 	/**
-	 * The item is given up: the retries are over (the flag for the user comes with the notices of the plugin).
+	 * The item is given up: the retries are over. It is flagged (a flag that is already there keeps its time, so the item is
+	 * tried again after the hour the flag was handed over with).
 	 *
 	 * @param int    $blog_id Target blog id.
 	 * @param string $type    TYPE_CONTACT or TYPE_ORDER.
@@ -415,6 +429,7 @@ class Yespo_Send_Queue
 	private function give_up( $blog_id, $type, $item_id, $why ) {
 		$this->forget_attempt( $blog_id, $type, $item_id );
 		$this->log( 'RETRIES EXHAUSTED', $type . ' ' . $item_id . ' of site ' . $blog_id . ': ' . $why );
+		Yespo_Change_Flags::set( $type, $item_id, $blog_id, false );
 	}
 
 	/**

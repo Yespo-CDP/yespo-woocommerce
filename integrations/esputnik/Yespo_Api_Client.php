@@ -292,6 +292,26 @@ class Yespo_Api_Client
 	}
 
 	/**
+	 * Customer ids of the sent contacts that Yespo rejected. The one matching of failed contacts to sent ones, used by the
+	 * bulk contacts export and by the "change not sent" flag sender.
+	 *
+	 * @param array $result Result of request().
+	 * @param array $sent   Request body of the bulk call ("contacts" key) or the list of contacts.
+	 * @return int[] externalCustomerId of the failed contacts, empty if none failed.
+	 */
+	public static function failed_contact_ids( $result, $sent ) {
+		$ids = array();
+
+		foreach ( self::failed_contacts( $result, $sent ) as $contact ) {
+			if ( is_array( $contact ) && isset( $contact['externalCustomerId'] ) ) {
+				$ids[] = (int) $contact['externalCustomerId'];
+			}
+		}
+
+		return array_values( array_unique( $ids ) );
+	}
+
+	/**
 	 * Full request URL.
 	 *
 	 * @param string $path Path below BASE_URL or a full http(s) URL.

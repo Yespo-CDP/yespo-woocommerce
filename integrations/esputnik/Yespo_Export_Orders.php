@@ -38,14 +38,14 @@ class Yespo_Export_Orders
 		$this->started_with_key = (is_array($options) && isset($options['yespo_api_key'])) ? (string) $options['yespo_api_key'] : '';
 	}
 
-	public function add_orders_export_task(){
+	public function add_orders_export_task($row_status = 'active'){
 		$status = $this->get_order_export_status_processed('active');
 		if(empty($status)){
 			$data = [
 				'export_type' => 'orders',
 				'total' => intval( $this->get_bulk_export_orders_count() ),
 				'exported' => 0,
-				'status' => 'active'
+				'status' => $row_status === 'stopped' ? 'stopped' : 'active'
 			];
 			if($data['total'] > 0) {
 				$result = $this->insert_export_orders_data($data);
@@ -171,25 +171,10 @@ class Yespo_Export_Orders
 				$code = $is_error;
 			}
 			$this->update_table_data($status->id, $exported, $current_status, $code);
-			if($current_status == 'completed'){
-				$newUser = new Yespo_Export_Users;
-				$usersExp = $newUser->get_users_export_count();
-				if($usersExp > 0){
-					$newUser->add_users_export_task();
-					$newUser->start_active_bulk_export_users();
-				}
-			} //export users if exist
 		} else {
 			$status = $this->get_order_export_status();
 			if(!empty($status) && ($status->status === 'completed' || $this->get_bulk_export_orders_count() < 1) && $status->code === null){
 				$this->update_table_data($status->id, intval($status->total), $status->status);
-
-				$newUser = new Yespo_Export_Users;
-				$usersExp = $newUser->get_users_export_count();
-				if($usersExp > 0){
-					$newUser->add_users_export_task();
-					$newUser->start_active_bulk_export_users();
-				}
 			}
 		}
 
@@ -569,18 +554,30 @@ class Yespo_Export_Orders
 		$data['exported'] = absint($data['exported']);
 		$data['status'] = sanitize_text_field($data['status']);
 
+		// One statement: the row is not added when an active or paused row of the orders newer than the last row of the
+		// contacts exists (a pause pressed meanwhile has made it), so two processes never leave two rows.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		return $wpdb->query(
+		$added = $wpdb->query(
 			$wpdb->prepare(
 				"INSERT INTO %i (export_type, total, exported, status)
-                VALUES (%s, %d, %d, %s)",
+                SELECT %s, %d, %d, %s FROM DUAL
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM %i e WHERE e.export_type = %s AND e.status IN ('active', 'stopped')
+                    AND e.id > COALESCE((SELECT MAX(u.id) FROM %i u WHERE u.export_type = %s), 0)
+                )",
 				$table_name,
 				$data['export_type'],
 				$data['total'],
 				$data['exported'],
-				$data['status']
+				$data['status'],
+				$table_name,
+				$data['export_type'],
+				$table_name,
+				'users'
 			)
 		);
+
+		return $added === false ? false : $added > 0;
 
 	}
 
@@ -592,6 +589,24 @@ class Yespo_Export_Orders
 		return $wpdb->query(
 			"DELETE FROM {$table_yespo_curl_json} WHERE created_at < NOW() - INTERVAL 30 DAY"
 		);
+	}
+
+	/**
+	 * Does the site have an order that is not marked as sent (older than the selection period; the cursor is not used, an order
+	 * below it still counts). One row is looked for, nothing is counted.
+	 *
+	 * @return bool
+	 */
+	public function has_unexported_orders(){
+		global $wpdb;
+
+		if (!class_exists('WooCommerce')) return false;
+
+		$period_start = gmdate('Y-m-d H:i:s', time() - absint($this->period_selection));
+		$order_sql = Yespo_Marks::get_order_sql();
+
+		// phpcs:ignore WordPress.DB
+		return $wpdb->get_var($wpdb->prepare("SELECT {$order_sql['id']} FROM {$order_sql['from_unmarked']} WHERE {$order_sql['eligible']} AND {$order_sql['unmarked']} AND {$order_sql['created']} < %s LIMIT 1", $period_start)) !== null;
 	}
 
 	/**

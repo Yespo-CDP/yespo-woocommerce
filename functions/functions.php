@@ -632,7 +632,7 @@ function yespo_get_all_users_total_function() {
 }
 add_action('wp_ajax_get_users_total', 'yespo_get_all_users_total_function');
 
-/*** Get total users number for export ***/
+/*** The initial export as the page shows it: a run is started when one is due (the page counts nothing), then the current or the last run ***/
 function yespo_get_all_users_total_export_function() {
 
 	if ( ! isset( $_GET['yespo_get_users_total_export_nonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash ($_GET['yespo_get_users_total_export_nonce'])), 'yespo_get_users_total_export' ) ) {
@@ -644,50 +644,15 @@ function yespo_get_all_users_total_export_function() {
 		wp_die();
 	}
 
-	$user = new Yespo\Integrations\Esputnik\Yespo_Export_Users();
-	$users = $user->get_users_export_count();
-	if($users > 0){
-		$percent = floor( ( Yespo\Integrations\Esputnik\Yespo_Export_Service::get_exported_number() / Yespo\Integrations\Esputnik\Yespo_Export_Service::get_export_total() ) * 100 );
-		$status = $user->check_user_for_stopped();
-
-		wp_send_json([
-			'percent' => intval( $percent ),
-			'export' => intval( $users ),
-			'status' => $status
-		]);
-	} else wp_send_json(['export' => 0]);
+	Yespo\Integrations\Esputnik\Yespo_Export_Run::try_start( 'page' );
+	wp_send_json( Yespo\Integrations\Esputnik\Yespo_Export_Run::get_progress() );
 
 	wp_die();
 
 }
 add_action('wp_ajax_yespo_get_users_total_export', 'yespo_get_all_users_total_export_function');
 
-/*** Export users to Yespo ***/
-function yespo_export_user_data_to_esputnik_function(){
-	if ( ! isset( $_POST['yespo_start_export_nonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash ($_POST['yespo_start_export_nonce'])), 'yespo_export_user_data_to_esputnik' ) ) {
-		return;
-	}
-
-	if ( ! current_user_can( 'manage_options' ) ) {
-		wp_send_json_error( 'Forbidden', 403 );
-		wp_die();
-	}
-
-	yespo_refuse_when_migrating('start users export');
-	yespo_refuse_when_idle('start users export');
-
-	if(isset($_POST['action']) && sanitize_text_field(wp_unslash($_POST['action'])) === 'yespo_export_user_data_to_esputnik' ) {
-		$service = sanitize_key( wp_unslash( $_POST['service'] ?? '' ) );
-		if( $service !== '' ){
-			$response = (new Yespo\Integrations\Esputnik\Yespo_Export_Users)->add_users_export_task();
-			wp_send_json($response);
-		}
-	}
-	wp_die();
-}
-add_action('wp_ajax_yespo_export_user_data_to_esputnik', 'yespo_export_user_data_to_esputnik_function');
-
-/*** Get process status of exporting users to Yespo ***/
+/*** Get progress of the initial export (the run that is open, or the last one) ***/
 function yespo_get_process_export_users_function(){
 	if ( ! isset( $_GET['yespo_get_process_export_users_data_to_esputnik_nonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash ($_GET['yespo_get_process_export_users_data_to_esputnik_nonce'])), 'yespo_get_process_export_users_data_to_esputnik' ) ) {
 		return;
@@ -699,10 +664,7 @@ function yespo_get_process_export_users_function(){
 	}
 
 	if(isset($_GET['action']) && sanitize_text_field(wp_unslash($_GET['action'])) === 'yespo_get_process_export_users_data_to_esputnik' ) {
-		$response = (new Yespo\Integrations\Esputnik\Yespo_Export_Users())->get_process_users_exported();
-		if( !empty($response)) {
-			wp_send_json(['total' => Yespo\Integrations\Esputnik\Yespo_Export_Service::get_export_total(), 'exported' => Yespo\Integrations\Esputnik\Yespo_Export_Service::get_exported_number(), 'percent' => floor(($response->exported / $response->total) * 100), 'status' => $response->status, 'code' => $response->code]);
-		} else wp_send_json(0);
+		wp_send_json(Yespo\Integrations\Esputnik\Yespo_Export_Run::get_progress());
 	}
 	wp_die();
 }
@@ -766,86 +728,6 @@ function yespo_get_all_orders_total_function() {
 }
 add_action('wp_ajax_get_orders_total', 'yespo_get_all_orders_total_function');
 
-/*** Get total orders number for export ***/
-function yespo_get_all_orders_total_export_function() {
-	if ( ! isset( $_GET['yespo_get_orders_total_export_nonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash ($_GET['yespo_get_orders_total_export_nonce'])), 'yespo_get_orders_total_export' ) ) {
-		return;
-	}
-
-	if ( ! current_user_can( 'manage_options' ) ) {
-		wp_send_json_error( 'Forbidden', 403 );
-		wp_die();
-	}
-
-	$order = new Yespo\Integrations\Esputnik\Yespo_Export_Orders();
-	$orders = $order->get_export_orders_count();
-	if ( $orders > 0 ) {
-		$percent = floor( ( Yespo\Integrations\Esputnik\Yespo_Export_Service::get_exported_number() / Yespo\Integrations\Esputnik\Yespo_Export_Service::get_export_total() ) * 100 );
-		$status = $order->check_orders_for_stopped();
-		wp_send_json([
-			'percent' => $percent,
-			'export' => $orders,
-			'status' => $status
-		]);
-	} else wp_send_json(['export' => 0]);
-	wp_die();
-
-}
-add_action('wp_ajax_yespo_get_orders_total_export', 'yespo_get_all_orders_total_export_function');
-
-/*** Export orders to Yespo ***/
-function yespo_export_order_data_function(){
-
-	if ( ! isset( $_POST['yespo_start_export_orders_nonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash ($_POST['yespo_start_export_orders_nonce'])), 'yespo_export_order_data_to_esputnik' ) ) {
-		return;
-	}
-
-	if ( ! current_user_can( 'manage_options' ) ) {
-		wp_send_json_error( 'Forbidden', 403 );
-		wp_die();
-	}
-
-	yespo_refuse_when_migrating('start orders export');
-	yespo_refuse_when_idle('start orders export');
-
-	if(isset($_POST['action']) && sanitize_text_field(wp_unslash($_POST['action'])) === 'yespo_export_order_data_to_esputnik' ) {
-		$service = sanitize_key( wp_unslash( $_POST['service'] ?? '' ) );
-		if( $service !== '' ){
-			$response = (new Yespo\Integrations\Esputnik\Yespo_Export_Orders)->add_orders_export_task();
-			wp_send_json($response);
-		}
-	}
-	wp_die();
-}
-add_action('wp_ajax_yespo_export_order_data_to_esputnik', 'yespo_export_order_data_function');
-
-/*** Get process status of exporting orders to Yespo ***/
-function yespo_get_process_export_orders_data_function(){
-	if ( ! isset( $_GET['yespo_get_process_export_orders_data_to_esputnik_nonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash ($_GET['yespo_get_process_export_orders_data_to_esputnik_nonce'])), 'yespo_get_process_export_orders_data_to_esputnik' ) ) {
-		return;
-	}
-
-	if ( ! current_user_can( 'manage_options' ) ) {
-		wp_send_json_error( 'Forbidden', 403 );
-		wp_die();
-	}
-
-	if(isset($_GET['action']) && sanitize_text_field(wp_unslash($_GET['action'])) === 'yespo_get_process_export_orders_data_to_esputnik' ) {
-		$response = (new Yespo\Integrations\Esputnik\Yespo_Export_Orders())->get_process_orders_exported();
-		if( !empty($response)) {
-			wp_send_json( [
-				'total' => Yespo\Integrations\Esputnik\Yespo_Export_Service::get_export_total(),
-				'exported' => Yespo\Integrations\Esputnik\Yespo_Export_Service::get_exported_number(),
-				'percent' => floor( ( $response->exported / $response->total ) * 100 ),
-				'status' => $response->status,
-				'code' => $response->code,
-			] );
-		} else wp_send_json(0);
-	}
-	wp_die();
-}
-add_action('wp_ajax_yespo_get_process_export_orders_data_to_esputnik', 'yespo_get_process_export_orders_data_function');
-
 /*** set label of creation time to order ***/
 function yespo_add_order_time($order_id) {
 	if (!$order_id || !class_exists('WooCommerce')) {
@@ -872,14 +754,8 @@ function yespo_stop_export_function(){
 	}
 
 	if(isset($_GET['action']) && sanitize_text_field(wp_unslash($_GET['action'])) === 'yespo_stop_export_data_to_yespo' ) {
-		$exported = Yespo\Integrations\Esputnik\Yespo_Export_Service::get_exported_number();
-		$total = Yespo\Integrations\Esputnik\Yespo_Export_Service::get_export_total();
-		$users = (new Yespo\Integrations\Esputnik\Yespo_Export_Users())->stop_export_users();
-		$orders = (new Yespo\Integrations\Esputnik\Yespo_Export_Orders())->stop_export_orders();
-		if($exported !== $total) {
-			wp_send_json( floor( ( $exported / $total ) * 100 ) );
-		} else wp_send_json(0);
-
+		$progress = Yespo\Integrations\Esputnik\Yespo_Export_Run::stop();
+		wp_send_json($progress['percent']);
 	}
 	wp_die();
 }
@@ -903,13 +779,8 @@ function yespo_resume_export_function(){
 	yespo_refuse_when_idle('resume export');
 
 	if(isset($_GET['action']) && sanitize_text_field(wp_unslash($_GET['action'])) === 'yespo_resume_export_data' ) {
-		$exported = Yespo\Integrations\Esputnik\Yespo_Export_Service::get_exported_number();
-		$total = Yespo\Integrations\Esputnik\Yespo_Export_Service::get_export_total();
-		$users = (new Yespo\Integrations\Esputnik\Yespo_Export_Users())->resume_export_users();
-		$orders = (new Yespo\Integrations\Esputnik\Yespo_Export_Orders())->resume_export_orders();
-		if($exported !== $total) {
-			wp_send_json( floor( ( $exported / $total ) * 100 ) );
-		} else wp_send_json(0);
+		$progress = Yespo\Integrations\Esputnik\Yespo_Export_Run::resume();
+		wp_send_json($progress['percent']);
 	}
 	wp_die();
 }
@@ -945,8 +816,7 @@ function yespo_export_data_cron_function(){
 	// While the data of the site is migrated after an update only the export waits; the runtime sends below go on.
 	if (!\Yespo\Integrations\Esputnik\Yespo_Migration::is_pending()) {
 		(new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->start_unexported_orders_because_errors();
-		(new \Yespo\Integrations\Esputnik\Yespo_Export_Users())->start_active_bulk_export_users();
-		(new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->start_bulk_export_orders();
+		\Yespo\Integrations\Esputnik\Yespo_Export_Run::tick(); //the initial export: continue the run or start one
 	}
 	(new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->schedule_export_orders();
 	(new \Yespo\Integrations\Esputnik\Yespo_Contact())->remove_user_after_erase();

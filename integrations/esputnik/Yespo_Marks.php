@@ -282,6 +282,8 @@ class Yespo_Marks
 	 *
 	 * - from: table with the alias, id / created / modified: the columns, eligible: orders that are exported (shop orders
 	 *   only: no refunds, no checkout drafts);
+	 * - customer: a SELECT of the customer ids of the eligible orders of the site (the registered customers, not guests), to be
+	 *   used as "user id IN (customer)": the orders table has the customer column, posts keep it in the "_customer_user" meta;
 	 * - marked: a condition on o that holds when the order carries a mark equal to the orgId of the site;
 	 * - from_unmarked and unmarked: used together, to select the orders without such a mark.
 	 *   With the orders table, from_unmarked is from plus a LEFT JOIN of the mark (alias m) and unmarked is the condition
@@ -311,6 +313,7 @@ class Yespo_Marks
 				'modified' => 'o.date_updated_gmt',
 				'eligible' => "o.type = 'shop_order' AND o.status <> 'wc-checkout-draft' AND o.parent_order_id = 0",
 			);
+			$parts['customer'] = "SELECT o.customer_id FROM {$prefix}wc_orders o WHERE o.customer_id > 0 AND {$parts['eligible']}";
 			$meta  = "{$prefix}wc_orders_meta m";
 			$link  = 'm.order_id = o.id';
 		} else {
@@ -321,6 +324,7 @@ class Yespo_Marks
 				'modified' => 'o.post_modified_gmt',
 				'eligible' => "o.post_type IN ('shop_order', 'shop_order_placehold') AND o.post_status <> 'wc-checkout-draft' AND o.post_parent = 0",
 			);
+			$parts['customer'] = "SELECT CAST(cm.meta_value AS UNSIGNED) FROM {$prefix}postmeta cm JOIN {$prefix}posts o ON o.ID = cm.post_id WHERE cm.meta_key = '_customer_user' AND cm.meta_value > '0' AND {$parts['eligible']}";
 			$meta  = "{$prefix}postmeta m";
 			$link  = 'm.post_id = o.ID';
 		}

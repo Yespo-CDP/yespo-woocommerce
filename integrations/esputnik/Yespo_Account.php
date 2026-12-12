@@ -112,15 +112,25 @@ class Yespo_Account
 	/**
 	 * The site starts again with a new account (a key of another account was saved): every export run of the site that is not
 	 * completed is closed and none of them is continued. The cursors and the stored deactivation time live in yespo_options,
-	 * which the key save replaces. The one place for what has to be forgotten about the old account.
-	 *
-	 * The rows become completed with the code "reset" (the exported count stays): an unfinished row of the old account would
-	 * make the new run of the other kind wait for it, a stopped row would pause the new run and an error row would mark the
-	 * new run as failed.
+	 * which the key save replaces; the lock of the run and the pending state are dropped (the key save sets the pending state
+	 * for the new account). The one place for what has to be forgotten about the old account.
 	 *
 	 * @return void
 	 */
 	public static function reset_run_state() {
+		self::close_run_rows();
+		Yespo_Export_Run::reset();
+	}
+
+	/**
+	 * Close the rows of the export status table that are not completed. The rows become completed with the code "reset" (the
+	 * exported count stays): an unfinished row of the old account would make the new run of the other kind wait for it, a
+	 * stopped row would pause the new run and an error row would mark the new run as failed. Also used when a run starts, for
+	 * rows that an earlier version left unfinished.
+	 *
+	 * @return void
+	 */
+	public static function close_run_rows() {
 		global $wpdb;
 
 		$table = esc_sql( $wpdb->prefix . 'yespo_export_status_log' );

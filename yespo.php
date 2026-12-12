@@ -104,21 +104,7 @@ if ( ! wp_installing() ) {
 			new \Yespo\Engine\Initialize( $yespo_libraries );
 		}
 	);
+
+	// The cron events exist only while the site has a key. Done on init, so never while the plugin is being activated.
+	add_action( 'init', array( '\Yespo\Integrations\Esputnik\Yespo_Act_Deact_Export', 'reconcile_cron' ) );
 }
-
-function yespo_export_data_activation(){
-	if (!wp_next_scheduled('yespo_export_data_cron')) {
-		wp_schedule_event(time(), 'every_minute', 'yespo_export_data_cron');
-	}
-
-	if (!wp_next_scheduled('yespo_script_cron_event')) {
-		wp_schedule_event(time(), 'hourly', 'yespo_script_cron_event');
-	}
-
-	if (!wp_next_scheduled('yespo_remove_old_logs')) {
-		wp_schedule_event(time(), 'daily', 'yespo_remove_old_logs');
-	}
-
-}
-
-yespo_export_data_activation();

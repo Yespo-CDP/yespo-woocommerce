@@ -566,21 +566,40 @@ class Yespo_Marks
 	 * Meta rows of users or orders of the current site whose value, read as a number, is not above a limit; the smallest
 	 * values first.
 	 *
-	 * @param string $type      Yespo_Send_Queue::TYPE_CONTACT or TYPE_ORDER.
-	 * @param string $meta_key  Full meta key (usermeta) or order meta key.
-	 * @param int    $max_value Largest value that is returned.
-	 * @param int    $limit     Number of rows.
+	 * @param string $type                   Yespo_Send_Queue::TYPE_CONTACT or TYPE_ORDER.
+	 * @param string $meta_key               Full meta key (usermeta) or order meta key.
+	 * @param int    $max_value              Largest value that is returned.
+	 * @param int    $limit                  Number of rows.
+	 * @param bool   $skip_legacy_order_mark Orders only: leave out the orders whose mark is the old value "true" (set by 1.2.2, it
+	 *                                       is not a valid mark) and that have no valid mark; under the orders table the post meta
+	 *                                       of the placeholder post is read too. Leaving an order out does not drop its flag.
 	 * @return array[] Each: id (int) and value (string), as stored.
 	 */
-	public static function list_meta_up_to( $type, $meta_key, $max_value, $limit ) {
+	public static function list_meta_up_to( $type, $meta_key, $max_value, $limit, $skip_legacy_order_mark = false ) {
 		global $wpdb;
 
 		$targets = self::get_meta_tables( $type, 0 );
 
 		list( $table, $column ) = $targets[0];
 
+		$skip = '';
+
+		if ( $skip_legacy_order_mark && Yespo_Send_Queue::TYPE_ORDER === $type ) {
+			// An order with the old mark "true" and no valid mark waits for the conversion of its mark. Version 1.2.2 wrote "true"
+			// to the post meta of the placeholder post of an order even when the orders table is the authoritative storage.
+			$legacy = $wpdb->prepare( "EXISTS (SELECT 1 FROM {$table} m WHERE m.{$column} = f.{$column} AND m.meta_key = %s AND m.meta_value = 'true')", self::ORDER_KEY );
+
+			if ( self::get_order_storage()['hpos'] ) {
+				$legacy = "({$legacy} OR " . $wpdb->prepare( "EXISTS (SELECT 1 FROM {$wpdb->get_blog_prefix()}postmeta pm WHERE pm.post_id = f.{$column} AND pm.meta_key = %s AND pm.meta_value = 'true')", self::ORDER_KEY ) . ')';
+			}
+
+			$valid = $wpdb->prepare( "EXISTS (SELECT 1 FROM {$table} v WHERE v.{$column} = f.{$column} AND v.meta_key = %s AND v.meta_value = %s)", self::ORDER_KEY, self::get_org_id() );
+
+			$skip = " AND NOT ({$legacy} AND NOT {$valid})";
+		}
+
 		// phpcs:ignore WordPress.DB
-		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT {$column} AS id, meta_value FROM {$table} WHERE meta_key = %s AND CAST(meta_value AS UNSIGNED) <= %d ORDER BY CAST(meta_value AS UNSIGNED) ASC, {$column} ASC LIMIT %d", $meta_key, $max_value, $limit ), ARRAY_A );
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT f.{$column} AS id, f.meta_value FROM {$table} f WHERE f.meta_key = %s AND CAST(f.meta_value AS UNSIGNED) <= %d{$skip} ORDER BY CAST(f.meta_value AS UNSIGNED) ASC, f.{$column} ASC LIMIT %d", $meta_key, $max_value, $limit ), ARRAY_A );
 
 		$result = array();
 
@@ -592,6 +611,45 @@ class Yespo_Marks
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Which of the customers or orders of the current site carry a valid mark (equal to the orgId of the site). Orders: the
+	 * authoritative storage.
+	 *
+	 * @param string $type Yespo_Send_Queue::TYPE_CONTACT or TYPE_ORDER.
+	 * @param int[]  $ids  User ids or order ids.
+	 * @return int[] The ids that are marked.
+	 */
+	public static function get_marked_ids( $type, $ids ) {
+		global $wpdb;
+
+		$org_id = self::get_org_id();
+		$ids    = self::clean_ids( $ids );
+
+		if ( '' === $org_id || empty( $ids ) ) {
+			return array();
+		}
+
+		$targets = self::get_meta_tables( $type, 0 );
+
+		list( $table, $column ) = $targets[0];
+
+		$meta_key = Yespo_Send_Queue::TYPE_CONTACT === $type ? self::get_contact_key() : self::ORDER_KEY;
+		$marked   = array();
+
+		foreach ( array_chunk( $ids, self::CHUNK_SIZE ) as $chunk ) {
+			$list = implode( ',', $chunk );
+
+			// phpcs:ignore WordPress.DB
+			$found = $wpdb->get_col( $wpdb->prepare( "SELECT DISTINCT {$column} FROM {$table} WHERE meta_key = %s AND meta_value = %s AND {$column} IN ({$list})", $meta_key, $org_id ) );
+
+			foreach ( (array) $found as $id ) {
+				$marked[] = (int) $id;
+			}
+		}
+
+		return $marked;
 	}
 
 	/**
@@ -760,7 +818,7 @@ class Yespo_Marks
 	 * @param int    $blog_id Blog id, 0 for the current site.
 	 * @return array[] Each: table and the column that holds the user or order id.
 	 */
-	private static function get_meta_tables( $type, $blog_id ) {
+	public static function get_meta_tables( $type, $blog_id ) {
 		global $wpdb;
 
 		if ( Yespo_Send_Queue::TYPE_CONTACT === $type ) {

@@ -89,7 +89,9 @@ During plugin installation, the following tables are created in the database:
     * email – email addresses of users whose data was removed via GDPR. It is done not to send orders update after user deletion.  
     * time
 
-**Cron jobs created:**  
+**Activation:** the tables above are created on the site the plugin is activated on. In a network the plugin is activated one site at a time (see [Multisite: one account per site](#multisite-one-account-per-site)); activating it for the whole network (Network Activate, the direct URL or WP-CLI with --network) is refused with a message and creates nothing. The plugin does not set anything up when a new site is created.
+
+**Cron jobs** exist only while the site has an API key. They are scheduled (if missing) or cleared (when there is no key) on every load of the site (hook init), never during the activation itself, and are cleared on deactivation:  
      yespo\_export\_data\_cron – every minute (custom interval every\_minute): data export, see [Cron export tasks](#cron-export-tasks)  
      yespo\_script\_cron\_event – hourly: removes yespo\_curl\_json entries older than 30 days  
      yespo\_remove\_old\_logs – daily: removes old entries from the log file, see [Local log file](#local-log-file)
@@ -142,6 +144,8 @@ After receiving a positive response (status code 200), the plugin proceeds to in
 A site sends nothing to Yespo while the class Yespo\_Site\_State (method get\_idle\_reason()) names a reason. Some reasons are stored states in the site option yespo\_site\_state (not in yespo\_options), the others are read from the site itself. The stored states are only read by this version: the plugin does not set them automatically yet (the key check, the activation and the update flows set them when those flows support it), so a 401 answer does not switch a site to idle by itself:
 
 * the site is archived, marked as spam or deleted (Multisite)  
+* the plugin is not active on the site (Multisite; checked only for a site other than the one the request started on, so a send to another site waits as a flag while the plugin is off there)  
+* the Yespo account of the site is held by another site of the network (Multisite, see [Multisite: one account per site](#multisite-one-account-per-site))  
 * stored states: the key was rejected (401), the Yespo account is used by another site, or the site is an unconnected clone of another one  
 * there is no API key  
 * stored state: the plugin is being updated  
@@ -189,7 +193,7 @@ Order mapping is performed in the Yespo\_Order\_Mapping class. The following fie
   * 'failed', 'cancelled', 'trash', and 'refunded'- CANCELLED  
   * 'completed' \- DELIVERED  
   * By default (if none of the listed statuses apply), INITIALIZED is sent  
-* **date** (required) – received from yespo\_order\_time, fallback get\_date\_created() method  
+* **date** (required) – received from yespo\_order\_time, fallback get\_date\_created() method, then get\_date\_modified() (WooCommerce API, both order storages)  
 * **currency** (required) – received from currency property  
 * **email** – received via get\_billing\_email() method, empty if absent  
 * **phone** – received via get\_phone\_number() method, empty if absent  
@@ -203,6 +207,8 @@ Order mapping is performed in the Yespo\_Order\_Mapping class. The following fie
 * **deliveryAddress** – received via get\_delivery\_address() method, empty if absent  
 * **deliveryMethod** – the name of the first shipping item of the order, empty if absent  
 * **additionalInfo** – received via get\_customer\_note() method, empty if absent
+
+One function builds the order entry for every send: order\_bulk\_woo\_to\_yes() of the class Yespo\_Order\_Mapping (the single send order\_woo\_to\_yes() wraps its result into "orders"), so the single send, the bulk export and the "change not sent" flags send the same data. An order that has no customer (a guest), no email and no phone is not sent (the single send and the retry mark it as sent, the flags drop its flag); an order of a registered customer is sent even without email and phone. An order that cannot be read is skipped.
 
 #### Order Items
 
@@ -359,15 +365,17 @@ A change of a customer or an order that could not be sent is remembered by a fla
 
 * Keys: the user meta {blog prefix}yespo\_change\_pending and the order meta yespo\_change\_pending (in the order storage in use). The value is the Unix time the item is to be tried at.
 * A flag is set to now when a profile update or an order update arrives on an idle site (see [Site state](#site-state)); a site without an API key sets none. A flag is also set when the retries of an item run out or when its retry job is refused or dropped; in these cases an existing flag keeps its time.
-* Once a minute the export cron hands the due flags to the send queue: at most 50 per run, the oldest first, customers and orders together. Each handed flag is moved one hour ahead, so an item that fails again is tried again after an hour. A flag whose item has no valid mark of the site (it was never sent, or was sent to another account) is dropped instead, because the historical export sends such items. Nothing is handed over while the site has no orgId.
-* A successful send deletes the flag, but only if it still has the value read before the send, so a change made during the send keeps its flag. A data error (any other answer except 401 and temporary errors: network error, timeout, 429, 5xx) and an item that no longer exists delete it too. A 401 answer and temporary errors keep it.
+* Flags are always sent in bulk, never one by one. Once a minute the export cron (method hand\_over() of the class Yespo\_Change\_Flags) sends the due flags, the oldest first: customers in one POST https://yespo.io/api/v1/contacts request (at most 500), then orders in one POST https://yespo.io/api/v1/orders request (at most 250), with a 30 second timeout each. The payload is built like the one of the single send. The batch is not an export: no export status row and no export queue table row is written. Nothing is sent while the site has no orgId or while the account is paused (see [Pause and retries](#pause-and-retries)).
+* A flag whose item has no valid mark of the site (it was never sent, or was sent to another account) is dropped, because the historical export sends such items. Orders that still carry the mark of version 1.2.2 (the value true, also read from the post meta of the placeholder post when the orders table is in use) and no valid mark are left out of the selection and keep their flag until the mark is converted. A customer or order that no longer exists, or an order with nothing to send, loses its flag.
+* Answer 200 deletes the flags of the sent items, but only if a flag still has the value read before the send, so a change made during the send keeps its flag; the items listed in failedContacts (matched by the echoed email, then phone, in the request order) or failedOrders (by externalOrderId) get their flag moved one hour ahead. Any other answer except a temporary one (400, 401...) moves all flags of the batch one hour ahead. A temporary error (network error, timeout, 429, 5xx) leaves the flags as they are: it sets the pause of the account, which delays the next try. A customer that cannot be mapped now (no WooCommerce and a billing or shipping state) waits an hour.
+* Reactivating the plugin sets the flags of the changes made while it was off, see [Data update after plugin reactivation](#data-update-after-plugin-reactivation). The pending retry jobs of a site are turned into flags when the plugin is deactivated there.
 
 ## Cron export tasks
 
 The cron job yespo\_export\_data\_cron runs every minute and calls, in this order:
 
 1. set\_orgId() of the class Yespo\_Account – if yespo\_orgId is absent in yespo\_options, takes orgId from GET [https://yespo.io/api/v1/account/info](https://yespo.io/api/v1/account/info) and saves it. orgId is used by remote logging and web tracking  
-2. hand\_over() of the class Yespo\_Change\_Flags – hands the due "change not sent" flags to the send queue (see ["Change not sent" flags](#change-not-sent-flags))  
+2. catch\_up() of the class Yespo\_Act\_Deact\_Export – only while a deactivation time is stored (see [Data update after plugin reactivation](#data-update-after-plugin-reactivation)): once the site has an orgId it flags the changes made while the plugin was off. Then hand\_over() of the class Yespo\_Change\_Flags – sends the due "change not sent" flags in bulk (see ["Change not sent" flags](#change-not-sent-flags))  
 3. start\_unexported\_orders\_because\_errors() of the class Yespo\_Export\_Orders – if the historical orders export is completed and no export is active, re-sends orders created after its completion (and more than 5 minutes ago) that have no valid mark sent\_order\_to\_yespo  
 4. start\_active\_bulk\_export\_users() of the class Yespo\_Export\_Users – historical users export  
 5. start\_bulk\_export\_orders() of the class Yespo\_Export\_Orders – historical orders export  
@@ -375,7 +383,7 @@ The cron job yespo\_export\_data\_cron runs every minute and calls, in this orde
 7. remove\_user\_after\_erase() of the class Yespo\_Contact – GDPR deletion of users  
 8. check\_exist\_label\_500() of the classes Yespo\_Web\_Tracking\_Script and Yespo\_Web\_Push – if a script request returned 500, retries it every minute for 5 minutes, then shows the error form
 
-Steps 3–5 wait while the account of the site is paused (see below); step 6 queues the orders as retry jobs instead of sending them; steps 1, 2, 7 and 8 do not wait; a site that does not send (see [Site state](#site-state)) skips the whole task.
+Steps 3–5 wait while the account of the site is paused (see below); step 6 queues the orders as retry jobs instead of sending them; step 2 waits for the pause only for the flags (they are sent only when the account is not paused); steps 1, 7 and 8 do not wait; a site that does not send (see [Site state](#site-state)) skips the whole task.
 
 ### Pause and retries
 
@@ -391,14 +399,27 @@ A temporary error is no response (network error, timeout), 429 or any 5xx. Any r
 
 ## Data update after plugin reactivation
 
-Changes made while the plugin was deactivated are sent to Yespo when it is activated again (class Yespo\_Act\_Deact\_Export):
+Changes made while the plugin was deactivated are not sent during the activation: the activation only sets "change not sent" flags (see ["Change not sent" flags](#change-not-sent-flags)), which the export cron sends in bulk (class Yespo\_Act\_Deact\_Export):
 
-1. On deactivation, the time is saved to yespo\_options: yespo\_plugin\_deactivated\_unix and yespo\_plugin\_deactivated\_datetime  
-2. On activation:  
-   * Nothing is sent while the site has no orgId, does not send or the account is paused (see [Site state](#site-state)); orders are skipped without WooCommerce  
-   * Contacts already sent to Yespo (with a valid mark yespo\_contact of the site, see [Sent marks](#sent-marks)) whose last\_update meta is within the deactivation period (up to 2000) are mapped with create\_bulk\_export\_array() of the class Yespo\_Contact\_Mapping and sent with export\_bulk\_users() of the class Yespo\_Contact  
-   * Orders of the site already sent to Yespo (with a valid mark sent\_order\_to\_yespo; orders only, no refunds) whose modification date in the order storage in use (wc\_orders.date\_updated\_gmt or posts.post\_modified\_gmt) is after the deactivation time are mapped with create\_bulk\_order\_export\_array() of the class Yespo\_Order\_Mapping and sent with create\_bulk\_orders\_on\_yespo() of the class Yespo\_Order  
-   * Both keys are removed from yespo\_options. The results are written to the [local log file](#local-log-file)
+1. On deactivation of a site that has an API key, the time is saved to yespo\_options: yespo\_plugin\_deactivated\_unix and yespo\_plugin\_deactivated\_datetime (a time that is still stored from an earlier deactivation is kept). A site without a key stores nothing, and its yespo\_options is not created. The cron jobs are cleared. The pending retry jobs of the site (Action Scheduler, hook yespo\_send\_retry; only on a site with WooCommerce) are cancelled and their customers and orders get a flag on the sites they were meant for  
+2. On activation the site is registered as the holder of its account in a network (see [Multisite: one account per site](#multisite-one-account-per-site)); when another site holds the account nothing is flagged and the stored time is removed. Otherwise, when the site has an API key and an orgId, in a few SQL queries (no WordPress or WooCommerce objects, no Yespo request):  
+   * Contacts already sent to Yespo (with a valid mark yespo\_contact of the site, see [Sent marks](#sent-marks)) whose last\_update meta is not before the deactivation time get the flag {blog prefix}yespo\_change\_pending = now (an existing flag is overwritten)  
+   * Orders of the site (shop orders only: no refunds, no drafts, no child orders) with a valid mark sent\_order\_to\_yespo, or the mark true of version 1.2.2 (with the orders table in use, version 1.2.2 wrote it to the post meta of the placeholder post of the order, so that place is read too), whose modification date in the order storage in use (wc\_orders.date\_updated\_gmt or posts.post\_modified\_gmt) is after the deactivation time get the order flag yespo\_change\_pending = now, in both storages when order storage sync is on  
+   * Both keys are removed from yespo\_options. Without a limit on the number of items, nothing is lost when the account is paused or Yespo is unavailable: the flags wait  
+3. A site that has a key but no orgId yet (an installation of version 1.2.2) keeps the stored time: the export cron flags the changes after it has saved the orgId. If the site is idle by then the cron run ends and nothing is flagged. The stored time is removed only when the account is held by another site; for any other idle reason it is kept and the changes are flagged once the site can send again  
+4. Users and orders created while the plugin was off have no mark and are left to the historical export  
+
+## Multisite: one account per site
+
+* The plugin is activated per site. The activation hook refuses a network activation with wp\_die() before anything is created; the Network Deactivate of an installation that was network-activated before deactivates every site of the network (in one loop over all sites, without a limit of 100)  
+* Every site has its own Yespo account. Orders of the sites of a network share their numbers and Yespo replaces an order with the same number, so one account must not be used by two sites. The class Yespo\_Account\_Registry keeps one row per account in the network options table (sitemeta): the key yespo\_account\_{orgId}, the value the id of the site that holds the account  
+* A site is registered when the plugin is activated on it. The current holder keeps the account while its site exists, is not deleted (archived and spam sites keep it), has the plugin active (in its active\_plugins or the network-activated ones) and has the same orgId; otherwise the registering site takes the row over. A row is added only when absent and then read again from the database; the first row wins and duplicates are removed  
+* A site whose account row points to another site is idle with the reason account\_taken (see [Site state](#site-state)): nothing is sent, the changes made there are flagged, and its activation sets no flags. A site without an orgId, or an account without a row, is not taken  
+* A single site (not a network) has no registry and no refusal  
+
+## Site deletion (Multisite)
+
+When a site is deleted, the filter wpmu\_drop\_tables adds the ten tables of the plugin of that site to the tables WordPress drops, and the action wp\_delete\_site deletes the user meta {blog prefix}yespo\_contact and {blog prefix}yespo\_change\_pending of that site in one query and the account rows the site held in the registry. Nothing is sent to Yespo: the data stays in the account. The handlers run only where the plugin is loaded in the request that deletes the site.
 
 # Web tracking
 
@@ -485,7 +506,7 @@ Suffixes: \_SUCCESS for INFO; \_FAILED (web tracking events: \_ERROR) for ERROR.
 
 ## Local log file
 
-The class Yespo\_Logger writes to wp-content/uploads/yespo-cdp/yespo.logs.{MM}{YYYY}.txt (one file per month). The directory is created on the first write and protected with .htaccess (Deny from all). The file contains web tracking requests (StatusCart, PurchasedItems, CustomerData), tracking and web push script requests, data update after reactivation, bulk export results and errors. It also gets NOT SENT (a send refused by the site state, see [Site state](#site-state)), RETRIES EXHAUSTED, RETRY DROPPED (the site of a job does not send any more) and RETRY-AFTER CAPPED (see [Cron export tasks](#cron-export-tasks)).
+The class Yespo\_Logger writes to wp-content/uploads/yespo-cdp/yespo.logs.{MM}{YYYY}.txt (one file per month). The directory is created on the first write and protected with .htaccess (Deny from all). The file contains web tracking requests (StatusCart, PurchasedItems, CustomerData), tracking and web push script requests, bulk export results and errors. It also gets CHANGE FLAGS (a flag batch that Yespo refused or partly rejected, or whose flags could not be set), ACCOUNT REGISTRY (the account row could not be written), NOT SENT (a send refused by the site state, see [Site state](#site-state)), RETRIES EXHAUSTED, RETRY DROPPED (the site of a job does not send any more) and RETRY-AFTER CAPPED (see [Cron export tasks](#cron-export-tasks)).
 
 The daily cron job yespo\_remove\_old\_logs (method remove\_old\_logs()) removes entries older than 3 days from the current month's file.
 

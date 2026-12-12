@@ -2,21 +2,29 @@
 
 namespace Yespo\Integrations\Esputnik;
 
+use Yespo\Integrations\Webtracking\Yespo_Logger;
+
 /**
  * "Change not sent" flags: a customer or an order whose change could not be sent to Yespo (the site was idle, the retries
- * ran out, the retry job was refused) and has to be sent again when the site can send.
+ * ran out, the retry job was refused, the plugin was off) and has to be sent again when the site can send.
  *
  * - A flag of a customer is the usermeta "{blog prefix}yespo_change_pending", a flag of an order is the order meta
  *   "yespo_change_pending" (in the order storage of the site, see Yespo_Marks). The value is the Unix time the item is to be
  *   tried at.
  * - A change that arrives on an idle site sets the flag to "now". The places that give an item up set it only when there is
- *   none yet, so a flag that is waiting for its next try keeps its time.
- * - Once a minute the cron of a site that can send hands the due flags (50 at most, the oldest first, customers and orders
- *   together) to the send queue and moves their time an hour ahead. A flag whose item has no valid mark of this site (never
- *   sent, or sent to another account) is dropped instead: the export sends such items. Retries that run out leave the flag
- *   where it is, so the item is tried again after the hour.
- * - A successful send of the item deletes the flag, but only when the value is the one read before the send: a change that
- *   came during the send keeps its flag.
+ *   none yet, so a flag that is waiting for its next try keeps its time. Reactivating the plugin flags the customers and
+ *   orders changed while it was off (flag_changes_since()).
+ * - Flags are always sent in bulk, never one by one: once a minute the export cron of a site that can send takes the due
+ *   flags (the oldest first) and sends customers (500 at most) in one request, then orders (250 at most) in another one.
+ *   The payload is the one of the single send. A flag whose item has no valid mark of this site (never sent, or sent to
+ *   another account) is dropped instead: the historical export sends such items. An order marked with the old value
+ *   "true" is left out until its mark is converted.
+ * - Answer 200 deletes the flags of the sent items, but only when the value is still the one read before the send (a change
+ *   that came during the send keeps its flag); items Yespo reports as failed (failedContacts, failedOrders) and every
+ *   other answer except a temporary error (400, 401...) move their flag one hour ahead. A temporary error (no response,
+ *   timeout, 429, 5xx) leaves the flags as they are: the pause of the account delays the next try. An item that no longer
+ *   exists or has nothing to send loses its flag.
+ * - The runtime single sends delete the flag of the item they send in the same way.
  *
  * The class has no constructor: Initialize may instantiate it on every request.
  */
@@ -24,11 +32,15 @@ class Yespo_Change_Flags
 {
 	const KEY = 'yespo_change_pending';
 
-	// Flags handed to the send queue by one run of the cron.
-	const BATCH_SIZE = 50;
+	// Customers and orders sent by one run of the cron.
+	const CONTACT_BATCH_SIZE = 500;
+	const ORDER_BATCH_SIZE = 250;
 
-	// Seconds a flag waits after it was handed to the queue.
+	// Seconds a flag waits after its item was sent and failed (or was refused).
 	const RETRY_DELAY = 3600;
+
+	// Seconds a request of a flag batch may take.
+	const REQUEST_TIMEOUT = 30;
 
 	/**
 	 * Key of the flag of the site.
@@ -103,57 +115,391 @@ class Yespo_Change_Flags
 	}
 
 	/**
-	 * Hand the due flags of the current site to the send queue.
+	 * Send the due flags of the current site: customers first, then orders.
 	 *
-	 * @return int Number of items handed to the queue.
+	 * @return int Number of items sent (and unflagged).
 	 */
 	public static function hand_over() {
-		$queue = new Yespo_Send_Queue();
-
 		// Without the orgId the marks cannot be told from marks of another account: nothing is dropped, nothing is sent.
-		if ( ! $queue->can_queue() || '' === Yespo_Marks::get_org_id() ) {
+		if ( '' === Yespo_Marks::get_org_id() ) {
 			return 0;
 		}
 
-		$now = time();
-		$due = array();
+		$queue = new Yespo_Send_Queue();
 
-		foreach ( array( Yespo_Send_Queue::TYPE_CONTACT, Yespo_Send_Queue::TYPE_ORDER ) as $type ) {
-			foreach ( Yespo_Marks::list_meta_up_to( $type, self::get_key( $type ), $now, self::BATCH_SIZE ) as $row ) {
-				$row['type'] = $type;
-				$due[]       = $row;
-			}
+		// The account waits after a temporary error: the next try comes when the pause is over.
+		if ( $queue->is_waiting() ) {
+			return 0;
 		}
 
-		usort(
-			$due,
-			function ( $a, $b ) {
-				return array( (int) $a['value'], $a['id'] ) <=> array( (int) $b['value'], $b['id'] );
-			}
+		$sent = self::send_due( Yespo_Send_Queue::TYPE_CONTACT );
+
+		// The customers batch ended with a temporary error: the orders wait for the next run.
+		if ( $queue->is_waiting() ) {
+			return $sent;
+		}
+
+		if ( ! class_exists( 'WooCommerce' ) ) {
+			Yespo_Site_State::log_not_sent( 'change flags', 'WooCommerce is not loaded, the flags of orders wait' );
+			return $sent;
+		}
+
+		return $sent + self::send_due( Yespo_Send_Queue::TYPE_ORDER );
+	}
+
+	/**
+	 * Flag the customers and orders of the current site that changed after a moment, to be sent by the export cron: the
+	 * customers with a valid mark of the site whose WooCommerce "last_update" is not before it and the orders (shop orders
+	 * with a valid mark, or the old mark "true" that is converted later) modified after it. Each kind is one set of queries
+	 * on the tables, the flag is "now" (a flag that is already there is overwritten). Nothing is read or sent through
+	 * WordPress or WooCommerce objects.
+	 *
+	 * @param int    $since_unix     Unix time (customers).
+	 * @param string $since_datetime The same moment, GMT, as "Y-m-d H:i:s" (orders).
+	 * @return bool False when a query failed: the caller keeps the moment and tries again.
+	 */
+	public static function flag_changes_since( $since_unix, $since_datetime ) {
+		$org_id = Yespo_Marks::get_org_id();
+
+		if ( '' === $org_id ) {
+			return false;
+		}
+
+		$now     = (string) time();
+		$flagged = self::flag_changed_contacts( $org_id, (int) $since_unix, $now );
+		$flagged = self::flag_changed_orders( $org_id, (string) $since_datetime, $now ) && $flagged;
+
+		self::flush_meta_caches();
+
+		return $flagged;
+	}
+
+	/**
+	 * @param string $type Yespo_Send_Queue::TYPE_CONTACT or TYPE_ORDER.
+	 * @return int Number of items sent.
+	 */
+	private static function send_due( $type ) {
+		$is_contact = Yespo_Send_Queue::TYPE_CONTACT === $type;
+		$due        = Yespo_Marks::list_meta_up_to( $type, self::get_key( $type ), time(), $is_contact ? self::CONTACT_BATCH_SIZE : self::ORDER_BATCH_SIZE, ! $is_contact );
+
+		if ( empty( $due ) ) {
+			return 0;
+		}
+
+		$values = array();
+
+		foreach ( $due as $row ) {
+			$values[ $row['id'] ] = $row['value'];
+		}
+
+		// An item without a valid mark of this site was never sent here (or was sent to another account): the historical
+		// export sends it, so its flag is dropped.
+		$marked = array_flip( Yespo_Marks::get_marked_ids( $type, array_keys( $values ) ) );
+
+		self::clear( $type, array_diff_key( $values, $marked ) );
+
+		$values = array_intersect_key( $values, $marked );
+
+		if ( empty( $values ) ) {
+			return 0;
+		}
+
+		$batch = $is_contact ? self::build_contacts( $values ) : self::build_orders( $values );
+
+		self::clear( $type, $batch['gone'] );
+		self::postpone( $type, $batch['later'] );
+
+		if ( empty( $batch['items'] ) ) {
+			return 0;
+		}
+
+		return self::settle( $type, self::request( $type, $batch['payload'] ), $batch['payload'], $batch['items'] );
+	}
+
+	/**
+	 * Body of the bulk request of customers, built like the single send builds a contact.
+	 *
+	 * @param array $values Id => flag value.
+	 * @return array payload, items (id => value of the customers in the payload), gone (customers that do not exist any more)
+	 *               and later (customers that cannot be mapped now).
+	 */
+	private static function build_contacts( $values ) {
+		$batch = array(
+			'payload' => array(),
+			'items'   => array(),
+			'gone'    => array(),
+			'later'   => array(),
 		);
 
-		$handed = 0;
+		cache_users( array_keys( $values ) );
 
-		foreach ( array_slice( $due, 0, self::BATCH_SIZE ) as $item ) {
-			$type = $item['type'];
-			$id   = $item['id'];
+		$contacts = array();
 
-			$marked = Yespo_Send_Queue::TYPE_CONTACT === $type ? Yespo_Marks::is_contact_marked( $id ) : Yespo_Marks::is_order_marked( $id );
+		foreach ( $values as $user_id => $value ) {
+			$user = get_userdata( $user_id );
 
-			if ( ! $marked ) {
-				self::clear( $type, array( $id => $item['value'] ) );
-				continue;
+			if ( ! $user ) {
+				$batch['gone'][ $user_id ] = $value;
+			} elseif ( ! Yespo_Contact_Mapping::is_mappable( $user ) ) {
+				Yespo_Site_State::log_not_sent( 'change flags', 'WooCommerce is not loaded, contacts with a state wait', 'user ' . $user_id );
+				$batch['later'][ $user_id ] = $value;
+			} else {
+				$contacts[]                = Yespo_Contact_Mapping::woo_to_yes( $user );
+				$batch['items'][ $user_id ] = $value;
 			}
-
-			// A change that came since the flag was read has set the flag again: it is handled on the next run.
-			if ( ! Yespo_Marks::replace_meta_if( $type, $id, self::get_key( $type ), $item['value'], (string) ( $now + self::RETRY_DELAY ) ) ) {
-				continue;
-			}
-
-			$queue->queue_item( $type, $id );
-			$handed++;
 		}
 
-		return $handed;
+		if ( ! empty( $contacts ) ) {
+			$batch['payload'] = array(
+				'dedupeOn' => 'externalCustomerId',
+				'contacts' => $contacts,
+			);
+		}
+
+		return $batch;
+	}
+
+	/**
+	 * Body of the bulk request of orders, built like the single send builds an order.
+	 *
+	 * @param array $values Id => flag value.
+	 * @return array payload, items (id => value of the orders in the payload), gone (orders that do not exist any more, belong
+	 *               to a customer that was just removed or have nothing to send) and later (always empty).
+	 */
+	private static function build_orders( $values ) {
+		$batch = array(
+			'payload' => array(),
+			'items'   => array(),
+			'gone'    => array(),
+			'later'   => array(),
+		);
+
+		$export = new Yespo_Export_Orders();
+		$orders = array();
+
+		foreach ( $values as $order_id => $value ) {
+			$order = wc_get_order( $order_id );
+			$item  = ( $order instanceof \WC_Order && ! $export->is_email_in_removed_users( $order->get_billing_email() ) ) ? Yespo_Order_Mapping::order_bulk_woo_to_yes( $order ) : false;
+
+			if ( false === $item ) {
+				$batch['gone'][ $order_id ] = $value;
+			} else {
+				$orders[]                    = $item;
+				$batch['items'][ $order_id ] = $value;
+			}
+		}
+
+		if ( ! empty( $orders ) ) {
+			$batch['payload'] = array( 'orders' => $orders );
+		}
+
+		return $batch;
+	}
+
+	/**
+	 * One bulk request with the bookkeeping of the send queue (pause of the account, remote log). Nothing is written to the
+	 * export status or the export queue tables: a flag batch is not an export.
+	 *
+	 * @param string $type    Yespo_Send_Queue::TYPE_CONTACT or TYPE_ORDER.
+	 * @param array  $payload Request body.
+	 * @return array Result of Yespo_Api_Client::request().
+	 */
+	private static function request( $type, $payload ) {
+		$is_contact = Yespo_Send_Queue::TYPE_CONTACT === $type;
+		$log_type   = $is_contact ? 'users' : 'orders';
+		$result     = ( new Yespo_Api_Client() )->request(
+			'POST',
+			$is_contact ? Yespo_Contact::REMOTE_CONTACTS_ESPUTNIK_URL : Yespo_Order::REMOTE_ORDER_YESPO_URL,
+			$payload,
+			array(
+				'json_log'   => true,
+				'remote_log' => false,
+				'log_type'   => $log_type,
+				'offset'     => 0,
+				'timeout'    => self::REQUEST_TIMEOUT,
+			)
+		);
+
+		// A flag batch is a background send: a temporary error is written to the remote log at once.
+		( new Yespo_Send_Queue() )->after_request( $result, $log_type, 0, true );
+
+		return $result;
+	}
+
+	/**
+	 * What the answer means for the flags of the batch.
+	 *
+	 * @param string $type    Yespo_Send_Queue::TYPE_CONTACT or TYPE_ORDER.
+	 * @param array  $result  Result of Yespo_Api_Client::request().
+	 * @param array  $payload Request body.
+	 * @param array  $items   Id => flag value read before the send.
+	 * @return int Number of items sent.
+	 */
+	private static function settle( $type, $result, $payload, $items ) {
+		$outcome = Yespo_Send_Queue::classify( $result );
+
+		// No answer, 429 or 5xx: the flags stay as they are, the pause of the account delays the next try.
+		if ( Yespo_Send_Queue::TEMPORARY === $outcome ) {
+			return 0;
+		}
+
+		if ( Yespo_Send_Queue::SENT !== $outcome ) {
+			self::postpone( $type, $items );
+			self::log( $type, 'answer ' . (int) $result['code'] . ', ' . count( $items ) . ' flags wait an hour' );
+			return 0;
+		}
+
+		$failed = array();
+
+		if ( Yespo_Send_Queue::TYPE_CONTACT === $type ) {
+			foreach ( Yespo_Api_Client::failed_contacts( $result, $payload ) as $contact ) {
+				if ( isset( $contact['externalCustomerId'], $items[ (int) $contact['externalCustomerId'] ] ) ) {
+					$failed[ (int) $contact['externalCustomerId'] ] = $items[ (int) $contact['externalCustomerId'] ];
+				}
+			}
+		} else {
+			foreach ( Yespo_Api_Client::failed_orders( $result, $payload ) as $order ) {
+				if ( isset( $order['externalOrderId'], $items[ (int) $order['externalOrderId'] ] ) ) {
+					$failed[ (int) $order['externalOrderId'] ] = $items[ (int) $order['externalOrderId'] ];
+				}
+			}
+		}
+
+		$done = array_diff_key( $items, $failed );
+
+		self::clear( $type, $done );
+		self::postpone( $type, $failed );
+
+		if ( ! empty( $failed ) ) {
+			self::log( $type, count( $failed ) . ' of ' . count( $items ) . ' items failed in Yespo, their flags wait an hour' );
+		}
+
+		return count( $done );
+	}
+
+	/**
+	 * Move the flags an hour ahead, each only while it still holds the value that was read.
+	 *
+	 * @param string $type      Yespo_Send_Queue::TYPE_CONTACT or TYPE_ORDER.
+	 * @param array  $id_values Id => value that was read.
+	 * @return void
+	 */
+	private static function postpone( $type, $id_values ) {
+		$later = (string) ( time() + self::RETRY_DELAY );
+
+		foreach ( $id_values as $id => $value ) {
+			Yespo_Marks::replace_meta_if( $type, $id, self::get_key( $type ), $value, $later );
+		}
+	}
+
+	/**
+	 * @param string $org_id        orgId of the site.
+	 * @param int    $since         Unix time.
+	 * @param string $now           Value of the flag.
+	 * @return bool
+	 */
+	private static function flag_changed_contacts( $org_id, $since, $now ) {
+		global $wpdb;
+
+		$flag_key = self::get_key( Yespo_Send_Queue::TYPE_CONTACT );
+		$mark_key = Yespo_Marks::get_contact_key();
+
+		// The customers with a valid mark whose last_update is not before the moment. A join, not a subquery on the same table.
+		$marked = "JOIN {$wpdb->usermeta} c ON c.user_id = u.ID AND c.meta_key = %s AND c.meta_value = %s JOIN {$wpdb->usermeta} l ON l.user_id = u.ID AND l.meta_key = 'last_update' AND CAST(l.meta_value AS UNSIGNED) >= %d";
+
+		// phpcs:ignore WordPress.DB
+		$updated = $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->usermeta} f JOIN {$wpdb->users} u ON u.ID = f.user_id {$marked} SET f.meta_value = %s WHERE f.meta_key = %s", $mark_key, $org_id, $since, $now, $flag_key ) );
+		// phpcs:ignore WordPress.DB
+		$inserted = $wpdb->query( $wpdb->prepare( "INSERT INTO {$wpdb->usermeta} (user_id, meta_key, meta_value) SELECT DISTINCT u.ID, %s, %s FROM {$wpdb->users} u {$marked} WHERE NOT EXISTS (SELECT 1 FROM {$wpdb->usermeta} f WHERE f.user_id = u.ID AND f.meta_key = %s)", $flag_key, $now, $mark_key, $org_id, $since, $flag_key ) );
+
+		if ( false === $updated || false === $inserted ) {
+			self::log( Yespo_Send_Queue::TYPE_CONTACT, 'flags of the changed customers not set: ' . $wpdb->last_error );
+			return false;
+		}
+
+		return true;
+	}
+
+	/**
+	 * @param string $org_id orgId of the site.
+	 * @param string $since  GMT, "Y-m-d H:i:s".
+	 * @param string $now    Value of the flag.
+	 * @return bool
+	 */
+	private static function flag_changed_orders( $org_id, $since, $now ) {
+		global $wpdb;
+
+		$order  = Yespo_Marks::get_order_sql();
+		$tables = Yespo_Marks::get_meta_tables( Yespo_Send_Queue::TYPE_ORDER, 0 );
+		$prefix = $wpdb->get_blog_prefix();
+
+		list( $meta, $column ) = $tables[0];
+
+		// Parent shop orders with a valid mark (or the old mark "true") modified after the moment, in the authoritative storage.
+		// Version 1.2.2 wrote "true" to the post meta of the placeholder post of an order even when the orders table is the
+		// authoritative storage, so that place counts too.
+		$joins       = "LEFT JOIN {$meta} m ON m.{$column} = {$order['id']} AND m.meta_key = %s AND m.meta_value IN (%s, 'true')";
+		$join_values = array( Yespo_Marks::ORDER_KEY, $org_id );
+		$marked      = "m.{$column} IS NOT NULL";
+
+		if ( Yespo_Marks::get_order_storage()['hpos'] ) {
+			$joins        .= " LEFT JOIN {$prefix}postmeta pm ON pm.post_id = {$order['id']} AND pm.meta_key = %s AND pm.meta_value = 'true'";
+			$join_values[] = Yespo_Marks::ORDER_KEY;
+			$marked        = "({$marked} OR pm.post_id IS NOT NULL)";
+		}
+
+		// phpcs:ignore WordPress.DB
+		$updated = $wpdb->query( $wpdb->prepare( "UPDATE {$meta} f JOIN {$order['from']} ON f.{$column} = {$order['id']} {$joins} SET f.meta_value = %s WHERE f.meta_key = %s AND {$order['eligible']} AND {$order['modified']} > %s AND {$marked}", array_merge( $join_values, array( $now, self::KEY, $since ) ) ) );
+		// phpcs:ignore WordPress.DB
+		$inserted = $wpdb->query( $wpdb->prepare( "INSERT INTO {$meta} ({$column}, meta_key, meta_value) SELECT DISTINCT {$order['id']}, %s, %s FROM {$order['from']} {$joins} WHERE {$order['eligible']} AND {$order['modified']} > %s AND {$marked} AND NOT EXISTS (SELECT 1 FROM {$meta} f WHERE f.{$column} = {$order['id']} AND f.meta_key = %s)", array_merge( array( self::KEY, $now ), $join_values, array( $since, self::KEY ) ) ) );
+
+		if ( false === $updated || false === $inserted ) {
+			self::log( Yespo_Send_Queue::TYPE_ORDER, 'flags of the changed orders not set: ' . $wpdb->last_error );
+			return false;
+		}
+
+		// With order storage sync on, the other storage gets the same flags (only for orders it has).
+		if ( isset( $tables[1] ) ) {
+			list( $other, $other_column ) = $tables[1];
+
+			$exists = $tables[0][0] === $prefix . 'wc_orders_meta'
+				? "{$prefix}posts x ON x.ID = a.{$column} AND x.post_type IN ('shop_order', 'shop_order_placehold')"
+				: "{$prefix}wc_orders x ON x.id = a.{$column} AND x.type = 'shop_order'";
+
+			// phpcs:ignore WordPress.DB
+			$updated = $wpdb->query( $wpdb->prepare( "UPDATE {$other} g JOIN {$meta} a ON a.{$column} = g.{$other_column} AND a.meta_key = %s AND a.meta_value = %s SET g.meta_value = a.meta_value WHERE g.meta_key = %s", self::KEY, $now, self::KEY ) );
+			// phpcs:ignore WordPress.DB
+			$inserted = $wpdb->query( $wpdb->prepare( "INSERT INTO {$other} ({$other_column}, meta_key, meta_value) SELECT DISTINCT a.{$column}, %s, %s FROM {$meta} a JOIN {$exists} WHERE a.meta_key = %s AND a.meta_value = %s AND NOT EXISTS (SELECT 1 FROM {$other} g WHERE g.{$other_column} = a.{$column} AND g.meta_key = %s)", self::KEY, $now, self::KEY, $now, self::KEY ) );
+
+			if ( false === $updated || false === $inserted ) {
+				self::log( Yespo_Send_Queue::TYPE_ORDER, 'flags of the changed orders not set in the second order storage: ' . $wpdb->last_error );
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Drop the cached meta after the flags were written by SQL (the flags are read by SQL, other readers must not see old values).
+	 *
+	 * @return void
+	 */
+	private static function flush_meta_caches() {
+		if ( ! function_exists( 'wp_cache_supports' ) || ! wp_cache_supports( 'flush_group' ) ) {
+			return;
+		}
+
+		foreach ( array( 'user_meta', 'post_meta', 'orders' ) as $group ) {
+			wp_cache_flush_group( $group );
+		}
+	}
+
+	/**
+	 * @param string $type   Yespo_Send_Queue::TYPE_CONTACT or TYPE_ORDER.
+	 * @param string $detail What happened.
+	 * @return void
+	 */
+	private static function log( $type, $detail ) {
+		( new Yespo_Logger() )->write_to_file( 'CHANGE FLAGS', array( 'blog' => (int) get_current_blog_id(), 'type' => $type ), $detail );
 	}
 }

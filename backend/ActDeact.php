@@ -37,52 +37,29 @@ class ActDeact extends Base {
 			return;
 		}
 
-		// Activate plugin when new blog is added
-		\add_action( 'wpmu_new_blog', array( $this, 'activate_new_site' ) );
-
 		\add_action( 'admin_init', array( $this, 'upgrade_procedure' ) );
 	}
 
 	/**
-	 * Fired when a new site is activated with a WPMU environment.
-	 *
-	 * @param int $blog_id ID of the new blog.
-	 * @since 1.0.0
-	 * @return void
-	 */
-	public function activate_new_site( int $blog_id ) {
-		if ( 1 !== \did_action( 'wpmu_new_blog' ) ) {
-			return;
-		}
-
-		\switch_to_blog( $blog_id );
-		self::single_activate();
-		\restore_current_blog();
-
-	}
-
-	/**
 	 * Fired when the plugin is activated.
+	 *
+	 * In a network the plugin is activated one site at a time: a network activation is refused before anything is created,
+	 * because every site has its own Yespo account and the plugin has to be set up on the site that uses it.
 	 *
 	 * @param bool|null $network_wide True if active in a multiste, false if classic site.
 	 * @since 1.0.0
 	 * @return void
 	 */
 	public static function activate( $network_wide ) {
-		if ( \function_exists( 'is_multisite' ) && \is_multisite() ) {
-			if ( $network_wide ) {
-				// Get all blog ids
-				/** @var array<\WP_Site> $blogs */
-				$blogs = \get_sites();
-
-				foreach ( $blogs as $blog ) {
-					\switch_to_blog( (int) $blog->blog_id );
-					self::single_activate();
-					\restore_current_blog();
-				}
-
-				return;
-			}
+		if ( \is_multisite() && $network_wide ) {
+			\wp_die(
+				\esc_html__( 'Yespo cannot be activated for the whole network. Every site of a network has its own Yespo account: activate the plugin on each site that needs it (Plugins page of that site).', 'yespo-cdp' ),
+				\esc_html__( 'Network activation is not supported', 'yespo-cdp' ),
+				array(
+					'response'  => 403,
+					'back_link' => true,
+				)
+			);
 		}
 
 		self::single_activate();
@@ -99,24 +76,26 @@ class ActDeact extends Base {
 	 * @return void
 	 */
 	public static function deactivate( bool $network_wide ) {
-		if ( \function_exists( 'is_multisite' ) && \is_multisite() ) {
-			if ( $network_wide ) {
-				// Get all blog ids
-				/** @var array<\WP_Site> $blogs */
-				$blogs = \get_sites();
+		if ( \is_multisite() && $network_wide ) {
+			// An install that was network-activated before: every site of the network is deactivated.
+			$site_ids = \get_sites(
+				array(
+					'number'     => 0,
+					'fields'     => 'ids',
+					'network_id' => \get_current_network_id(),
+				)
+			);
 
-				foreach ( $blogs as $blog ) {
-					\switch_to_blog( (int) $blog->blog_id );
-					self::single_deactivate();
-					\restore_current_blog();
-				}
-
-				return;
+			foreach ( $site_ids as $site_id ) {
+				\switch_to_blog( (int) $site_id );
+				self::single_deactivate( false );
+				\restore_current_blog();
 			}
+
+			return;
 		}
 
 		self::single_deactivate();
-		//self::yespo_crone_deactivate();
 	}
 
 	/**
@@ -223,18 +202,16 @@ class ActDeact extends Base {
 	}
 
 	/**
-	 * Fired for each blog when the plugin is activated.
+	 * Fired for the site the plugin is activated on.
 	 *
 	 * @since 1.0.0
 	 * @return void
 	 */
 	private static function single_activate() {
-		// @TODO: Define activation functionality here
-		// add_role( 'advanced', __( 'Advanced' ) ); //Add a custom roles
 		self::create_databases(self::$wpdb);
-		self::add_capabilities();
 		self::upgrade_procedure();
 
+		// The Yespo account of the site is registered and the changes made while the plugin was off are flagged; nothing is sent here.
 		\Yespo\Integrations\Esputnik\Yespo_Act_Deact_Export::activate();
 		(new \Yespo\Integrations\Esputnik\Yespo_Export_Users())->update_after_activation();
 		(new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->update_after_activation();
@@ -245,17 +222,20 @@ class ActDeact extends Base {
 	}
 
 	/**
-	 * Fired for each blog when the plugin is deactivated.
+	 * Fired for the site the plugin is deactivated on (for every site on a network deactivation).
 	 *
+	 * @param bool $flush_rules Flush the rewrite rules (false inside the loop of a network deactivation: the plugin adds none).
 	 * @since 1.0.0
 	 * @return void
 	 */
-	private static function single_deactivate() {
-		// @TODO: Define deactivation functionality here
+	private static function single_deactivate( $flush_rules = true ) {
 		self::remove_capabilities();
 		\Yespo\Integrations\Esputnik\Yespo_Act_Deact_Export::deactivate();
-		// Clear the permalinks
-		\flush_rewrite_rules();
+
+		if ( $flush_rules ) {
+			// Clear the permalinks
+			\flush_rewrite_rules();
+		}
 	}
 
 	/** this code creates new table in database **/
@@ -374,16 +354,6 @@ class ActDeact extends Base {
 		dbDelta($sqlYespoErrors);
 
 
-	}
-
-	public static function yespo_crone_deactivate(){
-
-		register_deactivation_hook (__FILE__, function(){
-
-			$timestamp = wp_next_scheduled ('yespo_export_data_cron');
-			wp_unschedule_event ($timestamp, 'yespo_export_data_cron');
-
-		});
 	}
 
 }

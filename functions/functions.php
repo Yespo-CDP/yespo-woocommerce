@@ -36,6 +36,27 @@ function yespo_refuse_when_idle( $where ) {
 }
 
 /**
+ * Answer an admin AJAX action that would start or continue the export with the reason and stop, while the data of the site is
+ * being migrated after an update (the export waits for it).
+ *
+ * @param string $where Name of the action (goes to the local log).
+ */
+function yespo_refuse_when_migrating( $where ) {
+	if ( ! \Yespo\Integrations\Esputnik\Yespo_Migration::is_pending() ) {
+		return;
+	}
+
+	\Yespo\Integrations\Esputnik\Yespo_Site_State::log_not_sent( $where, 'the data of the site is being updated' );
+
+	wp_send_json_error(
+		array(
+			'reason'  => 'migrating',
+			'message' => __( 'The plugin data is being updated after the plugin update. Please try again in a few minutes.', 'yespo-cdp' ),
+		)
+	);
+}
+
+/**
  * show error api key notice
  */
 function yespo_error_api_key_admin_notice_function() {
@@ -138,7 +159,7 @@ function yespo_check_api_authorization_function(){
 			if (isset($result) && strpos($result->code, 'Connection refused') !== false) $result->code = 0;
 			if ($result && $result->code === 200) {
 				$can_send = \Yespo\Integrations\Esputnik\Yespo_Site_State::gate('key check');
-				if ($can_send) (new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->start_unexported_orders_because_errors();
+				if ($can_send && !\Yespo\Integrations\Esputnik\Yespo_Migration::is_pending()) (new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->start_unexported_orders_because_errors(); // the export waits while the site is migrated
 
 				/* webtracking */
 				$is_webtracking = (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->is_script_in_options();
@@ -585,6 +606,7 @@ function yespo_export_user_data_to_esputnik_function(){
 		wp_die();
 	}
 
+	yespo_refuse_when_migrating('start users export');
 	yespo_refuse_when_idle('start users export');
 
 	if(isset($_POST['action']) && sanitize_text_field(wp_unslash($_POST['action'])) === 'yespo_export_user_data_to_esputnik' ) {
@@ -716,6 +738,7 @@ function yespo_export_order_data_function(){
 		wp_die();
 	}
 
+	yespo_refuse_when_migrating('start orders export');
 	yespo_refuse_when_idle('start orders export');
 
 	if(isset($_POST['action']) && sanitize_text_field(wp_unslash($_POST['action'])) === 'yespo_export_order_data_to_esputnik' ) {
@@ -809,6 +832,7 @@ function yespo_resume_export_function(){
 		wp_die();
 	}
 
+	yespo_refuse_when_migrating('resume export');
 	yespo_refuse_when_idle('resume export');
 
 	if(isset($_GET['action']) && sanitize_text_field(wp_unslash($_GET['action'])) === 'yespo_resume_export_data' ) {
@@ -851,9 +875,12 @@ function yespo_export_data_cron_function(){
 	}
 	\Yespo\Integrations\Esputnik\Yespo_Act_Deact_Export::catch_up(); //flag the changes made while the plugin was off, once the orgId is known
 	\Yespo\Integrations\Esputnik\Yespo_Change_Flags::hand_over(); //send the due "change not sent" flags in bulk
-	(new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->start_unexported_orders_because_errors();
-	(new \Yespo\Integrations\Esputnik\Yespo_Export_Users())->start_active_bulk_export_users();
-	(new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->start_bulk_export_orders();
+	// While the data of the site is migrated after an update only the export waits; the runtime sends below go on.
+	if (!\Yespo\Integrations\Esputnik\Yespo_Migration::is_pending()) {
+		(new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->start_unexported_orders_because_errors();
+		(new \Yespo\Integrations\Esputnik\Yespo_Export_Users())->start_active_bulk_export_users();
+		(new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->start_bulk_export_orders();
+	}
 	(new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->schedule_export_orders();
 	(new \Yespo\Integrations\Esputnik\Yespo_Contact())->remove_user_after_erase();
 	//(new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->check_script_code_cron();
@@ -872,6 +899,9 @@ function yespo_remove_old_logs_function(){
 	(new \Yespo\Integrations\Webtracking\Yespo_Logger())->remove_old_logs(); //ones per day
 }
 add_action('yespo_remove_old_logs', 'yespo_remove_old_logs_function');
+
+/*** One batch of the migration of the order marks after an update (Action Scheduler) ***/
+add_action( 'yespo_migration_batch', array( '\Yespo\Integrations\Esputnik\Yespo_Migration', 'run_batch' ) );
 
 /***
  * SITE DELETION (Multisite)
@@ -1136,20 +1166,6 @@ function yespo_add_webpush_codes() {
 add_action( 'wp_enqueue_scripts', 'yespo_add_webpush_codes' );
 
 
-
-/**
- * Events after plugin update
- **/
-function yespo_cdp_plugin_updated($upgrader_object, $options) {
-	if ($options['action'] === 'update' && $options['type'] === 'plugin') {
-		$target_plugin = 'yespo-cdp/yespo.php';
-
-		if (!empty($options['plugins']) && in_array($target_plugin, $options['plugins'])) {
-			(new \Yespo\Integrations\Esputnik\Yespo_Logging_Data())->remove_contact_log_column();
-		}
-	}
-}
-add_action('upgrader_process_complete', 'yespo_cdp_plugin_updated', 10, 2);
 
 /*** Change configuration status ***/
 function yespo_change_configuration_status() {

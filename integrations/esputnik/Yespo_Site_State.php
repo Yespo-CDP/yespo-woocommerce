@@ -24,8 +24,6 @@ class Yespo_Site_State
 	const REASON_CLONE = 'clone';
 	// There is no key to send with.
 	const REASON_NO_KEY = 'no_key';
-	// The plugin is being updated.
-	const REASON_UPDATING = 'updating';
 	// The plugin is not active on the site (Multisite): checked for a site other than the one the request started on.
 	const REASON_PLUGIN_INACTIVE = 'plugin_inactive';
 
@@ -36,7 +34,6 @@ class Yespo_Site_State
 		self::REASON_UNAUTHORIZED,
 		self::REASON_ACCOUNT_TAKEN,
 		self::REASON_CLONE,
-		self::REASON_UPDATING,
 	);
 
 	/**
@@ -363,10 +360,6 @@ class Yespo_Site_State
 
 		if ( ! self::has_key( $blog_id ) ) {
 			return self::REASON_NO_KEY;
-		}
-
-		if ( isset( $state[ self::REASON_UPDATING ] ) ) {
-			return self::REASON_UPDATING;
 		}
 
 		return '';

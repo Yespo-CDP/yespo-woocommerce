@@ -103,9 +103,6 @@ class Yespo_Export_Users
 					} else if($response){
 						//$last_element = end($usersForExport);
 						Yespo_Marks::mark_contacts($usersForExport);
-						if($response == 400){
-							Yespo_Errors::error_400($usersForExport, 'users');
-						}
 						if(isset($response) && $this->check_queue_items_for_session($response)) $this->update_entry_yespo_queue($response, "FINISHED", "FINISHED");
 						$live_exported += count($usersForExport);
 						if(count($usersForExport) > 0 ) $this->set_exported_user_id($last_element);

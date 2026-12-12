@@ -142,46 +142,6 @@ class ActDeact extends Base {
 	}
 
 	/**
-	 * Remove capabilities to specific roles
-	 *
-	 * @return void
-	 */
-	public static function remove_capabilities() {
-		// Remove capabilities to specific roles
-		$bad_caps = array(
-			'create_demoes',
-			'read_private_demoes',
-			'edit_demo',
-			'edit_demoes',
-			'edit_private_demoes',
-			'edit_published_demoes',
-			'edit_others_demoes',
-			'publish_demoes',
-			'delete_demo',
-			'delete_demoes',
-			'delete_private_demoes',
-			'delete_published_demoes',
-			'delete_others_demoes',
-			'manage_demoes',
-		);
-		$roles    = array(
-			\get_role( 'author' ),
-			\get_role( 'contributor' ),
-			\get_role( 'subscriber' ),
-		);
-
-		foreach ( $roles as $role ) {
-			foreach ( $bad_caps as $cap ) {
-				if ( \is_null( $role ) ) {
-					continue;
-				}
-
-				$role->remove_cap( $cap );
-			}
-		}
-	}
-
-	/**
 	 * Upgrade procedure
 	 *
 	 * @return void
@@ -211,6 +171,9 @@ class ActDeact extends Base {
 		self::create_databases(self::$wpdb);
 		self::upgrade_procedure();
 
+		// A site that has data of an older version is migrated now; a new site just gets the data version.
+		\Yespo\Integrations\Esputnik\Yespo_Migration::check();
+
 		// The Yespo account of the site is registered and the changes made while the plugin was off are flagged; nothing is sent here.
 		\Yespo\Integrations\Esputnik\Yespo_Act_Deact_Export::activate();
 		(new \Yespo\Integrations\Esputnik\Yespo_Export_Users())->update_after_activation();
@@ -229,7 +192,6 @@ class ActDeact extends Base {
 	 * @return void
 	 */
 	private static function single_deactivate( $flush_rules = true ) {
-		self::remove_capabilities();
 		\Yespo\Integrations\Esputnik\Yespo_Act_Deact_Export::deactivate();
 
 		if ( $flush_rules ) {

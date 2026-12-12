@@ -141,20 +141,19 @@ After receiving a positive response (status code 200), the plugin proceeds to in
 
 ## Site state
 
-A site sends nothing to Yespo while the class Yespo\_Site\_State (method get\_idle\_reason()) names a reason. Some reasons are stored states in the site option yespo\_site\_state (not in yespo\_options), the others are read from the site itself. The stored states are only read by this version: the plugin does not set them automatically yet (the key check, the activation and the update flows set them when those flows support it), so a 401 answer does not switch a site to idle by itself:
+A site sends nothing to Yespo while the class Yespo\_Site\_State (method get\_idle\_reason()) names a reason. Some reasons are stored states in the site option yespo\_site\_state (not in yespo\_options), the others are read from the site itself. The stored states are only read by this version: the plugin does not set them automatically yet (the key check and the activation flows set them when those flows support it), so a 401 answer does not switch a site to idle by itself:
 
 * the site is archived, marked as spam or deleted (Multisite)  
 * the plugin is not active on the site (Multisite; checked only for a site other than the one the request started on, so a send to another site waits as a flag while the plugin is off there)  
 * the Yespo account of the site is held by another site of the network (Multisite, see [Multisite: one account per site](#multisite-one-account-per-site))  
 * stored states: the key was rejected (401), the Yespo account is used by another site, or the site is an unconnected clone of another one  
 * there is no API key  
-* stored state: the plugin is being updated  
 
-While a reason applies, the export cron does nothing except the local cleanup, no runtime event (profile, login, deletion, cart, purchase, orders) is sent, the tracking script and web push scripts are not printed, the storefront AJAX actions (cart, web ID, App Inbox token) answer empty, and the admin actions that start or resume an export or install a script answer with the reason. The key form and the key check keep working. Saving a valid key clears the rejected-key and account-used-by-another-site reasons; the clone and update reasons stay. Every send class also checks the state before sending (the methods gate() and run\_for\_site() of Yespo\_Site\_State), so an entry point that forgot to check still sends nothing.
+While a reason applies, the export cron does nothing except the local cleanup, no runtime event (profile, login, deletion, cart, purchase, orders) is sent, the tracking script and web push scripts are not printed, the storefront AJAX actions (cart, web ID, App Inbox token) answer empty, and the admin actions that start or resume an export or install a script answer with the reason. The key form and the key check keep working. Saving a valid key clears the rejected-key and account-used-by-another-site reasons; the clone reason stays. Every send class also checks the state before sending (the methods gate() and run\_for\_site() of Yespo\_Site\_State), so an entry point that forgot to check still sends nothing.
 
 When WooCommerce is not active (or not loaded in the current process) the site is not idle: only what needs WooCommerce is skipped, checked with class\_exists('WooCommerce') right before that code. Orders (cron export, historical export, runtime order) are not selected and their marks and cursors stay as they are; the tracker events for category, product, cart and purchase are not collected (the tracker script, login events and web push stay); a contact with a billing or shipping state is not sent, because the state name comes from WooCommerce (a contact without a state is sent). In the historical contacts export such contacts are counted as processed and the cursor passes them. No retry job is queued without WooCommerce.
 
-The options of this version (yespo\_site\_state, yespo\_send\_pause, yespo\_send\_attempt\_{hash}) are not removed on uninstallation yet, see [Pause and retries](#pause-and-retries).
+While the data of a site is migrated after a plugin update, only the export waits and the site is not idle, see [Plugin update and data migration](#plugin-update-and-data-migration).
 
 Every refusal is written to the [local log file](#local-log-file) with the entry NOT SENT, the place and the reason, at most once an hour per place and reason.
 
@@ -227,11 +226,11 @@ A mark tells the export that a contact or an order has already been sent to the 
 
 * Contact mark: the user meta key {blog prefix}yespo\_contact (wp\_yespo\_contact on the main site, wp\_2\_yespo\_contact on site 2). A user of a network has one such key per site.
 * Order mark: the order meta sent\_order\_to\_yespo, in the order storage of the site.
-* The value of both is the orgId of the Yespo account (yespo\_orgId in yespo\_options). A mark counts only when its value equals the current orgId of the site, so a site connected to another account is exported again in full. Marks of version 1.2.2 (the value true, the Yespo contact id) are not counted any more and are not converted: those contacts and orders are sent again. The contact id is no longer written and is not read anywhere.
+* The value of both is the orgId of the Yespo account (yespo\_orgId in yespo\_options). A mark counts only when its value equals the current orgId of the site, so a site connected to another account is exported again in full. Marks of version 1.2.2 (the value true, the Yespo contact id) are not counted: the contact marks are not converted, so every connected site exports its contacts again after the update; the order marks true are converted to the orgId by the data migration of the update (see [Plugin update and data migration](#plugin-update-and-data-migration)), so those orders are not sent again. The contact id is no longer written and is not read anywhere.
 * A site without an orgId marks nothing, and its historical export and the re-send of unexported orders do not run until the orgId is saved (see [Cron export tasks](#cron-export-tasks)).
 * The marks are read and written by the class Yespo\_Marks with SQL: an existing row is updated, a missing one is inserted, and only for users and orders that exist (the meta tables have no unique key). Orders are marked in the order storage in use: wc\_orders and wc\_orders\_meta with the high-performance order storage, posts and postmeta otherwise. When WooCommerce keeps both storages in sync, the plugin writes the authoritative one first and the other one only after that write succeeded, so a later switch between the storages finds the marks in the new one. Refunds and checkout drafts are not orders for the export and get no mark.
 * The plugin declares itself compatible with the WooCommerce feature custom\_order\_tables (hook before\_woocommerce\_init in yespo.php).
-* The mark yespo\_bad\_request (a 400 answer) is written the same way, as the plain key yespo\_bad\_request.
+* The meta yespo\_bad\_request of version 1.2.2 (a 400 answer) is no longer written or read; the update removes it.
 
 ## Historical data export
 
@@ -383,7 +382,7 @@ The cron job yespo\_export\_data\_cron runs every minute and calls, in this orde
 7. remove\_user\_after\_erase() of the class Yespo\_Contact – GDPR deletion of users  
 8. check\_exist\_label\_500() of the classes Yespo\_Web\_Tracking\_Script and Yespo\_Web\_Push – if a script request returned 500, retries it every minute for 5 minutes, then shows the error form
 
-Steps 3–5 wait while the account of the site is paused (see below); step 6 queues the orders as retry jobs instead of sending them; step 2 waits for the pause only for the flags (they are sent only when the account is not paused); steps 1, 7 and 8 do not wait; a site that does not send (see [Site state](#site-state)) skips the whole task.
+Steps 3–5 also wait while the data of the site is migrated after a plugin update (see [Plugin update and data migration](#plugin-update-and-data-migration)); steps 3–5 wait while the account of the site is paused (see below); step 6 queues the orders as retry jobs instead of sending them; step 2 waits for the pause only for the flags (they are sent only when the account is not paused); steps 1, 7 and 8 do not wait; a site that does not send (see [Site state](#site-state)) skips the whole task.
 
 ### Pause and retries
 
@@ -395,7 +394,7 @@ A temporary error is no response (network error, timeout), 429 or any 5xx. Any r
 * A retry job and a runtime send use a 10 second timeout  
 * After the 6th failed retry the item is given up and RETRIES EXHAUSTED is written to the [local log file](#local-log-file); the pause stays until a success. RETRIES EXHAUSTED is also written when no job can be queued: Action Scheduler is not available or not started, WooCommerce is not loaded, or the job could not be scheduled. Retries need Action Scheduler 3.3 or newer (bundled with WooCommerce)  
 * Data errors (400, failedContacts, failedOrders) are not retried; 401 is not retried either. 409 on POST contact counts as sent  
-* The table yespo\_errors is no longer written or read (it stays until the plugin is deleted); the pause replaces it. The options yespo\_site\_state, yespo\_send\_pause and yespo\_send\_attempt\_{hash} are not removed by the plugin uninstallation yet  
+* The table yespo\_errors is no longer written or read (it stays until the plugin is deleted); the pause replaces it  
 
 ## Data update after plugin reactivation
 
@@ -409,17 +408,34 @@ Changes made while the plugin was deactivated are not sent during the activation
 3. A site that has a key but no orgId yet (an installation of version 1.2.2) keeps the stored time: the export cron flags the changes after it has saved the orgId. If the site is idle by then the cron run ends and nothing is flagged. The stored time is removed only when the account is held by another site; for any other idle reason it is kept and the changes are flagged once the site can send again  
 4. Users and orders created while the plugin was off have no mark and are left to the historical export  
 
+## Plugin update and data migration
+
+The class Yespo\_Migration brings the data of a site from version 1.2.2 to the current layout. It does not depend on the WordPress upgrader, so it also works for a plugin updated by copying files and for a site nobody opens in the admin:
+
+* **When:** the data version of the site (site option yespo\_db\_version) is compared with the constant Yespo\_Migration::DATA\_VERSION on every load of the site (front, admin, AJAX, cron; hook init, priority 5, after Action Scheduler started) and when the plugin is activated. The constant is the version that introduced the current data layout, not the plugin version: a later release changes it only when it needs a migration, so an ordinary update does not migrate again. A site of version 1.2.2 has no yespo\_db\_version; a new site gets it at once  
+* **Quick steps** (at once, under a lock): the missing plugin tables are created (a network-activated installation, a site created after the update); the capabilities that 1.2.2 added to the roles (create\_plugins and the demo ones, such as edit\_demoes) are removed from every role; the columns of 1.2.2 (contact\_id, yespo\_id) are dropped; on a single site the user meta yespo\_bad\_request and user\_auth\_label are deleted  
+* **Order steps** (Action Scheduler jobs of the hook yespo\_migration\_batch, group yespo, in batches of 1000 orders; the filter yespo\_migration\_batch\_size changes the size). The progress is kept in the site option yespo\_migration\_state. A site without WooCommerce or Action Scheduler, or with no order meta to convert, is migrated at once. The phases:  
+  1. With the orders table in use: the marks sent\_order\_to\_yespo and yespo\_bad\_request that 1.2.2 wrote to the post meta of the placeholder posts are copied to wc\_orders\_meta (a row that exists there stays) and deleted from the post meta unless order storage sync keeps both  
+  2. The marks true become the orgId of the site, with the orgId read when the conversion starts (a site that has a key but no orgId waits until the cron has saved it). An order whose meta yespo\_bad\_request says Yespo rejected it is not converted: its mark and its "change not sent" flag are deleted, so the export sends it once. The orgId is read from the database before every batch; when it changed (a key of another account was saved meanwhile) the remaining marks true and their flags are deleted instead. Converted orders keep their flags, which become valid  
+  3. The order meta yespo\_bad\_request is deleted from both storages  
+* **While a site is migrated** only the export waits: the cron does not start the contacts export, the orders export or the re-send of unexported orders, and the admin actions that start or resume an export (yespo\_export\_user\_data\_to\_esputnik, yespo\_export\_order\_data\_to\_esputnik, yespo\_resume\_export\_data) and the key check do not start the orders re-send; the export actions answer with the reason migrating. Runtime sends, "change not sent" flags, the real-time orders window and GDPR deletion go on as usual  
+* **Re-export:** when the migration of a site that has a key ends, the site option yespo\_reexport\_pending is stored (the time). It is only a marker: the export that starts from it (contacts, then orders, because the contact marks of 1.2.2 are not converted) is not part of this migration  
+* **Multisite, network step:** before the first site migrates, one request (under a lock kept in an option of the main site, yespo\_network\_migration\_lock) runs the network step once, marked by the network option yespo\_network\_version: it deletes the user meta yespo\_bad\_request and user\_auth\_label of the network, registers the account of every site that has the plugin active and an orgId in the account registry in ascending site id (of two sites on one account the lower id keeps it, see [Multisite: one account per site](#multisite-one-account-per-site)) and stores the sites that have WooCommerce and a key in the network option yespo\_network\_active\_sites. The step is started by the first site that loads, so it does not depend on the main site  
+* **Network Admin notice:** while the plugin is network-activated (an installation made with version 1.2.2), a notice in the Network Admin lists the stored sites and asks the super admin to network-deactivate the plugin and activate it on each of them (every site needs its own activation, and the changes made while the plugin is off are sent after the activation, see [Data update after plugin reactivation](#data-update-after-plugin-reactivation)). Nothing is switched automatically  
+* A lock is an option that holds the time it expires (10 minutes): yespo\_migration\_lock of the site keeps two requests from migrating the same site. A request that does not get a lock leaves the work to the one that has it; the next load of the site continues when a batch is lost  
+* The version of the plugin (YESPO\_VERSION and the Version header of yespo.php) is also used as the version of the scripts and styles  
+
 ## Multisite: one account per site
 
 * The plugin is activated per site. The activation hook refuses a network activation with wp\_die() before anything is created; the Network Deactivate of an installation that was network-activated before deactivates every site of the network (in one loop over all sites, without a limit of 100)  
 * Every site has its own Yespo account. Orders of the sites of a network share their numbers and Yespo replaces an order with the same number, so one account must not be used by two sites. The class Yespo\_Account\_Registry keeps one row per account in the network options table (sitemeta): the key yespo\_account\_{orgId}, the value the id of the site that holds the account  
-* A site is registered when the plugin is activated on it. The current holder keeps the account while its site exists, is not deleted (archived and spam sites keep it), has the plugin active (in its active\_plugins or the network-activated ones) and has the same orgId; otherwise the registering site takes the row over. A row is added only when absent and then read again from the database; the first row wins and duplicates are removed  
+* A site is registered when the plugin is activated on it, by the network step of the update and when its orgId is first known to the migration. The current holder keeps the account while its site exists, is not deleted (archived and spam sites keep it), has the plugin active (in its active\_plugins or the network-activated ones) and has the same orgId; otherwise the registering site takes the row over. A row is added only when absent and then read again from the database; the first row wins and duplicates are removed  
 * A site whose account row points to another site is idle with the reason account\_taken (see [Site state](#site-state)): nothing is sent, the changes made there are flagged, and its activation sets no flags. A site without an orgId, or an account without a row, is not taken  
 * A single site (not a network) has no registry and no refusal  
 
 ## Site deletion (Multisite)
 
-When a site is deleted, the filter wpmu\_drop\_tables adds the ten tables of the plugin of that site to the tables WordPress drops, and the action wp\_delete\_site deletes the user meta {blog prefix}yespo\_contact and {blog prefix}yespo\_change\_pending of that site in one query and the account rows the site held in the registry. Nothing is sent to Yespo: the data stays in the account. The handlers run only where the plugin is loaded in the request that deletes the site.
+When a site is deleted, the filter wpmu\_drop\_tables adds the ten tables of the plugin of that site to the tables WordPress drops, and the action wp\_delete\_site deletes the user meta {blog prefix}yespo\_contact and {blog prefix}yespo\_change\_pending of that site in one query and the account rows the site held in the registry. Nothing is sent to Yespo: the data stays in the account. The handlers run only where the plugin is loaded in the request that deletes the site; the uninstallation removes what they would have removed (see [Plugin uninstallation](#plugin-uninstallation)).
 
 # Web tracking
 
@@ -520,30 +536,24 @@ Interface strings use the text domain yespo-cdp, loaded with load\_plugin\_textd
 
 # Plugin uninstallation
 
-When the user deletes the plugin, the following tables are removed:
+uninstall.php uses plain WordPress functions and $wpdb (the plugin classes are not loaded) and sends nothing to Yespo. On a network it goes through every site of the current network, archived, spam and deleted sites that are not dropped yet included (without the limit of 100 sites), whether or not the plugin was active there. For every site it removes:
 
-1. Prefix \+ yespo\_auth\_log  
-2. Prefix \+ yespo\_contact\_log  
-3. Prefix \+ yespo\_curl\_json  
-4. Prefix \+ yespo\_errors  
-5. Prefix \+ yespo\_export\_status\_log  
-6. Prefix \+ yespo\_order\_log  
-7. Prefix \+ yespo\_queue  
-8. Prefix \+ yespo\_queue\_items  
-9. Prefix \+ yespo\_queue\_orders  
-10. Prefix \+ yespo\_removed\_users
+1. The tables (prefix of the site \+):  
+   yespo\_auth\_log, yespo\_contact\_log, yespo\_curl\_json, yespo\_errors, yespo\_export\_status\_log, yespo\_order\_log, yespo\_queue, yespo\_queue\_items, yespo\_queue\_orders, yespo\_removed\_users  
+2. Order metadata in both order storages (postmeta and wc\_orders\_meta, in chunks): sent\_order\_to\_yespo, yespo\_order\_time, yespo\_customer\_removed, yespo\_bad\_request, yespo\_change\_pending  
+3. Options: yespo\_options, yespo-version, yespo\_db\_version, yespo\_site\_state, yespo\_send\_pause, yespo\_send\_attempt\_{hash}, yespo\_reexport\_pending, yespo\_migration\_state, yespo\_migration\_lock, yespo\_network\_migration\_lock (an option of the main site), and the transients whose names start with yespo\_  
+4. Cron jobs yespo\_export\_data\_cron, yespo\_script\_cron\_event and yespo\_remove\_old\_logs  
+5. The jobs of the plugin (hooks whose names start with yespo\_: retries and migration batches) in the Action Scheduler tables of the site, with their log rows  
+6. The capabilities that version 1.2.2 added to the roles  
+7. The folder yespo-cdp of the uploads of the site (wp\_upload\_dir() after switching to the site, so wp-content/uploads/sites/N/yespo-cdp/ on a sub-site): log files, which hold customer data, and the web push service worker  
 
-Additionally, the following are deleted:
+Once, after the loop (a single site: the user meta part only):
 
-* User metadata: yespo\_contact\_id and yespo\_bad\_request  
-* Order metadata: sent\_order\_to\_yespo, yespo\_order\_time, yespo\_customer\_removed, and yespo\_bad\_request  
-* Options: yespo\_options and yespo-version  
-* Cron jobs: yespo\_export\_data\_cron, yespo\_script\_cron\_event and yespo\_remove\_old\_logs  
-* The log directory wp-content/uploads/yespo-cdp/
+* User metadata of the shared user tables: yespo\_contact\_id, yespo\_bad\_request, user\_auth\_label, and the per-site keys {base prefix}yespo\_contact and {base prefix}yespo\_change\_pending (main site) and {base prefix}N\_yespo\_contact and {base prefix}N\_yespo\_change\_pending (site N), also of sites that no longer exist  
+* Network options (sitemeta): the account registry rows yespo\_account\_{orgId}, yespo\_network\_version and yespo\_network\_active\_sites  
+* The plugin tables of sites that were deleted without the plugin cleaning them (the table names {base prefix}N\_yespo\_..., where no site N exists); the tables of existing sites, also of another network, are not touched  
 
-The keys written by this version are not removed: the user meta {blog prefix}yespo\_contact (one per site) and {blog prefix}yespo\_change\_pending, and the order meta yespo\_change\_pending. The order metadata above is deleted from the posts storage only (postmeta); the same keys in wc\_orders\_meta stay. The user meta yespo\_bad\_request is deleted, the contact marks are not.
-
-If the user reinstalls the plugin, the configuration process starts from scratch. Marks that are left behind count again when the orgId of the Yespo account is the same, so the contacts and orders they cover are not sent again; with another account they are sent again.
+If the user reinstalls the plugin, the configuration process starts from scratch and every connected site exports its contacts and orders again.
 
 ### 
 

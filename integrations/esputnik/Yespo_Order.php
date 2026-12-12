@@ -110,7 +110,6 @@ class Yespo_Order
 					if ($order && is_a($order, 'WC_Order') && $order->get_id()) {
 						$order_id = $order->get_id();
 						$values[] = $order_id;
-						if($response == 400) $error_400[] = $order_id;
 						$order_logs[] = $order_id;
 						$orderCounter++;
 					}
@@ -118,7 +117,6 @@ class Yespo_Order
 
 				if (!empty($values)) Yespo_Marks::mark_orders($values);
 				if (!empty($values)) Yespo_Change_Flags::clear(Yespo_Send_Queue::TYPE_ORDER, array_intersect_key($pending_flags, array_flip($values)));
-				if(isset($error_400) && count($error_400) > 0) Yespo_Errors::error_400($error_400,'orders');
 
 				//add log entries
 				if (!empty($order_logs)) {
@@ -255,7 +253,6 @@ class Yespo_Order
 		if ($status === Yespo_Send_Queue::SENT || $response == 400) {
 			if ($order && is_a($order, 'WC_Order') && $order->get_id()) {
 				Yespo_Marks::mark_orders([$order->get_id()]);
-				if($response == 400) Yespo_Marks::upsert_order_meta([$order->get_id()], Yespo_Errors::get_mark_br(), 'true'); //400 error
 				Yespo_Change_Flags::clear(Yespo_Send_Queue::TYPE_ORDER, $pending_flag);
 				(new Yespo_Logging_Data())->create_entry_order($order->get_id(), $operation, $response); //add entry to logfile
 				(new Yespo_Logging_Data())->create_single_contact_log($order->get_billing_email()); //add entry contact log file

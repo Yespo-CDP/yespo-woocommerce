@@ -8,7 +8,7 @@
  *
  * Plugin Name:     Yespo CDP for WooCommerce: Email Marketing, Automation & Web Tracking
  * Description:     CDP for WooCommerce: boost conversion and retention with omnichannel campaigns (email, SMS, push notifications, widgets) and product recommendations!
- * Version:         1.2.2
+ * Version:         1.3.0
  * Author:          Yespo
  * Author URI:      https://yespo.io/
  * License:         GPLv2 or later
@@ -24,7 +24,7 @@ if ( !defined( 'ABSPATH' ) ) {
 	die( 'We\'re sorry, but you can not directly access this file.' );
 }
 
-define( 'YESPO_VERSION', '1.2.2' );
+define( 'YESPO_VERSION', '1.3.0' );
 define( 'YESPO_TEXTDOMAIN', 'yespo-cdp' );
 define( 'YESPO_MAIN_PLUGIN_FOLDER', 'yespo-cdp' );
 define( 'YESPO_NAME', 'Yespo' );
@@ -105,6 +105,12 @@ if ( ! wp_installing() ) {
 		}
 	);
 
+	// The data of the site is brought to the current version on every load, after Action Scheduler started (init, priority 1).
+	add_action( 'init', array( '\Yespo\Integrations\Esputnik\Yespo_Migration', 'check' ), 5 );
+
 	// The cron events exist only while the site has a key. Done on init, so never while the plugin is being activated.
 	add_action( 'init', array( '\Yespo\Integrations\Esputnik\Yespo_Act_Deact_Export', 'reconcile_cron' ) );
+
+	// Network-activated installs of version 1.2.2: the super admin is told to activate the plugin per site.
+	add_action( 'network_admin_notices', array( '\Yespo\Integrations\Esputnik\Yespo_Migration', 'render_network_notice' ) );
 }

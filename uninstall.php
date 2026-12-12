@@ -278,8 +278,8 @@ function yespo_uninstall_network() {
 			continue;
 		}
 
-		// A site that exists (also one of another network) keeps its tables.
-		if ( get_site( (int) $found[1] ) ) {
+		// A site that exists (also one of another network) keeps its tables, and so does a site whose own tables are still there.
+		if ( get_site( (int) $found[1] ) || yespo_uninstall_table_exists( $wpdb->base_prefix . (int) $found[1] . '_options' ) ) {
 			continue;
 		}
 
@@ -361,7 +361,7 @@ function yespo_uninstall_table_exists( $table ) {
  */
 function yespo_delete_directory_recursive( $dir ) {
 	if ( is_link( $dir ) ) {
-		unlink( $dir ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+		@unlink( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions
 		return;
 	}
 
@@ -369,19 +369,24 @@ function yespo_delete_directory_recursive( $dir ) {
 		return;
 	}
 
-	$items = array_diff( scandir( $dir ), array( '.', '..' ) );
+	$entries = @scandir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions
 
-	foreach ( $items as $item ) {
+	// An unreadable folder is left as it is.
+	if ( false === $entries ) {
+		return;
+	}
+
+	foreach ( array_diff( $entries, array( '.', '..' ) ) as $item ) {
 		$path = $dir . DIRECTORY_SEPARATOR . $item;
 
 		if ( is_dir( $path ) && ! is_link( $path ) ) {
 			yespo_delete_directory_recursive( $path );
 		} else {
-			unlink( $path ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+			@unlink( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions
 		}
 	}
 
-	rmdir( $dir ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+	@rmdir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions
 }
 
 yespo_uninstall_multisite();

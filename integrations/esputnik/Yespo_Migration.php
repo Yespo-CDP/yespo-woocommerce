@@ -171,7 +171,13 @@ class Yespo_Migration
 				return;
 			}
 
-			$result = self::run_phase( $state, self::get_batch_size() );
+			try {
+				$result = self::run_phase( $state, self::get_batch_size() );
+			} catch ( \Throwable $e ) {
+				// An exception counts as a failed batch: it is retried later and the phase is given up after repeated failures.
+				self::log_error( 'the phase ' . $state['phase'] . ' failed: ' . $e->getMessage() );
+				$result = 'error';
+			}
 
 			if ( 'wait' === $result ) {
 				self::save_state( $state );
@@ -189,6 +195,11 @@ class Yespo_Migration
 					self::schedule_batch( 300, true );
 					return;
 				}
+			}
+
+			if ( 'more' === $result ) {
+				// Failed batches only count in a row.
+				$state['errors'] = 0;
 			}
 
 			if ( 'done' === $result ) {
@@ -291,10 +302,19 @@ class Yespo_Migration
 				return;
 			}
 
+			// The account the 1.2.2 marks belong to is the one the site has now; a site without an orgId captures it in the
+			// marks phase.
+			$org_id = self::read_org_id_fresh();
+
+			if ( '' !== $org_id ) {
+				// The site takes its account in the registry unless another site holds it.
+				Yespo_Account_Registry::register();
+			}
+
 			self::save_state(
 				array(
 					'phase'   => self::PHASE_HPOS,
-					'org_id'  => '',
+					'org_id'  => $org_id,
 					'cursor'  => 0,
 					'started' => time(),
 					'errors'  => 0,
@@ -331,8 +351,8 @@ class Yespo_Migration
 			return;
 		}
 
-		// The marks wait for the orgId: the cron of the site fetches it, then the next load queues the batch.
-		if ( self::PHASE_MARKS === $state['phase'] && '' === $state['org_id'] && '' === Yespo_Marks::get_org_id() && Yespo_Site_State::has_key() ) {
+		// The marks wait for the orgId of a site that has a key: the cron of the site fetches it, then the next load queues the batch.
+		if ( self::PHASE_MARKS === $state['phase'] && Yespo_Site_State::has_key() && '' === self::read_org_id_fresh() ) {
 			return;
 		}
 
@@ -535,10 +555,15 @@ class Yespo_Migration
 
 		$org_now = self::read_org_id_fresh();
 
+		// A site with a key gets its orgId from the cron: an empty orgId is never a change of the account, the marks wait.
+		if ( '' === $org_now && Yespo_Site_State::has_key() ) {
+			return 'wait';
+		}
+
 		if ( '' === $state['org_id'] ) {
 			if ( '' === $org_now ) {
-				// A site with a key gets its orgId from the cron; a site without a key has no account the marks could belong to.
-				return Yespo_Site_State::has_key() ? 'wait' : 'done';
+				// A site without a key has no account the marks could belong to.
+				return 'done';
 			}
 
 			$state['org_id'] = $org_now;

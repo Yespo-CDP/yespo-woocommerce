@@ -4,6 +4,7 @@ namespace Yespo\Integrations\Webpush;
 
 use Exception;
 use Yespo\Integrations\Esputnik\Yespo_Api_Client;
+use Yespo\Integrations\Esputnik\Yespo_Site_State;
 
 class Yespo_Web_Push_Curl_Request
 {
@@ -18,6 +19,9 @@ class Yespo_Web_Push_Curl_Request
 			$body = ($method === 'POST' && is_array($data)) ? wp_json_encode($data) : null;
 
 			$result = (new Yespo_Api_Client())->request($method, $url, $body, ['timeout' => 60]);
+
+			// A rejected key puts the site idle.
+			Yespo_Site_State::set_unauthorized_from($result);
 
 			// Without a response 1.2.2 read an empty code from the WP_Error, so the JSON is returned, not an error string.
 			return Yespo_Api_Client::to_legacy_json($result, ['request_data' => $data], false);

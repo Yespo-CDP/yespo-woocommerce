@@ -20,6 +20,8 @@ class Yespo_Export_Orders
 	private $table_yespo_curl_json;
 	private $table_yespo_removed;
 	private $id_more_then;
+	// API key the cursor was read with: a key saved in the meantime keeps the cursor of the old account out.
+	private $started_with_key;
 
 	public function __construct(){
 		global $wpdb;
@@ -32,6 +34,8 @@ class Yespo_Export_Orders
 		$this->table_yespo_curl_json = $wpdb->prefix . 'yespo_curl_json';
 		$this->table_yespo_removed = $this->wpdb->prefix . 'yespo_removed_users';
 		$this->id_more_then = $this->get_exported_order_id();
+		$options = get_option('yespo_options', array());
+		$this->started_with_key = (is_array($options) && isset($options['yespo_api_key'])) ? (string) $options['yespo_api_key'] : '';
 	}
 
 	public function add_orders_export_task(){
@@ -106,6 +110,7 @@ class Yespo_Export_Orders
 			$live_exported = 0;
 			$code = $status->code;
 			$export_quantity = 0;
+			$unauthorized = false;
 
 			if($total - $exported < $this->number_for_export) $this->number_for_export = $total - $exported;
 
@@ -122,6 +127,13 @@ class Yespo_Export_Orders
 				// Nothing was sent (the site cannot send, no WooCommerce): the cursor and the counters stay as they are.
 				if($export_res === null) {
 					if($live_exported === 0) return;
+					break;
+				}
+
+				// The key is rejected: the run row is already error / 401, the queue item is finished, the cursor and the counters stay.
+				if($export_res === Yespo_Order::RESULT_UNAUTHORIZED) {
+					$this->update_entry_queue_items('FINISHED');
+					$unauthorized = true;
 					break;
 				}
 
@@ -148,7 +160,7 @@ class Yespo_Export_Orders
 
 			} while ( !$this->is_account_waiting() && ($endTime - $startTime) <= $this->export_time && $export_quantity < 3);
 
-			if(($total <= $exported + $live_exported)){
+			if(!$unauthorized && ($total <= $exported + $live_exported)){
 				$current_status = 'completed';
 				$exported = $total;
 			} else $exported += $live_exported;
@@ -297,10 +309,11 @@ class Yespo_Export_Orders
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		return $wpdb->query(
 			$wpdb->prepare(
-				"UPDATE %i SET total = %d WHERE id = %d",
+				"UPDATE %i SET total = %d WHERE id = %d AND (code IS NULL OR code <> %s)",
 				$table_name,
 				$total,
-				$id
+				$id,
+				'reset'
 			)
 		);
 	}
@@ -315,15 +328,17 @@ class Yespo_Export_Orders
 		$code = sanitize_text_field($code);
 		$updated_at = gmdate('Y-m-d H:i:s', time());
 
+		// A row closed for a new account (code "reset", see Yespo_Account::reset_run_state()) is never written again: a batch that
+		// started before the key was saved ends with its old status.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		return $wpdb->query(
 			$wpdb->prepare(
 				"
                     UPDATE %i
                     SET exported = %d, status = %s, code = %s, updated_at = %s 
-                    WHERE id = %d
+                    WHERE id = %d AND (code IS NULL OR code <> %s)
                 ",
-				$table_name, $exported, $status, $code, $updated_at, $id
+				$table_name, $exported, $status, $code, $updated_at, $id, 'reset'
 			)
 		);
 	}
@@ -542,11 +557,7 @@ class Yespo_Export_Orders
 	}
 
 	private function set_exported_order_id($order){
-		if ( get_option( 'yespo_options' ) !== false ) {
-			$options = get_option('yespo_options', array());
-			$options['yespo_highest_exported_order'] = intval($order->id);
-			update_option('yespo_options', $options);
-		}
+		yespo_update_options_key('yespo_highest_exported_order', intval($order->id), $this->started_with_key);
 	}
 
 	private function insert_export_orders_data($data) {

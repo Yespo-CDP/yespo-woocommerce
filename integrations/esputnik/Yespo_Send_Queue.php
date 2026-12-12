@@ -181,7 +181,8 @@ class Yespo_Send_Queue
 	/**
 	 * Bookkeeping of one request to Yespo, called by the send classes with the result they got: the pause, and the remote
 	 * log that the client does not write itself. A temporary error is not remote-logged in the request of a customer
-	 * ($log_temporary false): the failure is kept and the job that is queued for it logs it.
+	 * ($log_temporary false): the failure is kept and the job that is queued for it logs it. A 401 stores the idle state
+	 * "unauthorized" of the current site and nothing else (no pause reset, no remote log).
 	 *
 	 * @param array  $result        Result of Yespo_Api_Client::request().
 	 * @param string $type          Type of the request ("users", "orders" or empty), as the client's log_type.
@@ -202,6 +203,12 @@ class Yespo_Send_Queue
 				self::$deferred_failure = $failure;
 			}
 
+			return;
+		}
+
+		// The key of the site is rejected: the site is idle from now on, the answer is not a sign that the account works.
+		// Inside run_for_site() the current site is the target. The items are flagged by the places that know them.
+		if ( Yespo_Site_State::set_unauthorized_from( $result ) ) {
 			return;
 		}
 
@@ -288,6 +295,7 @@ class Yespo_Send_Queue
 		}
 
 		if ( self::TEMPORARY !== $outcome['status'] ) {
+			// A 401 ends here without a retry: the item was flagged by the send itself and the site is idle until a key works.
 			$this->forget_attempt( $blog_id, $type, $item_id );
 
 			// The attempt was refused (the site, the key or WooCommerce were not ready): the item waits for the next try.

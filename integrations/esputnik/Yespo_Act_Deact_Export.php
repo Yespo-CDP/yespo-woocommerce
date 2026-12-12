@@ -57,10 +57,10 @@ class Yespo_Act_Deact_Export
 
 			// A time that is still stored (the changes since then are not flagged yet) stays: it covers the earlier period too.
 			if (!isset($options['yespo_plugin_deactivated_unix'], $options['yespo_plugin_deactivated_datetime'])) {
-				$options['yespo_plugin_deactivated_unix'] = time();
-				$options['yespo_plugin_deactivated_datetime'] = gmdate('Y-m-d H:i:s');
-
-				update_option('yespo_options', $options);
+				yespo_change_options(array(
+					'yespo_plugin_deactivated_unix' => time(),
+					'yespo_plugin_deactivated_datetime' => gmdate('Y-m-d H:i:s'),
+				), array(), isset($options['yespo_api_key']) ? (string) $options['yespo_api_key'] : '');
 			}
 		}
 
@@ -150,7 +150,6 @@ class Yespo_Act_Deact_Export
 			return;
 		}
 
-		unset($options['yespo_plugin_deactivated_unix'], $options['yespo_plugin_deactivated_datetime']);
-		update_option('yespo_options', $options);
+		yespo_remove_options_keys(array('yespo_plugin_deactivated_unix', 'yespo_plugin_deactivated_datetime'), isset($options['yespo_api_key']) ? (string) $options['yespo_api_key'] : '');
 	}
 }

@@ -13,6 +13,8 @@ class Yespo_Export_Users
 	private $wpdb;
 	private $esputnikContact;
 	private $id_more_then;
+	// API key the cursor was read with: a key saved in the meantime keeps the cursor of the old account out.
+	private $started_with_key;
 
 	public function __construct(){
 		global $wpdb;
@@ -22,6 +24,8 @@ class Yespo_Export_Users
 		$this->table_yespo_queue = $this->wpdb->prefix . 'yespo_queue';
 		$this->table_yespo_queue_items = $this->wpdb->prefix . 'yespo_queue_items';
 		$this->id_more_then = $this->get_exported_user_id();
+		$options = get_option('yespo_options', array());
+		$this->started_with_key = (is_array($options) && isset($options['yespo_api_key'])) ? (string) $options['yespo_api_key'] : '';
 	}
 
 	public function add_users_export_task(){
@@ -97,6 +101,12 @@ class Yespo_Export_Users
 					if ($response === Yespo_Contact::RESULT_TEMPORARY) {
 						// No response, 429 or 5xx: the pause of the account is set, the cursor and the counters stay.
 						$live_exported -= count($skipped_users);
+					} else if ($response === Yespo_Contact::RESULT_UNAUTHORIZED) {
+						// The key is rejected: the run ends with the code 401 (a working key continues it), the cursor stays.
+						$live_exported -= count($skipped_users);
+						$current_status = 'error';
+						$http_code = '401';
+						break;
 					} else if($response == 'blocked' || strpos($response, 'Connection refused') !== false){
 						$this->update_entry_yespo_queue($response, "FINISHED", "FINISHED");
 						$http_code = '0';
@@ -122,7 +132,7 @@ class Yespo_Export_Users
 
 			} while ( !$queue->is_waiting() && ($endTime - $startTime) <= $this->export_time && $export_quantity < 3);
 
-			if(($total <= $exported + $live_exported) || $this->get_users_export_count() < 1){
+			if($current_status !== 'error' && (($total <= $exported + $live_exported) || $this->get_users_export_count() < 1)){
 				$current_status = 'completed';
 				$exported = $total;
 				$this->set_exported_user_id(0);
@@ -402,16 +412,18 @@ class Yespo_Export_Users
 		$code = sanitize_text_field($code);
 		$updated_at = gmdate('Y-m-d H:i:s', time());
 
+		// A row closed for a new account (code "reset", see Yespo_Account::reset_run_state()) is never written again: a batch that
+		// started before the key was saved ends with its old status.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		return $wpdb->query(
 			$wpdb->prepare(
 				"
                     UPDATE %i 
                     SET exported = %d, status = %s, code = %s, updated_at = %s 
-                    WHERE id = %d
+                    WHERE id = %d AND (code IS NULL OR code <> %s)
                 ",
 				$table_name,
-				$exported, $status, $code, $updated_at, $id
+				$exported, $status, $code, $updated_at, $id, 'reset'
 			)
 		);
 	}
@@ -423,10 +435,11 @@ class Yespo_Export_Users
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		return $wpdb->query(
 			$wpdb->prepare(
-				"UPDATE %i SET total = %d WHERE id = %d",
+				"UPDATE %i SET total = %d WHERE id = %d AND (code IS NULL OR code <> %s)",
 				$table_name,
 				$total,
-				$id
+				$id,
+				'reset'
 			)
 		);
 	}
@@ -459,11 +472,7 @@ class Yespo_Export_Users
 	}
 
 	private function set_exported_user_id($user){
-		if ( get_option( 'yespo_options' ) !== false ) {
-			$options = get_option('yespo_options', array());
-			$options['yespo_highest_exported_user'] = intval($user);
-			update_option('yespo_options', $options);
-		}
+		yespo_update_options_key('yespo_highest_exported_user', intval($user), $this->started_with_key);
 	}
 
 	private function get_last_order_entry_not_completed(){

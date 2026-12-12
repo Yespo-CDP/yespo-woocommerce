@@ -4,6 +4,7 @@ namespace Yespo\Integrations\Webtracking;
 
 use Exception;
 use Yespo\Integrations\Esputnik\Yespo_Api_Client;
+use Yespo\Integrations\Esputnik\Yespo_Site_State;
 
 class Yespo_Web_Tracking_Script
 {
@@ -16,10 +17,13 @@ class Yespo_Web_Tracking_Script
 	const WEBTRACKING_FORM_500 = 'yespo_webtracking_form_500';
 	private $options;
 	private $cur_time;
+	// API key the options were read with: a key saved in the meantime keeps what this object has for the old one out.
+	private $started_with_key;
 
 	public function __construct(){
 		$this->options = get_option('yespo_options');
 		$this->cur_time = current_time('mysql', true);
+		$this->started_with_key = (is_array($this->options) && isset($this->options['yespo_api_key'])) ? (string) $this->options['yespo_api_key'] : '';
 	}
 
 	public function check_script_code_cron(){
@@ -74,7 +78,7 @@ class Yespo_Web_Tracking_Script
 
 	public function add_label_domain_options($status){
 		$this->options['yespo_domain_sent'] = $status;
-		update_option('yespo_options', $this->options);
+		yespo_update_options_key('yespo_domain_sent', $status, $this->started_with_key);
 	}
 
 	public function get_label_domain_from_options(){
@@ -95,7 +99,7 @@ class Yespo_Web_Tracking_Script
 				$this->options['yespo_tracking_script'] = wp_json_encode($script['response_body']);
 
 				// Перевіряємо результат update_option
-				if (update_option('yespo_options', $this->options)) {
+				if (yespo_update_options_key('yespo_tracking_script', $this->options['yespo_tracking_script'], $this->started_with_key)) {
 					Yespo_Logging_Remote::add_site_script_html_success();
 					return true;
 				} else {
@@ -121,7 +125,7 @@ class Yespo_Web_Tracking_Script
 					(new Yespo_Logger())->write_to_file('Response post curl', $tenantId, 'got tenantId');
 
 					$this->options['yespo_tenant_id'] = $tenantId;
-					update_option('yespo_options', $this->options);
+					yespo_update_options_key('yespo_tenant_id', $tenantId, $this->started_with_key);
 
 					Yespo_Logging_Remote::add_site_domain_success($data["request_data"], $data["response_body"], $data["code"]);
 				} else {
@@ -193,6 +197,9 @@ class Yespo_Web_Tracking_Script
 					]
 				);
 
+				// A rejected key puts the site idle.
+				Yespo_Site_State::set_unauthorized_from($result);
+
 				return Yespo_Api_Client::to_legacy_json($result, ['request_data' => $data]);
 			}
 
@@ -243,20 +250,20 @@ class Yespo_Web_Tracking_Script
 	public function add_label_400() {
 		if(!$this->get_label_400()) {
 			$this->options[self::WEBTRACKING_LABEL_400] = true;
-			update_option('yespo_options', $this->options);
+			yespo_update_options_key(self::WEBTRACKING_LABEL_400, true, $this->started_with_key);
 		}
 	}
 	public function add_label_500() {
 		if(!$this->get_label_500()) {
 			$this->options[self::WEBTRACKING_LABEL_500] = $this->cur_time;
-			update_option('yespo_options', $this->options);
+			yespo_update_options_key(self::WEBTRACKING_LABEL_500, $this->cur_time, $this->started_with_key);
 		}
 	}
 
 	public function add_form_500() {
 		if(!$this->get_form_500()) {
 			$this->options[self::WEBTRACKING_FORM_500] = 1;
-			update_option('yespo_options', $this->options);
+			yespo_update_options_key(self::WEBTRACKING_FORM_500, 1, $this->started_with_key);
 		}
 	}
 
@@ -277,21 +284,21 @@ class Yespo_Web_Tracking_Script
 	public function remove_label_400(){
 		if (isset($this->options[self::WEBTRACKING_LABEL_400])) {
 			unset($this->options[self::WEBTRACKING_LABEL_400]);
-			update_option('yespo_options', $this->options);
+			yespo_remove_options_keys(self::WEBTRACKING_LABEL_400, $this->started_with_key);
 		}
 	}
 
 	public function remove_label_500(){
 		if (isset($this->options[self::WEBTRACKING_LABEL_500])) {
 			unset($this->options[self::WEBTRACKING_LABEL_500]);
-			update_option('yespo_options', $this->options);
+			yespo_remove_options_keys(self::WEBTRACKING_LABEL_500, $this->started_with_key);
 		}
 	}
 
 	public function remove_form_500(){
 		if (isset($this->options[self::WEBTRACKING_FORM_500])) {
 			unset($this->options[self::WEBTRACKING_FORM_500]);
-			update_option('yespo_options', $this->options);
+			yespo_remove_options_keys(self::WEBTRACKING_FORM_500, $this->started_with_key);
 		}
 	}
 

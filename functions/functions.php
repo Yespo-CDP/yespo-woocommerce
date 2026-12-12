@@ -77,17 +77,17 @@ function yespo_error_api_key_admin_notice_function() {
 	if (isset($result) && strpos($result->code, 'Connection refused') !== false) $result->code = 0;
 	if(!empty($yespo_api_key) && $result->code === 401){
 		?>
-        <div class="notice notice-error is-dismissible">
-            <p><?php echo esc_html__("Invalid API key. Please delete the plugin and start the configuration from scratch using a valid API key. No data will be lost.", 'yespo-cdp'); ?></p>
-        </div>
-        <?php
+		<div class="notice notice-error is-dismissible">
+			<p><?php echo esc_html__("Invalid API key. Please delete the plugin and start the configuration from scratch using a valid API key. No data will be lost.", 'yespo-cdp'); ?></p>
+		</div>
+		<?php
 	}
 	if(isset($result) && $result->code === 0){
 		?>
-        <div class="notice notice-error is-dismissible">
-            <p><?php echo esc_html__('Outgoing activity on the server is blocked. Please contact your provider to resolve this issue. Data synchronization will automatically be resumed without any data loss once the issue is resolved.', 'yespo-cdp')?></p>
-        </div>
-        <?php
+		<div class="notice notice-error is-dismissible">
+			<p><?php echo esc_html__('Outgoing activity on the server is blocked. Please contact your provider to resolve this issue. Data synchronization will automatically be resumed without any data loss once the issue is resolved.', 'yespo-cdp')?></p>
+		</div>
+		<?php
 	}
 }
 add_action( 'admin_notices', 'yespo_error_api_key_admin_notice_function' );
@@ -107,26 +107,9 @@ function yespo_get_account_profile_name_function(){
 
 	if (isset($_GET['action']) && sanitize_text_field(wp_unslash($_GET['action'])) === 'yespo_get_account_yespo_name') {
 		$organisationName = '';
-		$orgId = '';
 		if ( get_option( 'yespo_options' ) !== false ) {
 			$options = get_option('yespo_options', array());
 			if (isset($options['yespo_username'])) $organisationName = sanitize_text_field($options['yespo_username']);
-			if (isset($options['yespo_orgId'])) $orgId = sanitize_text_field($options['yespo_orgId']);
-		}
-		if(!isset($organisationName) || !isset($orgId)){
-			$response = (new Yespo\Integrations\Esputnik\Yespo_Account())->get_profile_name();
-			if (!empty($response)) {
-				$objResponse = json_decode($response);
-				if(!isset($organisationName)) {
-					$organisationName = sanitize_text_field($objResponse->response_body->organisationName);
-					$options['yespo_username'] = $organisationName;
-				}
-				if(!isset($orgId)) {
-					$orgId = sanitize_text_field($objResponse->response_body->orgId);
-					$options['yespo_orgId'] = $orgId;
-				}
-				update_option('yespo_options', $options);
-			}
 		}
 		if($organisationName){
 			wp_send_json_success(['username' => $organisationName]);
@@ -140,7 +123,7 @@ add_action('wp_ajax_yespo_get_account_yespo_name', 'yespo_get_account_profile_na
 function yespo_check_api_authorization_function(){
 
 	if ( ! isset( $_GET['yespo_check_api_authorization_yespo_nonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash ($_GET['yespo_check_api_authorization_yespo_nonce'])), 'yespo_check_api_authorization_yespo' ) ) {
-		return;
+		wp_send_json_error( array( 'auth' => 'forbidden', 'message' => yespo_get_security_check_message() ), 403 );
 	}
 
 	if ( ! current_user_can( 'manage_options' ) ) {
@@ -149,73 +132,86 @@ function yespo_check_api_authorization_function(){
 	}
 
 	if(isset($_GET['action']) && sanitize_text_field(wp_unslash($_GET['action'])) === 'yespo_check_api_authorization_yespo' ) {
-		if ( get_option( 'yespo_options' ) !== false ) {
-			$options = get_option('yespo_options', array());
-			if (isset($options['yespo_api_key'])) $yespo_api_key = sanitize_text_field($options['yespo_api_key']);
+		if ( ! \Yespo\Integrations\Esputnik\Yespo_Site_State::has_key() ) {
+			wp_send_json_error(['auth' => 'no_key']);
 		}
-		if(isset($yespo_api_key)){
-			$result = json_decode((new \Yespo\Integrations\Esputnik\Yespo_Account())->send_keys($options['yespo_api_key']));
-			(new \Yespo\Integrations\Esputnik\Yespo_Account())->add_entry_auth_log($yespo_api_key, $result);
-			if (isset($result) && strpos($result->code, 'Connection refused') !== false) $result->code = 0;
-			if ($result && $result->code === 200) {
-				$can_send = \Yespo\Integrations\Esputnik\Yespo_Site_State::gate('key check');
-				if ($can_send && !\Yespo\Integrations\Esputnik\Yespo_Migration::is_pending()) (new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->start_unexported_orders_because_errors(); // the export waits while the site is migrated
 
-				/* webtracking */
-				$is_webtracking = (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->is_script_in_options();
-				$display_webtracking_form = (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->get_form_500();
-				$webtracking_label_400 = (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->get_label_400();
-				$webtracking_label_500 = (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->get_label_500();
+		// The account of the site is held by another site of the network: the form with the reason, no call to Yespo. The
+		// registry is read directly because a stored "unauthorized" state is reported first by the state of the site.
+		if ( is_multisite() && \Yespo\Integrations\Esputnik\Yespo_Account_Registry::is_taken_by_other() ) {
+			wp_send_json_error(['auth' => 'account_taken', 'message' => yespo_get_account_taken_message()]);
+		}
 
-				$get_webtracking_response = 200;
-				if((!$is_webtracking && $display_webtracking_form) || (!$is_webtracking && $webtracking_label_400) ) $get_webtracking_response = 400;
-				else if(!$is_webtracking && $webtracking_label_500) $get_webtracking_response = 500;
+		$result = (new \Yespo\Integrations\Esputnik\Yespo_Account())->get_account_info(); // a 401 puts the site idle
+		$code = (int) $result['code'];
 
-				//(new \Yespo\Integrations\Webtracking\Yespo_Logger())->write_to_file('api', $is_webtracking, 'pered umovou 500 api webtracking');
-				if($get_webtracking_response && ($get_webtracking_response === 400 || $get_webtracking_response === 404) && !$is_webtracking) $is_webtracking = false;
-				if($get_webtracking_response && $get_webtracking_response === 500 && !$is_webtracking){
+		if (\Yespo\Integrations\Esputnik\Yespo_Api_Client::is_unavailable($result) || \Yespo\Integrations\Esputnik\Yespo_Api_Client::is_rate_limited($result)) {
+			wp_send_json_error(['auth' => 'unavailable', 'message' => yespo_get_unavailable_message()]);
+		}
 
-					(new \Yespo\Integrations\Webtracking\Yespo_Logger())->write_to_file('500', $get_webtracking_response, 'umova inside 500 api');
-					if ($can_send) $is_webtracking = (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->check_exist_label_500();
-				}
-				if($get_webtracking_response > 199 && $get_webtracking_response < 300){
-					(new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->remove_label_500();
-					(new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->remove_form_500();
-				}
+		if (\Yespo\Integrations\Esputnik\Yespo_Api_Client::is_unauthorized($result)) {
+			wp_send_json_error(['auth' => 'incorrect', 'code' => $code]);
+		}
 
-				/* webpush */
-				$is_webpush = (new Yespo\Integrations\Webpush\Yespo_Web_Push())->check_webpush_installation(); // webpush
-				$display_wepush_form = (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->get_form_500();
-				$webpush_label_400 = (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->get_label_400();
-				$webpush_label_500 = (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->get_label_500();
+		// Any other answer that is not a 200 says nothing about the key: no form, nothing is stored.
+		if ($code !== 200) {
+			wp_send_json_error(['auth' => 'unavailable', 'message' => yespo_get_unavailable_message()]);
+		}
 
-				$get_push_response = 200;
-				if((!$is_webpush && $display_wepush_form) || (!$is_webpush && $webpush_label_400) ) $get_push_response = 400;
-				else if(!$is_webpush && $webpush_label_500) $get_push_response = 500;
+		// The key works again.
+		\Yespo\Integrations\Esputnik\Yespo_Site_State::clear_state(array(\Yespo\Integrations\Esputnik\Yespo_Site_State::REASON_UNAUTHORIZED));
 
-				//(new \Yespo\Integrations\Webtracking\Yespo_Logger())->write_to_file('api', $is_webpush, 'pered umovou 500 api');
-				if($get_push_response && ($get_push_response === 400 || $get_push_response === 404) && !$is_webpush) $is_webpush = false;
-				if($get_push_response && $get_push_response === 500 && !$is_webpush){
+		$can_send = \Yespo\Integrations\Esputnik\Yespo_Site_State::gate('key check');
+		if ($can_send && !\Yespo\Integrations\Esputnik\Yespo_Migration::is_pending()) (new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->start_unexported_orders_because_errors(); // the export waits while the site is migrated
 
-					(new \Yespo\Integrations\Webtracking\Yespo_Logger())->write_to_file('500', $get_push_response, 'umova inside 500 api');
-					
-					if ($can_send) $is_webpush = (new Yespo\Integrations\Webpush\Yespo_Web_Push())->check_exist_label_500();
-				}
-				if($get_push_response > 199 && $get_push_response < 300){
-					(new Yespo\Integrations\Webpush\Yespo_Web_Push())->remove_label_500();
-					(new Yespo\Integrations\Webpush\Yespo_Web_Push())->remove_form_500();
-				}
+		/* webtracking */
+		$is_webtracking = (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->is_script_in_options();
+		$display_webtracking_form = (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->get_form_500();
+		$webtracking_label_400 = (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->get_label_400();
+		$webtracking_label_500 = (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->get_label_500();
 
-				(new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->add_tenant_id_to_options(); // tenant
-				(new \Yespo\Integrations\Esputnik\Yespo_Logging_Data())->remove_contact_log_column(); //update tables
+		$get_webtracking_response = 200;
+		if((!$is_webtracking && $display_webtracking_form) || (!$is_webtracking && $webtracking_label_400) ) $get_webtracking_response = 400;
+		else if(!$is_webtracking && $webtracking_label_500) $get_webtracking_response = 500;
 
-				wp_send_json_success(['auth' => 'success', 'tracker' => $is_webtracking, 'webpush' => $is_webpush]);
-			} else if($result === 401 || $result === 0){
-				wp_send_json_error(['auth' => 'incorrect', 'code' => $result]);
-			} else {
-				wp_send_json_error(['auth' => 'another_error']);
-			}
-		} else wp_send_json_error(['auth' => 'no_key']);
+		//(new \Yespo\Integrations\Webtracking\Yespo_Logger())->write_to_file('api', $is_webtracking, 'pered umovou 500 api webtracking');
+		if($get_webtracking_response && ($get_webtracking_response === 400 || $get_webtracking_response === 404) && !$is_webtracking) $is_webtracking = false;
+		if($get_webtracking_response && $get_webtracking_response === 500 && !$is_webtracking){
+
+			(new \Yespo\Integrations\Webtracking\Yespo_Logger())->write_to_file('500', $get_webtracking_response, 'umova inside 500 api');
+			if ($can_send) $is_webtracking = (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->check_exist_label_500();
+		}
+		if($get_webtracking_response > 199 && $get_webtracking_response < 300){
+			(new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->remove_label_500();
+			(new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->remove_form_500();
+		}
+
+		/* webpush */
+		$is_webpush = (new Yespo\Integrations\Webpush\Yespo_Web_Push())->check_webpush_installation(); // webpush
+		$display_wepush_form = (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->get_form_500();
+		$webpush_label_400 = (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->get_label_400();
+		$webpush_label_500 = (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->get_label_500();
+
+		$get_push_response = 200;
+		if((!$is_webpush && $display_wepush_form) || (!$is_webpush && $webpush_label_400) ) $get_push_response = 400;
+		else if(!$is_webpush && $webpush_label_500) $get_push_response = 500;
+
+		//(new \Yespo\Integrations\Webtracking\Yespo_Logger())->write_to_file('api', $is_webpush, 'pered umovou 500 api');
+		if($get_push_response && ($get_push_response === 400 || $get_push_response === 404) && !$is_webpush) $is_webpush = false;
+		if($get_push_response && $get_push_response === 500 && !$is_webpush){
+
+			(new \Yespo\Integrations\Webtracking\Yespo_Logger())->write_to_file('500', $get_push_response, 'umova inside 500 api');
+
+			if ($can_send) $is_webpush = (new Yespo\Integrations\Webpush\Yespo_Web_Push())->check_exist_label_500();
+		}
+		if($get_push_response > 199 && $get_push_response < 300){
+			(new Yespo\Integrations\Webpush\Yespo_Web_Push())->remove_label_500();
+			(new Yespo\Integrations\Webpush\Yespo_Web_Push())->remove_form_500();
+		}
+
+		if ($can_send) (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->add_tenant_id_to_options(); // tenant
+
+		wp_send_json_success(['auth' => 'success', 'tracker' => $is_webtracking, 'webpush' => $is_webpush]);
 	}
 	wp_die();
 }
@@ -225,91 +221,160 @@ add_action('wp_ajax_yespo_check_api_authorization_yespo', 'yespo_check_api_autho
 function yespo_save_settings_via_form_function() {
 
 	if ( ! isset( $_POST['yespo_plugin_settings_nonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash ($_POST['yespo_plugin_settings_nonce'])), 'yespo_plugin_settings_save' ) ) {
-		return;
+		wp_send_json_error( array( 'status' => 'forbidden', 'message' => yespo_get_security_check_message() ), 403 );
 	}
 
 	if ( ! current_user_can( 'manage_options' ) ) {
-		return;
+		wp_send_json_error( 'Forbidden', 403 );
 	}
 
 	if(isset($_POST['action']) && sanitize_text_field(wp_unslash($_POST['action'])) === 'yespo_check_api_key_esputnik' ) {
-		$options = [];
-		if (isset($_POST['yespo_api_key'])) $options['yespo_api_key'] = sanitize_text_field(wp_unslash($_POST['yespo_api_key']));
-		else $options['yespo_api_key'] = '';
+		$api_key = isset($_POST['yespo_api_key']) ? sanitize_text_field(wp_unslash($_POST['yespo_api_key'])) : '';
+
+		// One call to Yespo: the answer decides, and the account is read from the same answer.
 		$accountClass = new \Yespo\Integrations\Esputnik\Yespo_Account();
-		$result = json_decode($accountClass->send_keys($options['yespo_api_key']));
-		if (isset($result) && strpos($result->code, 'Connection refused') !== false) $result->code = 0;
-		if ($result->code === 200) {
-			update_option('yespo_options', $options);
-			\Yespo\Integrations\Esputnik\Yespo_Site_State::clear_after_key_save();
-			$userData = $accountClass->get_profile_name();
-			if (!empty($userData)) {
-				$objResponse = json_decode($userData);
-				$organisationName = sanitize_text_field($objResponse->organisationName);
-				$options['yespo_username'] = $organisationName;
-				$orgId = sanitize_text_field($objResponse->orgId);
-				$options['yespo_orgId'] = $orgId;
-				update_option('yespo_options', $options);
-				Yespo\Integrations\Webtracking\Yespo_Logging_Remote::add_api_key_success();
-				$get_webtracking_response = (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->make_tracking_script(); //comment when button for tracking
-				$get_push_response = (new Yespo\Integrations\Webpush\Yespo_Web_Push())->start(); //webpush
-			}
-			$is_webtracking = (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->is_script_in_options();
-			$is_webpush = (new Yespo\Integrations\Webpush\Yespo_Web_Push())->check_webpush_installation(); // webpush
+		$result = $api_key === '' ? array('code' => 401, 'body' => '') : $accountClass->get_account_info($api_key);
+		$code = (int) $result['code'];
 
-			/* webtraking */
-			(new \Yespo\Integrations\Webtracking\Yespo_Logger())->write_to_file('500', $get_webtracking_response, 'response via form webtracking');
+		// No answer, 429 or 5xx: nothing is known about the key, so the stored key stays.
+		if ($api_key !== '' && (\Yespo\Integrations\Esputnik\Yespo_Api_Client::is_unavailable($result) || \Yespo\Integrations\Esputnik\Yespo_Api_Client::is_rate_limited($result))) {
+			wp_send_json(array(
+				'status' => 'unavailable',
+				'message' => wp_kses_post('<div class="errorAPiKey"><p>' . esc_html(yespo_get_unavailable_message()) . '</p></div>'),
+				'total' => esc_html__("Completed unsuccessfully!", 'yespo-cdp'),
+			));
+		}
 
-			if($get_webtracking_response && ($get_webtracking_response === 400 || $get_webtracking_response === 404) && !$is_webtracking) {
-				$is_webtracking = false;
-				(new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->add_label_400();
+		if ($code !== 200) {
+			if (\Yespo\Integrations\Esputnik\Yespo_Site_State::has_key()) {
+				$error_message = (is_array($result['body']) && isset($result['body']['errors']['message']) && is_string($result['body']['errors']['message'])) ? $result['body']['errors']['message'] : $code . ' ERROR';
+				Yespo\Integrations\Webtracking\Yespo_Logging_Remote::add_api_key_error($error_message);
 			}
-			if($get_webtracking_response && $get_webtracking_response== 500 && !$is_webtracking){
-				$is_webtracking = 500;
-				(new \Yespo\Integrations\Webtracking\Yespo_Logger())->write_to_file('500', 'inside 500 auth form', 'if 500 works webtracking');
-				(new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->add_label_500();
-			}
-
-			/* webpush */
-			(new \Yespo\Integrations\Webtracking\Yespo_Logger())->write_to_file('500', $get_push_response, 'response via form webpush');
-			if($get_push_response && ($get_push_response === 400 || $get_push_response === 404) && !$is_webpush){
-				$is_webpush = false;
-				(new Yespo\Integrations\Webpush\Yespo_Web_Push())->add_label_400();
-			}
-			if($get_push_response && $get_push_response === 500 && !$is_webpush){
-				$is_webpush = 500;
-				(new \Yespo\Integrations\Webtracking\Yespo_Logger())->write_to_file('500', 'inside 500 auth form', 'if 500 works');
-				(new Yespo\Integrations\Webpush\Yespo_Web_Push())->add_label_500();
-			}
-
-			$response_data = array(
-				'status' => 'success',
-				'message' => wp_kses_post('<div class="notice notice-success is-dismissible"><p>' . __("Authorization is successful", 'yespo-cdp') . '</p></div>'),
-				'total' => esc_html__("Completed successfully!", 'yespo-cdp'),
-				'username' => isset($organisationName) ? $organisationName : '',
-				'tracker' => $is_webtracking, // webtracking
-				'webpush' => $is_webpush //webpush
-			);
-		} else if($result === 0){
-			Yespo\Integrations\Webtracking\Yespo_Logging_Remote::add_api_key_error($result);
-			$response_data = array(
-				'status' => 'incorrect',
-				'code' => $result
-			);
-		} else {
-			Yespo\Integrations\Webtracking\Yespo_Logging_Remote::add_api_key_error($result->message);
-			$response_data = array(
+			wp_send_json(array(
 				'status' => 'error',
 				'message' => wp_kses_post('<div class="errorAPiKey"><p>' . __("Invalid API key", 'yespo-cdp') . '</p></div>'),
 				'total' => esc_html__("Completed unsuccessfully!", 'yespo-cdp'),
-			);
+			));
 		}
-		$accountClass->add_entry_auth_log($options['yespo_api_key'], $result);
-		wp_send_json( $response_data );
-		exit;
+
+		$account = is_array($result['body']) ? $result['body'] : array();
+		$organisationName = (isset($account['organisationName']) && is_scalar($account['organisationName'])) ? sanitize_text_field((string) $account['organisationName']) : '';
+		// An answer without an orgId stores none: the export cron asks again until it gets one.
+		$orgId = (isset($account['orgId']) && is_scalar($account['orgId'])) ? sanitize_text_field((string) $account['orgId']) : '';
+
+		// The account is taken by the site first (nothing is stored yet): an account that another site of the network holds is
+		// refused, and nothing changes.
+		if (!\Yespo\Integrations\Esputnik\Yespo_Account_Registry::register(0, $orgId)) {
+			wp_send_json(array(
+				'status' => 'account_taken',
+				'message' => wp_kses_post('<div class="errorAPiKey"><p>' . esc_html(yespo_get_account_taken_message()) . '</p></div>'),
+				'total' => esc_html__("Completed unsuccessfully!", 'yespo-cdp'),
+			));
+		}
+
+		$old_options = get_option('yespo_options', array());
+		$old_orgId = \Yespo\Integrations\Esputnik\Yespo_Marks::get_org_id();
+
+		// The options are replaced completely (as before): what belonged to the old key is not carried over.
+		$options = array('yespo_api_key' => $api_key, 'yespo_username' => $organisationName);
+		if ($orgId !== '') $options['yespo_orgId'] = $orgId;
+
+		// The same account keeps the time the plugin was deactivated at: the changes made since are flagged by the export cron.
+		if ($old_orgId !== '' && $old_orgId === $orgId && is_array($old_options) && isset($old_options['yespo_plugin_deactivated_unix'], $old_options['yespo_plugin_deactivated_datetime'])) {
+			$options['yespo_plugin_deactivated_unix'] = $old_options['yespo_plugin_deactivated_unix'];
+			$options['yespo_plugin_deactivated_datetime'] = $old_options['yespo_plugin_deactivated_datetime'];
+		}
+
+		update_option('yespo_options', $options);
+
+		// The registry is read again now that the key is stored: until this moment the site was no valid holder of the new
+		// account (its stored orgId was the old one), so another site may have taken the row in between. The key stays saved,
+		// the site is idle as "account taken" (the registry says so) and nothing more is changed.
+		if (!\Yespo\Integrations\Esputnik\Yespo_Account_Registry::register(0, $orgId)) {
+			wp_send_json(array(
+				'status' => 'account_taken',
+				'message' => wp_kses_post('<div class="errorAPiKey"><p>' . esc_html(yespo_get_account_taken_message()) . '</p></div>'),
+				'total' => esc_html__("Completed unsuccessfully!", 'yespo-cdp'),
+			));
+		}
+
+		// Another account: its marks are not valid here, the runs of the old one are closed and its registry row is released.
+		// An answer without an orgId changes none of this: the site does not know its new account yet, so nothing is released
+		// or closed; the export cron saves the orgId later and registers the site then. The tracking script and web push are
+		// set up below in any case (they need the key only and nothing else sets them up later).
+		if ($orgId !== '' && $old_orgId !== $orgId) {
+			if ($old_orgId !== '') \Yespo\Integrations\Esputnik\Yespo_Account_Registry::release_account($old_orgId, get_current_blog_id());
+			\Yespo\Integrations\Esputnik\Yespo_Account::reset_run_state();
+		}
+
+		\Yespo\Integrations\Esputnik\Yespo_Site_State::clear_after_key_save();
+		\Yespo\Integrations\Esputnik\Yespo_Act_Deact_Export::reconcile_cron();
+		// The initial export of the site starts again (it sends what has no valid mark).
+		update_option(\Yespo\Integrations\Esputnik\Yespo_Migration::REEXPORT_OPTION, array('since' => time()), false);
+
+		Yespo\Integrations\Webtracking\Yespo_Logging_Remote::add_api_key_success();
+
+		$get_webtracking_response = null;
+		$get_push_response = null;
+		if (\Yespo\Integrations\Esputnik\Yespo_Site_State::can_send()) {
+			$get_webtracking_response = (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->make_tracking_script(); //comment when button for tracking
+			$get_push_response = (new Yespo\Integrations\Webpush\Yespo_Web_Push())->start(); //webpush
+		}
+		$is_webtracking = (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->is_script_in_options();
+		$is_webpush = (new Yespo\Integrations\Webpush\Yespo_Web_Push())->check_webpush_installation(); // webpush
+
+		/* webtraking */
+		(new \Yespo\Integrations\Webtracking\Yespo_Logger())->write_to_file('500', $get_webtracking_response, 'response via form webtracking');
+
+		if($get_webtracking_response && ($get_webtracking_response === 400 || $get_webtracking_response === 404) && !$is_webtracking) {
+			$is_webtracking = false;
+			(new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->add_label_400();
+		}
+		if($get_webtracking_response && $get_webtracking_response== 500 && !$is_webtracking){
+			$is_webtracking = 500;
+			(new \Yespo\Integrations\Webtracking\Yespo_Logger())->write_to_file('500', 'inside 500 auth form', 'if 500 works webtracking');
+			(new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->add_label_500();
+		}
+
+		/* webpush */
+		(new \Yespo\Integrations\Webtracking\Yespo_Logger())->write_to_file('500', $get_push_response, 'response via form webpush');
+		if($get_push_response && ($get_push_response === 400 || $get_push_response === 404) && !$is_webpush){
+			$is_webpush = false;
+			(new Yespo\Integrations\Webpush\Yespo_Web_Push())->add_label_400();
+		}
+		if($get_push_response && $get_push_response === 500 && !$is_webpush){
+			$is_webpush = 500;
+			(new \Yespo\Integrations\Webtracking\Yespo_Logger())->write_to_file('500', 'inside 500 auth form', 'if 500 works');
+			(new Yespo\Integrations\Webpush\Yespo_Web_Push())->add_label_500();
+		}
+
+		wp_send_json(array(
+			'status' => 'success',
+			'message' => wp_kses_post('<div class="notice notice-success is-dismissible"><p>' . __("Authorization is successful", 'yespo-cdp') . '</p></div>'),
+			'total' => esc_html__("Completed successfully!", 'yespo-cdp'),
+			'username' => $organisationName,
+			'tracker' => $is_webtracking, // webtracking
+			'webpush' => $is_webpush //webpush
+		));
 	}
 }
 add_action('wp_ajax_yespo_check_api_key_esputnik', 'yespo_save_settings_via_form_function');
+
+/**
+ * Texts of the key save and the key check answers (plain text: the page inserts them as text; the key save answers that the
+ * page renders as HTML escape them).
+ */
+function yespo_get_unavailable_message() {
+	return __( 'Yespo is unavailable. Please try again later.', 'yespo-cdp' );
+}
+
+function yespo_get_account_taken_message() {
+	return __( 'This Yespo account is already connected to another site of the network.', 'yespo-cdp' );
+}
+
+function yespo_get_security_check_message() {
+	return __( 'The security check failed. Reload the page and try again.', 'yespo-cdp' );
+}
 
 
 /** get yespo tracking code **/
@@ -333,6 +398,7 @@ function yespo_get_yespo_tracking_code_function() {
 			$accountClass = new \Yespo\Integrations\Esputnik\Yespo_Account();
 			$result = json_decode($accountClass->send_keys($options['yespo_api_key']));
 			if (isset($result) && strpos($result->code, 'Connection refused') !== false) $result->code = 0;
+			if ($result && $result->code === 401) \Yespo\Integrations\Esputnik\Yespo_Site_State::set_state(\Yespo\Integrations\Esputnik\Yespo_Site_State::REASON_UNAUTHORIZED);
 			if ($result && $result->code === 200) {
 
 				$get_webtracker_response = (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->make_tracking_script();
@@ -395,6 +461,7 @@ function yespo_get_yespo_webpush_code_function() {
 			$accountClass = new \Yespo\Integrations\Esputnik\Yespo_Account();
 			$result = json_decode($accountClass->send_keys($options['yespo_api_key']));
 			if (isset($result) && strpos($result->code, 'Connection refused') !== false) $result->code = 0;
+			if ($result && $result->code === 401) \Yespo\Integrations\Esputnik\Yespo_Site_State::set_state(\Yespo\Integrations\Esputnik\Yespo_Site_State::REASON_UNAUTHORIZED);
 			if ($result && $result->code === 200) {
 
 				$get_push_response = (new Yespo\Integrations\Webpush\Yespo_Web_Push())->start(); //webpush
@@ -1046,7 +1113,7 @@ function yespo_save_webid_to_session() {
 		$userIP = (new \Yespo\Integrations\Webtracking\Yespo_Logger())->get_user_IP();
 
 		if (isset($_POST[$key])) {
-			$value = trim(sanitize_text_field(wp_unslash($_POST[$key])));
+			$value = trim(sanitize_text_field(wp_unslash($_POST[$key])), " \t\n\r\0\x0B");
 
 			if ($value !== '' && $value !== 'null' && $value !== 'undefined') {
 				if (!isset($_SESSION[$key])) {
@@ -1229,3 +1296,88 @@ function yespo_get_app_inbox_auth_token_function() {
 add_action('wp_ajax_yespo_get_app_inbox_auth_token_action', 'yespo_get_app_inbox_auth_token_function');
 add_action('wp_ajax_nopriv_yespo_get_app_inbox_auth_token_action', 'yespo_get_app_inbox_auth_token_function');
 
+
+
+/**
+ * Change keys of "yespo_options" without writing back what an earlier read of a long request held: the options are read
+ * again from the database (not from the cache of the request), only the given keys are changed and the new value replaces
+ * the one that was read only if nobody wrote in between. Nothing is written
+ * when the site has no key, or, with $started_with_key, when the stored key is not the one the caller started with (a key
+ * was saved meanwhile, so what the caller has is meant for the old account).
+ *
+ * @param array       $set              Key => new value.
+ * @param string[]    $remove           Keys to delete.
+ * @param string|null $started_with_key API key the caller read its data with, null to skip the check.
+ * @return bool True when the option was written.
+ */
+function yespo_change_options( $set, $remove = array(), $started_with_key = null ) {
+	global $wpdb;
+
+	// The stored value is read from the table, not from the cache of the request, and replaced only while it is still the
+	// value that was read (compare-and-set): a write of another request in between makes the update change nothing and the
+	// change is made again on the new value, once.
+	for ( $attempt = 0; $attempt < 2; $attempt++ ) {
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$raw     = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1", 'yespo_options' ) );
+		$options = null === $raw ? false : maybe_unserialize( $raw );
+
+		if ( ! is_array( $options ) || empty( $options['yespo_api_key'] ) ) {
+			return false;
+		}
+
+		if ( null !== $started_with_key && (string) $options['yespo_api_key'] !== (string) $started_with_key ) {
+			return false;
+		}
+
+		$changed = $options;
+
+		foreach ( $set as $key => $value ) {
+			$changed[ $key ] = $value;
+		}
+
+		foreach ( $remove as $key ) {
+			unset( $changed[ $key ] );
+		}
+
+		if ( $changed === $options ) {
+			return false;
+		}
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$written = $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s", maybe_serialize( $changed ), 'yespo_options', $raw ) );
+
+		// The cached copies of the option are dropped: they hold the old value.
+		wp_cache_delete( 'yespo_options', 'options' );
+		wp_cache_delete( 'alloptions', 'options' );
+		wp_cache_delete( 'notoptions', 'options' );
+
+		if ( $written > 0 ) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/**
+ * Set one key of "yespo_options" (see yespo_change_options()).
+ *
+ * @param string      $key              Key.
+ * @param mixed       $value            Value.
+ * @param string|null $started_with_key API key the caller started with, null to skip the check.
+ * @return bool True when the option was written.
+ */
+function yespo_update_options_key( $key, $value, $started_with_key = null ) {
+	return yespo_change_options( array( $key => $value ), array(), $started_with_key );
+}
+
+/**
+ * Delete keys of "yespo_options" (see yespo_change_options()).
+ *
+ * @param string|string[] $keys             Key or keys.
+ * @param string|null     $started_with_key API key the caller started with, null to skip the check.
+ * @return bool True when the option was written.
+ */
+function yespo_remove_options_keys( $keys, $started_with_key = null ) {
+	return yespo_change_options( array(), (array) $keys, $started_with_key );
+}

@@ -18,6 +18,8 @@ class Yespo_Contact
 	const CUSTOM_REQUEST_GET = "GET";
 	// Result of export_bulk_users() when Yespo did not take the batch for a temporary reason (the account waits).
 	const RESULT_TEMPORARY = 'temporary';
+	// Result of export_bulk_users() when Yespo rejected the key of the site (401).
+	const RESULT_UNAUTHORIZED = 'unauthorized';
 	private $wpdb;
 	private $table_yespo_removed;
 	private $blog_id;
@@ -51,7 +53,7 @@ class Yespo_Contact
 			$pending_flags = Yespo_Change_Flags::read(Yespo_Send_Queue::TYPE_CONTACT, isset($data['contacts']) ? array_column($data['contacts'], 'externalCustomerId') : []);
 
 			$response = $this->process_on_yespo($data, 'bulk', null, null, false, $offset);
-			if($response === self::RESULT_TEMPORARY) return $response;
+			if($response === self::RESULT_TEMPORARY || $response === self::RESULT_UNAUTHORIZED) return $response;
 			if($response === 0) {
 				(new Yespo_Export_Users())->error_export_users('555');
 				return 'blocked';
@@ -65,8 +67,6 @@ class Yespo_Contact
 				(new Yespo_Export_Users())->add_entry_yespo_queue($response["asyncSessionId"]);
 
 				return $response["asyncSessionId"];
-			} else if(isset($response["status"]) && intval($response["status"]) === 401){
-				(new Yespo_Export_Users())->error_export_users($response["status"]);
 			}
 		}
 	}
@@ -132,6 +132,8 @@ class Yespo_Contact
 			// An export batch writes a temporary error to the remote log itself (nobody waits for it).
 			$result = $this->request_result(self::REMOTE_CONTACTS_ESPUTNIK_URL, $request, $data, 'users', $offset, null, true);
 			if (Yespo_Send_Queue::is_temporary($result)) return self::RESULT_TEMPORARY;
+			// The site is idle from now on (see Yespo_Send_Queue::after_request()); the export ends its run with the code 401.
+			if (Yespo_Api_Client::is_unauthorized($result)) return self::RESULT_UNAUTHORIZED;
 			return Yespo_Api_Client::to_legacy_response($result, $request, 'users');
 		} else {
 			if ($operation === 'update' && $wc_id !== null) return $this->update_on_yespo_runtime($data, $wc_id);
@@ -295,6 +297,10 @@ class Yespo_Contact
 		} else if ($status === Yespo_Send_Queue::DATA) {
 			// Yespo rejected the data: it is not retried, so the flag would only make the same request again every hour.
 			Yespo_Change_Flags::clear(Yespo_Send_Queue::TYPE_CONTACT, $pending_flag);
+		} else if ($status === Yespo_Send_Queue::UNAUTHORIZED) {
+			// The key is rejected and the site is idle now: a contact that was sent before waits as a flag until a key works
+			// (an unsent one is sent by the export).
+			if (Yespo_Marks::is_contact_marked($user_id)) Yespo_Change_Flags::set(Yespo_Send_Queue::TYPE_CONTACT, $user_id, 0, false);
 		}
 
 		return ['status' => $status];

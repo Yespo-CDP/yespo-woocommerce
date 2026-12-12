@@ -2,150 +2,155 @@
 
 namespace Yespo\Integrations\Esputnik;
 
-use Exception;
-use WP_User_Query;
-use Yespo\Integrations\Webtracking\Yespo_Logger;
-
+/**
+ * What happens to the data of a site while the plugin is off, and the cron events of the site.
+ *
+ * - Deactivation of a connected site writes the time to yespo_options (yespo_plugin_deactivated_unix and
+ *   yespo_plugin_deactivated_datetime, as 1.2.2), clears the cron events and turns the pending retry jobs of the site into
+ *   "change not sent" flags. A site without a key stores nothing.
+ * - Activation registers the site as the holder of its Yespo account (Multisite). When the account is held by another site
+ *   nothing is flagged and the stored time is dropped. Otherwise the customers and orders changed since the stored time are
+ *   flagged (see Yespo_Change_Flags); the flags are sent by the export cron, so the activation makes no Yespo request.
+ *   A connected site that has no orgId yet keeps the stored time: the export cron flags the changes once the orgId is saved.
+ * - The cron events exist only while the site has a key.
+ *
+ * The class has no constructor: Initialize may instantiate it on every request.
+ */
 class Yespo_Act_Deact_Export
 {
+	// Tables the plugin creates on every site it is activated on (without the blog prefix).
+	const TABLES = array(
+		'yespo_contact_log',
+		'yespo_order_log',
+		'yespo_export_status_log',
+		'yespo_queue',
+		'yespo_queue_items',
+		'yespo_queue_orders',
+		'yespo_curl_json',
+		'yespo_auth_log',
+		'yespo_removed_users',
+		'yespo_errors',
+	);
+
+	// Cron events of a site that has a key: hook => recurrence.
+	const CRON_EVENTS = array(
+		'yespo_export_data_cron'  => 'every_minute',
+		'yespo_script_cron_event' => 'hourly',
+		'yespo_remove_old_logs'   => 'daily',
+	);
+
 	public static function activate() {
+		// The account of the site is held by another site of the network: no changes are flagged for it.
+		if (is_multisite() && Yespo_Marks::get_org_id() !== '' && !Yespo_Account_Registry::register(get_current_blog_id())) {
+			self::remove_deactivation_time();
+			return;
+		}
+
+		self::catch_up();
+	}
+
+	public static function deactivate() {
+		self::clear_cron();
+
+		if (Yespo_Site_State::has_key()) {
+			$options = get_option('yespo_options');
+
+			// A time that is still stored (the changes since then are not flagged yet) stays: it covers the earlier period too.
+			if (!isset($options['yespo_plugin_deactivated_unix'], $options['yespo_plugin_deactivated_datetime'])) {
+				$options['yespo_plugin_deactivated_unix'] = time();
+				$options['yespo_plugin_deactivated_datetime'] = gmdate('Y-m-d H:i:s');
+
+				update_option('yespo_options', $options);
+			}
+		}
+
+		(new Yespo_Send_Queue())->release_pending_jobs();
+	}
+
+	/**
+	 * Flag the customers and orders changed since the plugin was deactivated, once the site has a key and an orgId. The
+	 * stored time is removed when the flags are set.
+	 *
+	 * @return bool True when the flags were set.
+	 */
+	public static function catch_up() {
 		$options = get_option('yespo_options');
 
 		if (!is_array($options) || !isset($options['yespo_plugin_deactivated_unix'], $options['yespo_plugin_deactivated_datetime'])) {
+			return false;
+		}
+
+		if (empty($options['yespo_api_key']) || Yespo_Marks::get_org_id() === '') {
+			return false;
+		}
+
+		if (!Yespo_Change_Flags::flag_changes_since((int) $options['yespo_plugin_deactivated_unix'], sanitize_text_field($options['yespo_plugin_deactivated_datetime']))) {
+			return false;
+		}
+
+		self::remove_deactivation_time();
+
+		return true;
+	}
+
+	/**
+	 * The account of the site is held by another site of the network (the site has just got its orgId): the stored
+	 * deactivation time is dropped and nothing is flagged, as on an activation that finds the account taken.
+	 *
+	 * @return bool True when the account is taken.
+	 */
+	public static function drop_deactivation_time_if_taken() {
+		if (!is_multisite() || !Yespo_Account_Registry::is_taken_by_other(get_current_blog_id())) {
+			return false;
+		}
+
+		self::remove_deactivation_time();
+
+		return true;
+	}
+
+	/**
+	 * Schedule the cron events of the site when it has a key and clear them when it has none (nothing is sent without a key).
+	 * Runs on every load of the site.
+	 *
+	 * @return void
+	 */
+	public static function reconcile_cron() {
+		if (Yespo_Site_State::has_key()) {
+			foreach (self::CRON_EVENTS as $hook => $recurrence) {
+				if (!wp_next_scheduled($hook)) {
+					wp_schedule_event(time(), $recurrence, $hook);
+				}
+			}
+
 			return;
 		}
 
-		// The catch-up sends data: an idle site waits (the deactivation time stays stored).
-		if (!Yespo_Site_State::gate('activation catch-up')) {
-			return;
+		self::clear_cron(true);
+	}
+
+	/**
+	 * Clear the cron events of the current site.
+	 *
+	 * @param bool $only_scheduled Skip a hook that has no event (no write to the cron option).
+	 * @return void
+	 */
+	public static function clear_cron($only_scheduled = false) {
+		foreach (array_keys(self::CRON_EVENTS) as $hook) {
+			if (!$only_scheduled || wp_next_scheduled($hook)) {
+				wp_clear_scheduled_hook($hook);
+			}
 		}
+	}
 
-		$deactivated_timestamp_unix = (int) $options['yespo_plugin_deactivated_unix'];
-		$deactivated_timestamp_datetime = sanitize_text_field($options['yespo_plugin_deactivated_datetime']);
+	private static function remove_deactivation_time() {
+		$options = get_option('yespo_options');
 
-		try {
-			self::update_contacts($deactivated_timestamp_unix);
-			if (class_exists('WooCommerce')) self::update_orders($deactivated_timestamp_datetime);
-			else Yespo_Site_State::log_not_sent('activation catch-up', 'WooCommerce is not loaded, orders left out');
-		} catch (Exception $e) {
-			(new Yespo_Logger())->write_to_file('ACT DEACT', $e->getMessage(), 'EXCEPTION');
+		if (!is_array($options) || (!isset($options['yespo_plugin_deactivated_unix']) && !isset($options['yespo_plugin_deactivated_datetime']))) {
+			return;
 		}
 
 		unset($options['yespo_plugin_deactivated_unix'], $options['yespo_plugin_deactivated_datetime']);
 		update_option('yespo_options', $options);
-		wp_cache_flush();
-	}
-
-	public static function deactivate() {
-		$options = get_option('yespo_options');
-		if (!is_array($options)) {
-			$options = [];
-		}
-
-		$options['yespo_plugin_deactivated_unix'] = time();
-		$options['yespo_plugin_deactivated_datetime'] = gmdate('Y-m-d H:i:s');
-
-		update_option('yespo_options', $options);
-	}
-
-	private static function update_contacts($deactivated_timestamp) {
-		// Only contacts with a valid mark of this site are updated; without an orgId there are none.
-		if (Yespo_Marks::get_org_id() === '') {
-			(new Yespo_Logger())->write_to_file('ACT DEACT', 'NO ORGID', 'EMPTY');
-			return;
-		}
-
-		$deactivated_timestamp = (int) $deactivated_timestamp;
-		$current_timestamp = time();
-
-		$args = [
-			'meta_query' => [
-				'relation' => 'AND',
-				[
-					'key'     => 'last_update',
-					'value'   => [$deactivated_timestamp, $current_timestamp],
-					'compare' => 'BETWEEN',
-					'type'    => 'NUMERIC',
-				],
-				[
-					'key'     => Yespo_Marks::get_contact_key(),
-					'value'   => Yespo_Marks::get_org_id(),
-					'compare' => '=',
-				],
-			],
-			'fields' => ['ID'],
-			'number' => 2000,
-		];
-
-		$user_query = new WP_User_Query($args);
-		$user_ids = array_map(function($user) {
-			return $user->ID;
-		}, $user_query->get_results());
-
-		if (!empty($user_ids)) {
-			try {
-				$export_array = Yespo_Contact_Mapping::create_bulk_export_array($user_ids);
-				$response = (new Yespo_Contact())->export_bulk_users($export_array);
-				if($response) (new Yespo_Export_Users())->update_entry_yespo_queue($response, "FINISHED", "FINISHED");
-
-				if (is_wp_error($response)) {
-					throw new Exception($response->get_error_message());
-				}
-
-				(new Yespo_Logger())->write_to_file('ACT DEACT', json_encode([
-					'user_ids' => $user_ids,
-					'response' => $response,
-					'count' => count($user_ids),
-					'timestamp' => current_time('mysql', true),
-				]), 'USERS UPDATED');
-			} catch (Exception $e) {
-				(new Yespo_Logger())->write_to_file('ACT DEACT', $e->getMessage(), 'CONTACT EXPORT ERROR');
-			}
-		} else {
-			(new Yespo_Logger())->write_to_file('ACT DEACT', 'CONTACTS EMPTY', 'EMPTY');
-		}
-
-		wp_reset_postdata();
-	}
-
-	private static function update_orders($deactivated_timestamp) {
-		$orders_ids = self::get_updated_orders($deactivated_timestamp);
-
-		if (!empty($orders_ids)) {
-			try {
-				$export_array = Yespo_Order_Mapping::create_bulk_order_export_array($orders_ids);
-				$response = (new Yespo_Order())->create_bulk_orders_on_yespo($export_array, 'update');
-
-				if (is_wp_error($response)) {
-					(new Yespo_Logger())->write_to_file('ACT DEACT', 'wp error response', 'ORDER EXPORT ERROR');
-				}
-
-				(new Yespo_Logger())->write_to_file('ACT DEACT', json_encode([
-					'orders_ids' => $orders_ids,
-					'response' => $response,
-					'count' => count($orders_ids),
-					'timestamp' => current_time('mysql', true),
-				]), 'ORDERS UPDATED');
-			} catch (Exception $e) {
-				(new Yespo_Logger())->write_to_file('ACT DEACT', $e->getMessage(), 'ORDER EXPORT ERROR');
-			}
-		} else {
-			(new Yespo_Logger())->write_to_file('ACT DEACT', 'ORDERS EMPTY', 'EMPTY');
-		}
-	}
-
-	private static function get_updated_orders($timestamp){
-		global $wpdb;
-		$order_sql = Yespo_Marks::get_order_sql();
-
-		// Orders of this site that carry a valid mark and were changed after the deactivation (refunds are not orders here).
-		// phpcs:ignore WordPress.DB
-		return $wpdb->get_results(
-			$wpdb->prepare(
-				"SELECT {$order_sql['id']} AS ID FROM {$order_sql['from']} WHERE {$order_sql['eligible']} AND {$order_sql['marked']} AND {$order_sql['modified']} > %s",
-				$timestamp
-			),
-			OBJECT
-		);
 	}
 }

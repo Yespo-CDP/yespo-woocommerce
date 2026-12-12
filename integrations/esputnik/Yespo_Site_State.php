@@ -26,6 +26,8 @@ class Yespo_Site_State
 	const REASON_NO_KEY = 'no_key';
 	// The plugin is being updated.
 	const REASON_UPDATING = 'updating';
+	// The plugin is not active on the site (Multisite): checked for a site other than the one the request started on.
+	const REASON_PLUGIN_INACTIVE = 'plugin_inactive';
 
 	/**
 	 * Idle reasons kept in the site state option, in the order they are checked.
@@ -291,6 +293,47 @@ class Yespo_Site_State
 	}
 
 	/**
+	 * Is a plugin active on a site: in the plugins of the site, or network-activated (installs from before network
+	 * activation was refused). The site is not switched.
+	 *
+	 * @param string $plugin  Plugin basename ("woocommerce/woocommerce.php").
+	 * @param int    $blog_id Blog id, 0 for the current site.
+	 * @return bool
+	 */
+	public static function is_plugin_active_on_site( $plugin, $blog_id = 0 ) {
+		$blog_id = self::resolve_blog_id( $blog_id );
+		$site    = is_multisite() ? get_site( $blog_id ) : null;
+
+		if ( is_multisite() && ! $site ) {
+			return false;
+		}
+
+		$active = self::read_option( 'active_plugins', $blog_id );
+
+		if ( is_array( $active ) && in_array( $plugin, $active, true ) ) {
+			return true;
+		}
+
+		if ( ! is_multisite() ) {
+			return false;
+		}
+
+		$network = get_network_option( (int) $site->network_id, 'active_sitewide_plugins', array() );
+
+		return is_array( $network ) && isset( $network[ $plugin ] );
+	}
+
+	/**
+	 * Is this plugin active on a site.
+	 *
+	 * @param int $blog_id Blog id, 0 for the current site.
+	 * @return bool
+	 */
+	public static function is_active_on_site( $blog_id = 0 ) {
+		return self::is_plugin_active_on_site( plugin_basename( YESPO_PLUGIN_ABSOLUTE ), $blog_id );
+	}
+
+	/**
 	 * @param int $blog_id Blog id.
 	 * @return string
 	 */
@@ -299,12 +342,23 @@ class Yespo_Site_State
 			return self::REASON_SITE_FLAG;
 		}
 
+		// A site the request did not start on that does not run the plugin cannot take the data (nothing there handles it):
+		// the change waits as a flag until the plugin is active there again. The site of the request is running the plugin.
+		if ( is_multisite() && $blog_id !== self::get_origin_blog_id() && ! self::is_active_on_site( $blog_id ) ) {
+			return self::REASON_PLUGIN_INACTIVE;
+		}
+
 		$state = self::get_state( $blog_id );
 
 		foreach ( array( self::REASON_UNAUTHORIZED, self::REASON_ACCOUNT_TAKEN, self::REASON_CLONE ) as $reason ) {
 			if ( isset( $state[ $reason ] ) ) {
 				return $reason;
 			}
+		}
+
+		// The account of the site is held by another site of the network.
+		if ( is_multisite() && Yespo_Account_Registry::is_taken_by_other( $blog_id ) ) {
+			return self::REASON_ACCOUNT_TAKEN;
 		}
 
 		if ( ! self::has_key( $blog_id ) ) {
@@ -361,11 +415,13 @@ class Yespo_Site_State
 	}
 
 	/**
-	 * @param int $blog_id Blog id.
+	 * Does the site have an API key.
+	 *
+	 * @param int $blog_id Blog id, 0 for the current site.
 	 * @return bool
 	 */
-	private static function has_key( $blog_id ) {
-		$options = self::read_option( 'yespo_options', $blog_id );
+	public static function has_key( $blog_id = 0 ) {
+		$options = self::read_option( 'yespo_options', self::resolve_blog_id( $blog_id ) );
 
 		return is_array( $options ) && ! empty( $options['yespo_api_key'] );
 	}

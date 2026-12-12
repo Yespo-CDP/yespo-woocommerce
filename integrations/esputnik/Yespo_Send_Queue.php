@@ -309,6 +309,48 @@ class Yespo_Send_Queue
 	}
 
 	/**
+	 * The plugin is being deactivated on the current site: its pending retry jobs are cancelled and their items flagged
+	 * ("change not sent") on the sites they were meant for, so they are sent when those sites can send. Nothing is done
+	 * without Action Scheduler or on a site without WooCommerce (it has no job tables).
+	 *
+	 * @return int Number of jobs turned into flags.
+	 */
+	public function release_pending_jobs() {
+		if ( ! $this->can_queue() || ! Yespo_Site_State::is_plugin_active_on_site( 'woocommerce/woocommerce.php' ) ) {
+			return 0;
+		}
+
+		$ids = as_get_scheduled_actions(
+			array(
+				'hook'     => self::HOOK,
+				'group'    => self::GROUP,
+				'status'   => 'pending',
+				'per_page' => -1,
+			),
+			'ids'
+		);
+
+		$store    = \ActionScheduler::store();
+		$released = 0;
+
+		foreach ( (array) $ids as $id ) {
+			$args = $store->fetch_action( $id )->get_args();
+
+			if ( is_array( $args ) && 3 === count( $args ) ) {
+				list( $blog_id, $type, $item_id ) = array_values( $args );
+
+				Yespo_Change_Flags::set( (string) $type, (int) $item_id, (int) $blog_id, false );
+				$this->forget_attempt( (int) $blog_id, (string) $type, (int) $item_id );
+			}
+
+			$store->cancel_action( $id );
+			$released++;
+		}
+
+		return $released;
+	}
+
+	/**
 	 * One attempt of a job, inside the account's site.
 	 *
 	 * @param string $type    TYPE_CONTACT or TYPE_ORDER.

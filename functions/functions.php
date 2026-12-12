@@ -844,8 +844,13 @@ function yespo_export_data_cron_function(){
 		return;
 	}
 	set_time_limit(60);
-	(new \Yespo\Integrations\Esputnik\Yespo_Account())->set_orgId(); //set orgId value
-	\Yespo\Integrations\Esputnik\Yespo_Change_Flags::hand_over();
+	// A site that has just got its orgId may find its account held by another site of the network: it is idle from now on.
+	if ((new \Yespo\Integrations\Esputnik\Yespo_Account())->set_orgId() && !\Yespo\Integrations\Esputnik\Yespo_Site_State::gate('export cron')) { //set orgId value
+		\Yespo\Integrations\Esputnik\Yespo_Act_Deact_Export::drop_deactivation_time_if_taken();
+		return;
+	}
+	\Yespo\Integrations\Esputnik\Yespo_Act_Deact_Export::catch_up(); //flag the changes made while the plugin was off, once the orgId is known
+	\Yespo\Integrations\Esputnik\Yespo_Change_Flags::hand_over(); //send the due "change not sent" flags in bulk
 	(new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->start_unexported_orders_because_errors();
 	(new \Yespo\Integrations\Esputnik\Yespo_Export_Users())->start_active_bulk_export_users();
 	(new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->start_bulk_export_orders();
@@ -867,6 +872,44 @@ function yespo_remove_old_logs_function(){
 	(new \Yespo\Integrations\Webtracking\Yespo_Logger())->remove_old_logs(); //ones per day
 }
 add_action('yespo_remove_old_logs', 'yespo_remove_old_logs_function');
+
+/***
+ * SITE DELETION (Multisite)
+ */
+/*** The tables of the plugin are dropped with the tables of the deleted site ***/
+function yespo_drop_site_tables_function( $tables, $site_id ) {
+	global $wpdb;
+
+	foreach ( \Yespo\Integrations\Esputnik\Yespo_Act_Deact_Export::TABLES as $table ) {
+		$tables[] = $wpdb->get_blog_prefix( (int) $site_id ) . $table;
+	}
+
+	return $tables;
+}
+add_filter( 'wpmu_drop_tables', 'yespo_drop_site_tables_function', 10, 2 );
+
+/*** The marks and flags of the deleted site are deleted from the shared user meta, and its Yespo account is released ***/
+function yespo_delete_site_data_function( $old_site ) {
+	global $wpdb;
+
+	$blog_id = (int) $old_site->blog_id;
+
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	$wpdb->query(
+		$wpdb->prepare(
+			"DELETE FROM {$wpdb->usermeta} WHERE meta_key IN (%s, %s)",
+			\Yespo\Integrations\Esputnik\Yespo_Marks::get_contact_key( $blog_id ),
+			\Yespo\Integrations\Esputnik\Yespo_Change_Flags::get_key( \Yespo\Integrations\Esputnik\Yespo_Send_Queue::TYPE_CONTACT, $blog_id )
+		)
+	);
+
+	if ( function_exists( 'wp_cache_supports' ) && wp_cache_supports( 'flush_group' ) ) {
+		wp_cache_flush_group( 'user_meta' );
+	}
+
+	\Yespo\Integrations\Esputnik\Yespo_Account_Registry::release_rows( $blog_id, (int) $old_site->network_id );
+}
+add_action( 'wp_delete_site', 'yespo_delete_site_data_function' );
 
 /***
  * JAVASCRIPT ADMIN LOCALIZATION

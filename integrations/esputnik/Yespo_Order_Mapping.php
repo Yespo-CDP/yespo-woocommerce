@@ -3,7 +3,6 @@
 namespace Yespo\Integrations\Esputnik;
 
 use DateTime;
-use Exception;
 use WC_Order;
 use WC_Order_Item_Shipping;
 
@@ -15,41 +14,33 @@ class Yespo_Order_Mapping
 	const DELIVERED = 'DELIVERED';
 	const NO_CATEGORY = 'no category';
 
+	/**
+	 * One order as the body of a single send ("orders" with one entry).
+	 *
+	 * @param \WC_Order $order Order.
+	 * @return array|false False when the order has nothing to send (see order_bulk_woo_to_yes()).
+	 */
 	public static function order_woo_to_yes($order){
-		$orderArray = self::order_transformation_to_array($order);
-		if (isset($orderArray['phone']) && !empty($orderArray['phone'])) {
-			$phoneNumber = $orderArray['phone'];
-		} else $phoneNumber = '';
+		$item = self::order_bulk_woo_to_yes($order);
 
-		$data['orders'][0]['status'] = $orderArray['status'];
-		$data['orders'][0]['externalOrderId'] = $orderArray['externalOrderId'];
-		if($orderArray['externalCustomerId']) $data['orders'][0]['externalCustomerId'] = $orderArray['externalCustomerId'];
-		$data['orders'][0]['totalCost'] = $orderArray['totalCost'];
-		$data['orders'][0]['email'] = $orderArray['email'];
-		if ($orderArray['date']) $data['orders'][0]['date'] = $orderArray['date'];
-		else $data['orders'][0]['date'] = self::get_post_modified_gmt_formatted($order->get_id());
-		$data['orders'][0]['currency'] = $orderArray['currency'];
-		if(Yespo_Contact_Validation::name_validation($orderArray['firstName'])) $data['orders'][0]['firstName'] = $orderArray['firstName'];
-		if(Yespo_Contact_Validation::lastname_validation($orderArray['lastName'])) $data['orders'][0]['lastName'] = $orderArray['lastName'];
-		$data['orders'][0]['deliveryAddress'] = $orderArray['deliveryAddress'];
-		$data['orders'][0]['deliveryMethod'] = $orderArray['deliveryMethod'];
-		$data['orders'][0]['phone'] = preg_replace("/[^0-9]/", "", $phoneNumber);
-		$data['orders'][0]['shipping'] = $orderArray['shipping'];
-		$data['orders'][0]['discount'] = $orderArray['discount'];
-		$data['orders'][0]['taxes'] = $orderArray['taxes'];
-		$data['orders'][0]['source'] = $orderArray['source'];
-		$data['orders'][0]['paymentMethod'] = $orderArray['paymentMethod'];
-		$data['orders'][0]['items'] = self::get_orders_items($order);
-		if($orderArray['additionalInfo']) $data['orders'][0]['additionalInfo']['comment'] = $orderArray['additionalInfo'];
+		if($item === false) return false;
 
-		if(empty($data['orders'][0]['email']) && empty($data['orders'][0]['phone'])){
-			return false;
-		}
-		return $data;
+		return ['orders' => [$item]];
 	}
 
-	//array users for bulk export
+	/**
+	 * One order as an entry of the "orders" list: the only builder of the order payload, used by the single send, the bulk
+	 * export and the "change not sent" flags.
+	 *
+	 * An order is not sent when it has no customer (a guest), no email and no phone: Yespo has nobody to attach it to.
+	 * An order of a registered customer is sent even without email and phone.
+	 *
+	 * @param \WC_Order|false|null $order Order.
+	 * @return array|false False when the order is missing or has nothing to send.
+	 */
 	public static function order_bulk_woo_to_yes($order){
+		if(!$order instanceof WC_Order) return false;
+
 		$orderArray = self::order_transformation_to_array($order);
 		if (isset($orderArray['phone']) && !empty($orderArray['phone'])) {
 			$phoneNumber = $orderArray['phone'];
@@ -60,7 +51,7 @@ class Yespo_Order_Mapping
 		if($orderArray['externalCustomerId']) $data['externalCustomerId'] = $orderArray['externalCustomerId'];
 		$data['totalCost'] = $orderArray['totalCost'];
 		$data['email'] = $orderArray['email'];
-		$data['date'] = $orderArray['date'];
+		if ($orderArray['date']) $data['date'] = $orderArray['date'];
 		$data['currency'] = $orderArray['currency'];
 		if(Yespo_Contact_Validation::name_validation($orderArray['firstName'])) $data['firstName'] = $orderArray['firstName'];
 		if(Yespo_Contact_Validation::lastname_validation($orderArray['lastName'])) $data['lastName'] = $orderArray['lastName'];
@@ -75,13 +66,20 @@ class Yespo_Order_Mapping
 		$data['items'] = self::get_orders_items($order);
 		if($orderArray['additionalInfo']) $data['additionalInfo']['comment'] = $orderArray['additionalInfo'];
 
+		if(empty($data['externalCustomerId']) && empty($data['email']) && empty($data['phone'])){
+			return false;
+		}
+
 		return $data;
 	}
+
+	//array orders for bulk export (orders that cannot be read or have nothing to send are left out)
 	public static function create_bulk_order_export_array($orders){
 		$data = [];
 		if($orders && count($orders) > 0){
 			foreach($orders as $order){
-				$data['orders'][] = self::order_bulk_woo_to_yes(wc_get_order($order->ID));
+				$item = self::order_bulk_woo_to_yes(wc_get_order($order->ID));
+				if($item !== false) $data['orders'][] = $item;
 			}
 		}
 		return $data;
@@ -94,7 +92,7 @@ class Yespo_Order_Mapping
 			'totalCost' => sanitize_text_field($order->total),
 			'status' => self::get_order_status($order->status) ? self::get_order_status($order->status) : self::INITIALIZED,
 			'email' => (!empty($order) && !is_bool($order) && method_exists($order, 'get_billing_email') && !empty($order->get_billing_email())) ? $order->get_billing_email() : '',
-			'date' => ($order && !is_bool($order) && $order->get_meta('yespo_order_time'))? self::get_time_order_created($order->get_meta('yespo_order_time')) : (($order && !is_bool($order) && method_exists($order, 'get_date_created') && ($date_created = $order->get_date_created())) ? $date_created->format('Y-m-d\TH:i:s.uP') : null),
+			'date' => self::get_order_date($order),
 			'currency' => sanitize_text_field($order->currency),
 			'firstName' => (!empty($order) && !is_bool($order) && method_exists($order, 'get_billing_first_name') && !empty($order->get_billing_first_name())) ? sanitize_text_field($order->get_billing_first_name()) : (!empty($order) && !is_bool($order) && method_exists($order, 'get_shipping_first_name') && !empty($order->get_shipping_first_name()) ? sanitize_text_field($order->get_shipping_first_name()) : ''),
 			'lastName' => (!empty($order) && !is_bool($order) && method_exists($order, 'get_billing_last_name') && !empty($order->get_billing_last_name())) ? sanitize_text_field($order->get_billing_last_name()) : (!empty($order) && !is_bool($order) && method_exists($order, 'get_shipping_last_name') && !empty($order->get_shipping_last_name()) ? sanitize_text_field($order->get_shipping_last_name()) : ''),
@@ -239,27 +237,6 @@ class Yespo_Order_Mapping
 		}
 	}
 
-	private static function get_post_modified_gmt_formatted($order_id) {
-		global $wpdb;
-
-		$post_modified_gmt = $wpdb->get_var(
-			$wpdb->prepare(
-				"SELECT post_modified_gmt FROM {$wpdb->posts} WHERE ID = %d",
-				$order_id
-			)
-		);
-
-		if ($post_modified_gmt) {
-			try {
-				return self::get_time_order_created($post_modified_gmt);
-			} catch (Exception $e) {
-				return null;
-			}
-		}
-
-		return null;
-	}
-
 	private static function get_delivery_method( $order ) {
 		if ( ! $order instanceof WC_Order ) {
 			return '';
@@ -278,5 +255,21 @@ class Yespo_Order_Mapping
 			: '';
 	}
 
+	/**
+	 * Date of the order: the time the plugin stored when the order was placed, otherwise the creation date, otherwise the
+	 * modification date of the order (read through the WooCommerce API, so it works in both order storages).
+	 *
+	 * @param WC_Order $order Order.
+	 * @return string|null
+	 */
+	private static function get_order_date($order){
+		$order_time = $order->get_meta('yespo_order_time');
+		if($order_time) return self::get_time_order_created($order_time);
+
+		$date = $order->get_date_created();
+		if(!$date) $date = $order->get_date_modified();
+
+		return $date ? $date->format('Y-m-d\TH:i:s.uP') : null;
+	}
 
 }

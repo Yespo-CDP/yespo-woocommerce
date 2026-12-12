@@ -77,17 +77,17 @@ function yespo_error_api_key_admin_notice_function() {
 	if (isset($result) && strpos($result->code, 'Connection refused') !== false) $result->code = 0;
 	if(!empty($yespo_api_key) && $result->code === 401){
 		?>
-        <div class="notice notice-error is-dismissible">
-            <p><?php echo esc_html__("Invalid API key. Please delete the plugin and start the configuration from scratch using a valid API key. No data will be lost.", 'yespo-cdp'); ?></p>
-        </div>
-        <?php
+		<div class="notice notice-error is-dismissible">
+			<p><?php echo esc_html__("Invalid API key. Please delete the plugin and start the configuration from scratch using a valid API key. No data will be lost.", 'yespo-cdp'); ?></p>
+		</div>
+		<?php
 	}
 	if(isset($result) && $result->code === 0){
 		?>
-        <div class="notice notice-error is-dismissible">
-            <p><?php echo esc_html__('Outgoing activity on the server is blocked. Please contact your provider to resolve this issue. Data synchronization will automatically be resumed without any data loss once the issue is resolved.', 'yespo-cdp')?></p>
-        </div>
-        <?php
+		<div class="notice notice-error is-dismissible">
+			<p><?php echo esc_html__('Outgoing activity on the server is blocked. Please contact your provider to resolve this issue. Data synchronization will automatically be resumed without any data loss once the issue is resolved.', 'yespo-cdp')?></p>
+		</div>
+		<?php
 	}
 }
 add_action( 'admin_notices', 'yespo_error_api_key_admin_notice_function' );

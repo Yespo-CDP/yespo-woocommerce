@@ -116,17 +116,57 @@ class YespoExportData {
 	checkAuthorization(){
 		this.getRequest('yespo_check_api_authorization_yespo', 'yespo_check_api_authorization_yespo_nonce', this.yespoCheckApiAuthorizationYespoNonce,  (response) => {
 			response = JSON.parse(response);
-			if(response.success && response.data.auth && response.data.auth === 'success'){
+			const auth = (response.data && response.data.auth) ? response.data.auth : '';
+			if(response.success && auth === 'success'){
 				this.queueProcess(response.data.tracker, response.data.webpush);
-			} else if(response.data && response.data.auth && response.data.auth === 'incorrect') {
-				let code = 401;
-				if(parseInt(response.data.code) === 0) code = 555;
-				this.showErrorPage('', code);
+			} else if(auth === 'unavailable') {
+				// Yespo does not answer: the stored key may be fine, so there is no form
+				this.showAuthMessage(response.data.message);
 			} else {
+				// no key, key rejected (401) or the account is taken by another site: the form, with the reason if there is one
 				this.showApiKeyForm();
 				this.startExportEventListener();
+				if(auth === 'incorrect') this.showKeyFormMessage(this.error401);
+				else if(auth === 'account_taken') this.showKeyFormMessage(response.data.message);
 			}
+		}, (xhr) => {
+			this.showAuthMessage(this.getResponseMessage(xhr));
 		});
+	}
+
+	// message in the place of the key form (the form is not shown)
+	showAuthMessage(message){
+		const sectionBody = this.createElement('div', { className: 'sectionBody sectionBodyAuth' });
+		const formBlock = this.createElement('div', { className: 'formBlock' });
+		const errorBlock = this.createElement('div', { className: 'errorAPiKey' });
+		errorBlock.appendChild(this.createElement('p', {}, message));
+		formBlock.appendChild(errorBlock);
+		sectionBody.appendChild(formBlock);
+
+		const mainContainer = document.querySelector('.settingsSection');
+		if (mainContainer) {
+			mainContainer.innerHTML = '';
+			mainContainer.appendChild(sectionBody);
+		}
+	}
+
+	// message under the field of the key form
+	showKeyFormMessage(message){
+		const place = document.querySelector('.sendYespoAuthData');
+		if (!place || !message) return;
+		place.innerHTML = '';
+		const errorBlock = this.createElement('div', { className: 'errorAPiKey' });
+		errorBlock.appendChild(this.createElement('p', {}, message));
+		place.appendChild(errorBlock);
+	}
+
+	// text of an error answer of the server (JSON with a message), a general one otherwise
+	getResponseMessage(xhr){
+		try {
+			const response = JSON.parse(xhr.responseText);
+			if (response.data && response.data.message) return response.data.message;
+		} catch (error) {}
+		return this.error;
 	}
 
 	/***
@@ -855,17 +895,18 @@ class YespoExportData {
 							this.startPollingStatus500(); // start polling 500 error
 
 							//else this.showGetTrackingForm(); //show web tracking form
-						} else if(response.status && response.status === 'incorrect') {
-							let code = 401;
-							if(parseInt(response.code) === 0) code = 555;
-							this.showErrorPage('', code);
 						} else {
+							// key rejected, Yespo unavailable or the account is taken: the message of the server
 							document.querySelector('.sendYespoAuthData').innerHTML = response.message;
 							if (document.getElementById('sendYespoAuthData')) document.getElementById('sendYespoAuthData').disabled = false;
 						}
 					} catch (error) {
 						console.error('Error:', error);
 					}
+				} else {
+					// the request was refused (for example, the page is too old for its security check)
+					this.showKeyFormMessage(this.getResponseMessage(xhr));
+					if (document.getElementById('sendYespoAuthData')) document.getElementById('sendYespoAuthData').disabled = false;
 				}
 			}
 		};
@@ -895,7 +936,7 @@ class YespoExportData {
 		});
 	}
 
-	getRequest(action, nonce, nonceValue, callback) {
+	getRequest(action, nonce, nonceValue, callback, errorCallback = null) {
 		return new Promise((resolve, reject) => {
 			let xhr = new XMLHttpRequest();
 			xhr.open('GET', this.ajaxUrl + '?action=' + action + '&' + nonce + '=' + nonceValue, true);
@@ -905,6 +946,10 @@ class YespoExportData {
 					if (response) {
 						callback(response);
 					}
+					resolve();
+				} else if (xhr.readyState === 4 && errorCallback) {
+					// an error answer (for example 403) is handed to the caller that asked for it
+					errorCallback(xhr);
 					resolve();
 				}
 			};

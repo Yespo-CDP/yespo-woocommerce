@@ -22,18 +22,33 @@ class Yespo_Account
 		return Yespo_Api_Client::to_legacy_json($result);
 	}
 
-	public function get_profile_name(){
-		$result = (new Yespo_Api_Client())->request(
-			'GET',
-			self::YESPO_REMOTE_ESPUTNIK_URL,
-			null,
-			[
-				'json_log'   => true,
-				'remote_log' => true,
-			]
+	/**
+	 * Account of a key (GET /v1/account/info).
+	 *
+	 * @param string|null $api_key Key to ask with (a key that is being saved is not stored yet), null for the key of the
+	 *                             current site: a 401 to the stored key puts the site idle (see Yespo_Site_State).
+	 * @return array Result of Yespo_Api_Client::request().
+	 */
+	public function get_account_info( $api_key = null ) {
+		$args = array(
+			'timeout' => 30,
+			'headers' => array( 'Content-Type' => null ),
 		);
 
-		return Yespo_Api_Client::to_legacy_response($result, 'GET');
+		if ( null !== $api_key ) {
+			$args['options'] = array( 'yespo_api_key' => (string) $api_key );
+		} else {
+			$args['json_log']   = true;
+			$args['remote_log'] = true;
+		}
+
+		$result = ( new Yespo_Api_Client() )->request( 'GET', self::YESPO_REMOTE_ESPUTNIK_URL, null, $args );
+
+		if ( null === $api_key ) {
+			Yespo_Site_State::set_unauthorized_from( $result );
+		}
+
+		return $result;
 	}
 
 	public function add_entry_auth_log($api_key, $response){
@@ -59,37 +74,67 @@ class Yespo_Account
 
 	}
 
-	/*** set orgId value ***/
+	/**
+	 * Fetch and store the orgId of the account of the site when the site has a key and no orgId (absent or empty). The site
+	 * is registered as the holder of the account in the registry (Multisite); the caller looks at the gate again: another site
+	 * may hold the account.
+	 *
+	 * @return bool True when an orgId was stored.
+	 */
 	public function set_orgId() {
+		$options = get_option( 'yespo_options', array() );
 
-		$options = get_option('yespo_options', array());
-
-		if (!isset($options['yespo_orgId']) && isset($options['yespo_api_key'])) {
-			$response = $this->get_profile_name();
-
-			if (!empty($response)) {
-				$objResponse = json_decode($response);
-
-				if (json_last_error() === JSON_ERROR_NONE && is_object($objResponse)) {
-
-					if (isset($objResponse->orgId)) {
-						$orgId = sanitize_text_field($objResponse->orgId);
-
-						if (!empty($orgId)) {
-							$options['yespo_orgId'] = $orgId;
-
-							if (update_option('yespo_options', $options)) {
-								return true;
-							}
-						}
-					}
-
-				}
-			}
+		if ( ! is_array( $options ) || empty( $options['yespo_api_key'] ) || ! empty( $options['yespo_orgId'] ) ) {
+			return false;
 		}
-		return false;
+
+		// The key this run started with: a key saved while the request below is on its way is not touched.
+		$started_with_key = (string) $options['yespo_api_key'];
+
+		$result = $this->get_account_info();
+
+		if ( 200 !== (int) $result['code'] || ! is_array( $result['body'] ) || empty( $result['body']['orgId'] ) ) {
+			return false;
+		}
+
+		$org_id = sanitize_text_field( (string) $result['body']['orgId'] );
+
+		if ( '' === $org_id || ! yespo_update_options_key( 'yespo_orgId', $org_id, $started_with_key ) ) {
+			return false;
+		}
+
+		// A site that gets its orgId here (a 1.2.2 site, or a key saved without one) takes its account in the registry.
+		Yespo_Account_Registry::register( 0, $org_id );
+
+		return true;
 	}
 
+	/**
+	 * The site starts again with a new account (a key of another account was saved): every export run of the site that is not
+	 * completed is closed and none of them is continued. The cursors and the stored deactivation time live in yespo_options,
+	 * which the key save replaces. The one place for what has to be forgotten about the old account.
+	 *
+	 * The rows become completed with the code "reset" (the exported count stays): an unfinished row of the old account would
+	 * make the new run of the other kind wait for it, a stopped row would pause the new run and an error row would mark the
+	 * new run as failed.
+	 *
+	 * @return void
+	 */
+	public static function reset_run_state() {
+		global $wpdb;
 
+		$table = esc_sql( $wpdb->prefix . 'yespo_export_status_log' );
 
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$wpdb->query(
+			$wpdb->prepare(
+				"UPDATE %i SET status = %s, code = %s, updated_at = %s WHERE export_type IN ('users', 'orders') AND status <> %s",
+				$table,
+				'completed',
+				'reset',
+				gmdate( 'Y-m-d H:i:s' ),
+				'completed'
+			)
+		);
+	}
 }

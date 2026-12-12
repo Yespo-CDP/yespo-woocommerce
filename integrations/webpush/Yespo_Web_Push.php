@@ -19,11 +19,14 @@ class Yespo_Web_Push
 	const WEBPUSH_FORM_500 = 'yespo_webpush_form_500';
 	private $options;
 	private $cur_time;
+	// API key the options were read with: a key saved in the meantime keeps what this object has for the old one out.
+	private $started_with_key;
 
 
 	public function __construct(){
 		$this->options = get_option('yespo_options');
 		$this->cur_time = current_time('mysql', true);
+		$this->started_with_key = (is_array($this->options) && isset($this->options['yespo_api_key'])) ? (string) $this->options['yespo_api_key'] : '';
 	}
 
 	public function start(){
@@ -180,7 +183,7 @@ class Yespo_Web_Push
 		if(!$this->is_script_in_options()) {
 			if (!empty($script)) {
 				$this->options[self::WEBPUSH_OPTION_NAME] = $script;
-				$updated = update_option('yespo_options', $this->options);
+				$updated = yespo_update_options_key(self::WEBPUSH_OPTION_NAME, $script, $this->started_with_key);
 
 				if ($updated) {
 					Yespo_Logging_Remote::add_web_push_script_html_success();
@@ -242,20 +245,20 @@ class Yespo_Web_Push
 	public function add_label_400() {
 		if(!$this->get_label_400()) {
 			$this->options[self::WEBPUSH_LABEL_400] = true;
-			update_option('yespo_options', $this->options);
+			yespo_update_options_key(self::WEBPUSH_LABEL_400, true, $this->started_with_key);
 		}
 	}
 	public function add_label_500() {
 		if(!$this->get_label_500()) {
 			$this->options[self::WEBPUSH_LABEL_500] = $this->cur_time;
-			update_option('yespo_options', $this->options);
+			yespo_update_options_key(self::WEBPUSH_LABEL_500, $this->cur_time, $this->started_with_key);
 		}
 	}
 
 	public function add_form_500() {
 		if(!$this->get_form_500()) {
 			$this->options[self::WEBPUSH_FORM_500] = 1;
-			update_option('yespo_options', $this->options);
+			yespo_update_options_key(self::WEBPUSH_FORM_500, 1, $this->started_with_key);
 		}
 	}
 
@@ -276,21 +279,21 @@ class Yespo_Web_Push
 	public function remove_label_400(){
 		if (isset($this->options[self::WEBPUSH_LABEL_400])) {
 			unset($this->options[self::WEBPUSH_LABEL_400]);
-			update_option('yespo_options', $this->options);
+			yespo_remove_options_keys(self::WEBPUSH_LABEL_400, $this->started_with_key);
 		}
 	}
 
 	public function remove_label_500(){
 		if (isset($this->options[self::WEBPUSH_LABEL_500])) {
 			unset($this->options[self::WEBPUSH_LABEL_500]);
-			update_option('yespo_options', $this->options);
+			yespo_remove_options_keys(self::WEBPUSH_LABEL_500, $this->started_with_key);
 		}
 	}
 
 	public function remove_form_500(){
 		if (isset($this->options[self::WEBPUSH_FORM_500])) {
 			unset($this->options[self::WEBPUSH_FORM_500]);
-			update_option('yespo_options', $this->options);
+			yespo_remove_options_keys(self::WEBPUSH_FORM_500, $this->started_with_key);
 		}
 	}
 

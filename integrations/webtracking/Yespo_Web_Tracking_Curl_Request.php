@@ -3,6 +3,7 @@
 namespace Yespo\Integrations\Webtracking;
 
 use Exception;
+use Yespo\Integrations\Esputnik\Yespo_Site_State;
 
 class Yespo_Web_Tracking_Curl_Request
 {
@@ -45,6 +46,9 @@ class Yespo_Web_Tracking_Curl_Request
 
 			$code = wp_remote_retrieve_response_code($response);
 			$body = wp_remote_retrieve_body($response);
+
+			// The request is made with the key of the site: a rejected key puts the site idle.
+			Yespo_Site_State::set_unauthorized_from(['code' => (int) $code]);
 
 			$decoded_body = json_decode($body, true);
 

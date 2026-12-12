@@ -8,6 +8,8 @@ class Yespo_Order
 {
 	const REMOTE_ORDER_YESPO_URL = 'https://yespo.io/api/v1/orders';
 	const CUSTOM_ORDER_REQUEST = 'POST';
+	// Result of create_bulk_orders_on_yespo() when Yespo rejected the key of the site (401).
+	const RESULT_UNAUTHORIZED = 'unauthorized';
 	private $wpdb;
 	private $blog_id;
 
@@ -126,7 +128,9 @@ class Yespo_Order
 				return $orderCounter;
 
 			} else if($response === 401){
+				// The site is idle from now on (see Yespo_Send_Queue::after_request()); the run ends with the code 401.
 				(new Yespo_Export_Orders())->error_export_orders('401');
+				return self::RESULT_UNAUTHORIZED;
 			} else if(Yespo_Send_Queue::is_temporary($result)){
 				// No response (error 0), 429 or 5xx: the account waits (pause set by the send queue), the batch stays where it is.
 				return ['error'=> $response];
@@ -235,7 +239,7 @@ class Yespo_Order
 
 	/**
 	 * One send of an order (runtime, or a retry job) and what it leads to: the order is marked after a 2xx or a 400 (as in
-	 * 1.2.2), a 401 stops the export, a temporary error is left to the caller.
+	 * 1.2.2), a 401 flags the order, a temporary error is left to the caller.
 	 *
 	 * @param \WC_Order $order    Order.
 	 * @param array     $data     Mapped order.
@@ -258,7 +262,11 @@ class Yespo_Order
 				(new Yespo_Logging_Data())->create_single_contact_log($order->get_billing_email()); //add entry contact log file
 			}
 		} else if($status === Yespo_Send_Queue::UNAUTHORIZED){
-			(new Yespo_Export_Orders())->stop_export_orders();
+			// The key is rejected and the site is idle now: an order that was sent before waits as a flag until a key works
+			// (an unsent one is sent by the export). The export is not paused: it ends with its own 401 and continues later.
+			if ($order && is_a($order, 'WC_Order') && $order->get_id() && Yespo_Marks::is_order_marked($order->get_id())) {
+				Yespo_Change_Flags::set(Yespo_Send_Queue::TYPE_ORDER, $order->get_id(), 0, false);
+			}
 		} else if($status === Yespo_Send_Queue::DATA){
 			// Yespo rejected the data: it is not retried, so the flag would only make the same request again every hour.
 			Yespo_Change_Flags::clear(Yespo_Send_Queue::TYPE_ORDER, $pending_flag);

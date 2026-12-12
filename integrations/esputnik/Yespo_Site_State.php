@@ -420,6 +420,30 @@ class Yespo_Site_State
 	}
 
 	/**
+	 * A Yespo answer made with the stored key of the site: a 401 means the key is rejected, so the site is idle from now on
+	 * (stored state "unauthorized") until a key is saved or the key check of the admin page gets a 200. Nothing is stored for
+	 * any other answer. Never call it for a call made with a key that is not stored yet (the key save).
+	 *
+	 * @param array $result  Result of Yespo_Api_Client::request().
+	 * @param int   $blog_id Blog id of the site whose key made the call, 0 for the current site.
+	 * @return bool True when the answer was a 401.
+	 */
+	public static function set_unauthorized_from( $result, $blog_id = 0 ) {
+		if ( ! Yespo_Api_Client::is_unauthorized( $result ) ) {
+			return false;
+		}
+
+		// The time of the first 401 stays: the state is written once.
+		$state = self::get_state( $blog_id );
+
+		if ( ! isset( $state[ self::REASON_UNAUTHORIZED ] ) ) {
+			self::set_state( self::REASON_UNAUTHORIZED, $blog_id );
+		}
+
+		return true;
+	}
+
+	/**
 	 * @param array $state   Reason => time.
 	 * @param int   $blog_id Blog id.
 	 * @return void

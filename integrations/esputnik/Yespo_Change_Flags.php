@@ -21,8 +21,8 @@ use Yespo\Integrations\Webtracking\Yespo_Logger;
  *   "true" is left out until its mark is converted.
  * - Answer 200 deletes the flags of the sent items, but only when the value is still the one read before the send (a change
  *   that came during the send keeps its flag); items Yespo reports as failed (failedContacts, failedOrders) and every
- *   other answer except a temporary error (400, 401...) move their flag one hour ahead. A temporary error (no response,
- *   timeout, 429, 5xx) leaves the flags as they are: the pause of the account delays the next try. An item that no longer
+ *   other answer except a temporary error and a 401 (400...) move their flag one hour ahead. A temporary error (no response,
+ *   timeout, 429, 5xx) and a 401 (the site is idle until a key works) leave the flags as they are: the pause of the account delays the next try. An item that no longer
  *   exists or has nothing to send loses its flag.
  * - The runtime single sends delete the flag of the item they send in the same way.
  *
@@ -134,8 +134,8 @@ class Yespo_Change_Flags
 
 		$sent = self::send_due( Yespo_Send_Queue::TYPE_CONTACT );
 
-		// The customers batch ended with a temporary error: the orders wait for the next run.
-		if ( $queue->is_waiting() ) {
+		// The customers batch ended with a temporary error or a rejected key: the orders wait for the next run.
+		if ( $queue->is_waiting() || ! Yespo_Site_State::can_send() ) {
 			return $sent;
 		}
 
@@ -340,6 +340,11 @@ class Yespo_Change_Flags
 
 		// No answer, 429 or 5xx: the flags stay as they are, the pause of the account delays the next try.
 		if ( Yespo_Send_Queue::TEMPORARY === $outcome ) {
+			return 0;
+		}
+
+		// A rejected key leaves the flags as they are: the site is idle (see after_request()) and sends them when a key works.
+		if ( Yespo_Send_Queue::UNAUTHORIZED === $outcome ) {
 			return 0;
 		}
 

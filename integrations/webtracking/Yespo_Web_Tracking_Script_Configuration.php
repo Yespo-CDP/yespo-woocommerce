@@ -4,6 +4,7 @@ namespace Yespo\Integrations\Webtracking;
 
 use Exception;
 use Yespo\Integrations\Esputnik\Yespo_Api_Client;
+use Yespo\Integrations\Esputnik\Yespo_Site_State;
 
 class Yespo_Web_Tracking_Script_Configuration
 {
@@ -12,8 +13,14 @@ class Yespo_Web_Tracking_Script_Configuration
 	private $tracking_script_key = 'yespo_tracking_script';
 	private $simple_init = "eS('init')";
 	private $site_language;
+	// API key the object was created with: a key saved in the meantime keeps the script of the old account out.
+	private $started_with_key;
+	private $advanced_init;
+	private $advanced_pattern;
 
 	public function __construct() {
+		$options = $this->get_options();
+		$this->started_with_key = isset($options['yespo_api_key']) ? (string) $options['yespo_api_key'] : '';
 		$locale = get_locale();
 		$this->site_language = substr($locale, 0, 2);
 
@@ -132,11 +139,7 @@ class Yespo_Web_Tracking_Script_Configuration
 
 	private function update_tracking_script(string $script) {
 
-		$options = $this->get_options();
-
-		$options[$this->tracking_script_key] = $script;
-
-		return update_option($this->option_name, $options);
+		return yespo_update_options_key($this->tracking_script_key, $script, $this->started_with_key);
 	}
 
 	private function get_user_id(){
@@ -179,6 +182,9 @@ class Yespo_Web_Tracking_Script_Configuration
 	{
 		try {
 			$result = (new Yespo_Api_Client())->request('POST', self::YESPO_TOKEN_URL, $json, ['timeout' => 60]);
+
+			// A rejected key puts the site idle.
+			Yespo_Site_State::set_unauthorized_from($result);
 
 			// Without a response 1.2.2 read an empty code from the WP_Error, so the JSON is returned, not an error string.
 			return Yespo_Api_Client::to_legacy_json($result, [], false, false);

@@ -7,9 +7,12 @@ class Yespo_Cart_Event extends Yespo_Web_Tracking_Abstract
 	const CART_HASH = 'cart_hash';
 	const YESPO_OPTIONS = 'yespo_options';
 	private $options;
+	// API key the options were read with: a key saved in the meantime keeps the cart hash of the old one out.
+	private $started_with_key;
 
 	public function __construct(){
 		$this->options = get_option(self::YESPO_OPTIONS);
+		$this->started_with_key = (is_array($this->options) && isset($this->options['yespo_api_key'])) ? (string) $this->options['yespo_api_key'] : '';
 	}
 
 	// SEND DATA TO YESPO
@@ -82,8 +85,11 @@ class Yespo_Cart_Event extends Yespo_Web_Tracking_Abstract
 	}
 
 	private function update_option($cart_hash){
-		$this->options[self::CART_HASH] = sanitize_text_field($cart_hash);
-		update_option(self::YESPO_OPTIONS, $this->options);
+		$cart_hash = sanitize_text_field($cart_hash);
+		// The same hash is not written again (the cart is read on every cart request).
+		if ($this->get_option() === $cart_hash) return;
+		$this->options[self::CART_HASH] = $cart_hash;
+		yespo_update_options_key(self::CART_HASH, $cart_hash, $this->started_with_key);
 	}
 
 	public function get_option(){

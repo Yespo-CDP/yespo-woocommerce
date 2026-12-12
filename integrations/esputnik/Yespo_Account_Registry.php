@@ -12,7 +12,8 @@ use Yespo\Integrations\Webtracking\Yespo_Logger;
  * the network options table (sitemeta): the key "yespo_account_{orgId}", the value the id of the site that holds the account.
  *
  * - A site is registered by an explicit event (the plugin is activated on it; the key save and the update of the plugin
- *   register it with the same method). Nothing registers a site on its own while it runs, so a clone of a site that is
+ *   register it with the same method; a key save registers the new account before it stores the key and releases only the
+ *   account the site gave up). Nothing registers a site on its own while it runs, so a clone of a site that is
  *   deactivated or deleted does not take the account over by being copied.
  * - A site that sends checks that the row of its account points to it: a site whose account is held by another site is idle
  *   (see Yespo_Site_State). No row, or a site without an orgId, is not "taken".
@@ -92,11 +93,13 @@ class Yespo_Account_Registry
 	 * Register the site as the holder of its account. The site that holds it already keeps it; a holder that is gone,
 	 * deleted, without the plugin or with another orgId is replaced.
 	 *
-	 * @param int $blog_id Blog id, 0 for the current site.
+	 * @param int         $blog_id Blog id, 0 for the current site.
+	 * @param string|null $org_id  orgId to register the site for: a key that is being saved is not stored yet, so the site's
+	 *                             stored orgId is not the one to look at. Null reads the stored orgId of the site.
 	 * @return bool False when another site holds the account (the site is not registered), true otherwise (also without an
 	 *              orgId, and on a single site).
 	 */
-	public static function register( $blog_id = 0 ) {
+	public static function register( $blog_id = 0, $org_id = null ) {
 		global $wpdb;
 
 		$blog_id = self::resolve_blog_id( $blog_id );
@@ -105,7 +108,7 @@ class Yespo_Account_Registry
 			return true;
 		}
 
-		$org_id = Yespo_Marks::get_org_id( $blog_id );
+		$org_id = null === $org_id ? Yespo_Marks::get_org_id( $blog_id ) : (string) $org_id;
 
 		if ( '' === $org_id ) {
 			return true;
@@ -194,6 +197,36 @@ class Yespo_Account_Registry
 		}
 
 		return false === $deleted ? 0 : (int) $deleted;
+	}
+
+	/**
+	 * Release one account of a site: the row of the account is deleted only when it points to the site (a site that gave up an
+	 * account another site has taken over since does not remove the new holder's row).
+	 *
+	 * @param string $org_id  orgId of the account.
+	 * @param int    $blog_id Blog id, 0 for the current site.
+	 * @return bool True when the row was deleted.
+	 */
+	public static function release_account( $org_id, $blog_id = 0 ) {
+		global $wpdb;
+
+		$org_id  = (string) $org_id;
+		$blog_id = self::resolve_blog_id( $blog_id );
+
+		if ( ! is_multisite() || '' === $org_id ) {
+			return false;
+		}
+
+		$network_id = self::get_network_id();
+		$key        = self::get_key( $org_id );
+
+		// phpcs:ignore WordPress.DB
+		$deleted = $wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->sitemeta} WHERE site_id = %d AND meta_key = %s AND meta_value = %s", $network_id, $key, (string) $blog_id ) );
+
+		unset( self::$holders[ $org_id ] );
+		wp_cache_delete( $network_id . ':' . $key, 'site-options' );
+
+		return $deleted > 0;
 	}
 
 	/**

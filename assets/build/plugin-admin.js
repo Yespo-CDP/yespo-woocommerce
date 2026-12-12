@@ -46,9 +46,6 @@ class YespoExportData {
 		this.yespoLinkSupport = yespoVars.yespoLinkSupport;
 		this.getCurrentStatus500Nonce = yespoVars.getCurrentStatus500Nonce;
 
-		this.startExportUsersNonce = yespoVars.startExportUsersNonce;
-		this.startExportOrdersNonce = yespoVars.startExportOrdersNonce;
-
 		this.yespoGetAccountYespoNameNonce = yespoVars.yespoGetAccountYespoNameNonce;
 		this.yespoCheckApiAuthorizationYespoNonce = yespoVars.yespoCheckApiAuthorizationYespoNonce;
 		this.yespoGetUsersTotalNonce = yespoVars.yespoGetUsersTotalNonce;
@@ -56,8 +53,6 @@ class YespoExportData {
 		this.yespoGetProcessExportUsersDataToEsputnikNonce = yespoVars.yespoGetProcessExportUsersDataToEsputnikNonce;
 
 		this.yespoGetOrdersTotalNonce = yespoVars.yespoGetOrdersTotalNonce;
-		this.yespoGetOrdersTotalExportNonce = yespoVars.yespoGetOrdersTotalExportNonce;
-		this.yespoGetProcessExportOrdersDataToEsputnikNonce = yespoVars.yespoGetProcessExportOrdersDataToEsputnikNonce;
 		this.yespoStopExportDataToYespoNonce = yespoVars.yespoStopExportDataToYespoNonce;
 		this.yespoResumeExportDataNonce = yespoVars.yespoResumeExportDataNonce;
 
@@ -73,9 +68,9 @@ class YespoExportData {
 		this.eventSource = null;
 		this.percentTransfered = 0;
 
-		this.users = null;
-		this.usersExportStatus = false;
-		this.orders = null;
+		// the run of the initial export as the server reports it, and the timer of the progress polling
+		this.exportRun = null;
+		this.pollTimer = null;
 
 		this.getAccountYespoName();
 		this.checkAuthorization();
@@ -912,27 +907,23 @@ class YespoExportData {
 		};
 	}
 
+	/**
+	 * The page asks the server for the initial export: the server starts a run when one is due and answers with the current
+	 * (or the last) run; the page counts nothing and starts nothing itself.
+	 **/
 	getNumberDataExport(){
-		return Promise.all([
-			new Promise((resolve, reject) => {
-				this.getRequest('yespo_get_users_total_export', 'yespo_get_users_total_export_nonce', this.yespoGetUsersTotalExportNonce, (response) => {
-					this.users = JSON.parse(response);
-					resolve();
-				});
-			}),
-			new Promise((resolve, reject) => {
-				this.getRequest('yespo_get_orders_total_export', 'yespo_get_orders_total_export_nonce', this.yespoGetOrdersTotalExportNonce, (response) => {
-					this.orders = JSON.parse(response);
-					resolve();
-				});
-			})
-		]).then(() => {
-			this.route(this.users, this.orders);
-			this.stopExportEventListener();
-			return true;
-		}).catch((error) => {
-			console.error('Error in getNumberDataExport:', error);
-			return false;
+		return new Promise((resolve) => {
+			this.getRequest('yespo_get_users_total_export', 'yespo_get_users_total_export_nonce', this.yespoGetUsersTotalExportNonce, (response) => {
+				try {
+					this.exportRun = JSON.parse(response);
+					this.route(this.exportRun);
+					this.stopExportEventListener();
+					resolve(true);
+				} catch (error) {
+					console.error('Error in getNumberDataExport:', error);
+					resolve(false);
+				}
+			}, () => resolve(false));
 		});
 	}
 
@@ -957,20 +948,19 @@ class YespoExportData {
 		});
 	}
 
-	route(users, orders){
+	route(run){
+		this.percentTransfered = parseInt(run.percent) || 0;
 
-		let total = parseInt(users.export) + parseInt(orders.export);
-		let status = false;
-		if(users.status || orders.status) status = true;
-		if( parseInt(users.percent) < 100 ) this.percentTransfered = users.percent;
-		else if( parseInt(orders.percent) < 100 ) this.percentTransfered = orders.percent;
-		if(total > 0 && status) {
-			this.stopExportData();
-		} else if(total > 0) {
+		if(run.status === 'stopped') {
+			this.showResumeExportProgress(this.percentTransfered);
+			this.resumeExportEventListener();
+		} else if(run.status === 'active') {
 			this.startExportData();
-			if(parseInt(users.export) > 0) this.startExportUsers();
-			else if(parseInt(orders.export) > 0) this.startExportOrders();
+			this.processExport();
+		} else if(run.status === 'error') {
+			this.showErrorPage(this.percentTransfered + '%', run.code);
 		} else {
+			// no run yet, or the last run is complete: nothing to export
 			this.addSuccessMessage(this.success, true);
 		}
 	}
@@ -1074,58 +1064,6 @@ class YespoExportData {
 	}
 
 
-	/**
-	 * start export
-	 * **/
-	startExportUsers() {
-		if(this.users.export > 0) {
-			this.startExport(
-				'yespo_export_user_data_to_esputnik',
-				'users',
-				'yespo_start_export_nonce',
-				this.startExportUsersNonce
-			);
-		}
-	}
-
-	startExport(action, service, nonceName, nonceAction){
-		this.startExportChunk(action, service, nonceName, nonceAction);
-	}
-
-	startExportOrders() {
-		this.startExport(
-			'yespo_export_order_data_to_esputnik',
-			'orders',
-			'yespo_start_export_orders_nonce',
-			this.startExportOrdersNonce
-		);
-	}
-
-	startExportChunk(action, service, nonceName, nonceAction) {
-		const formData = new FormData();
-		formData.append('service', service);
-		formData.append('action', action);
-		formData.append(nonceName, nonceAction);
-
-		fetch(this.ajaxUrl, {
-			method: 'POST',
-			body: formData
-		})
-			.then(response => {
-				if (response) {
-					if(service === 'users'){
-						this.processExportUsers();
-					}
-					if(service === 'orders'){
-						this.processExportOrders();
-					}
-				} else console.error('Send error:', response.statusText);
-			})
-			.catch(error => {
-				console.error('Send error:', error);
-			});
-	}
-
 	changeConfigurationStatus(action, service, nonceName, nonceAction) {
 		const formData = new FormData();
 		formData.append('service', service);
@@ -1160,61 +1098,51 @@ class YespoExportData {
 			});
 	}
 
-	/** check and update process **/
+	/** follow the run: the bar shows the phase that is running (contacts, then orders) **/
 
-	processExportUsers() {
-		this.checkExportStatus(
+	processExport() {
+		if (this.pollTimer) clearTimeout(this.pollTimer);
+		this.pollTimer = null;
+
+		this.getProcessData(
 			'yespo_get_process_export_users_data_to_esputnik',
 			'yespo_get_process_export_users_data_to_esputnik_nonce',
 			this.yespoGetProcessExportUsersDataToEsputnikNonce,
-			'users'
-		);
-	}
+			(response) => {
+				response = JSON.parse(response);
 
-	processExportOrders() {
-		this.checkExportStatus(
-			'yespo_get_process_export_orders_data_to_esputnik',
-			'yespo_get_process_export_orders_data_to_esputnik_nonce',
-			this.yespoGetProcessExportOrdersDataToEsputnikNonce,
-			'orders'
-		);
-	}
+				if (response.status === 'active') {
+					this.completedContactsPolls = 0;
 
-	checkExportStatus(action, nonce, nonceValue, way) {
-		this.getProcessData(action, nonce, nonceValue,(response) => {
-			response = JSON.parse(response);
-			if (response.exported !== null && response.exported >= 0) {
-				this.updateProgress(Math.floor( (response.exported / response.total) * 100), 'export');
+					if (response.code && parseInt(response.code) === 0) {
+						// Yespo does not answer: the export waits and goes on by itself
+						if (document.querySelector('.processPercent')) response.percent = document.querySelector('.processPercent').innerText;
+						if (!document.querySelector('.messageIconError')) this.showErrorPage(response.percent, '555');
+					} else if (document.querySelector('.messageIconError')) {
+						// the export goes on again: the progress is drawn again
+						this.getNumberDataExport();
+						return;
+					} else {
+						this.updateProgress(response.percent, 'export');
+					}
+
+					this.pollTimer = setTimeout(() => this.processExport(), 5000);
+				} else if (response.status === 'error') {
+					if (document.querySelector('.processPercent')) response.percent = document.querySelector('.processPercent').innerText;
+					this.showErrorPage(response.percent, response.code);
+				} else if (response.status === 'completed') {
+					// Between the end of the contacts and the row of the orders the answer is completed in the phase contacts, as it
+					// is when the run ends without orders: ask a few more times before the page finishes.
+					if (response.phase === 'contacts' && (this.completedContactsPolls = (this.completedContactsPolls || 0) + 1) <= 3) {
+						this.pollTimer = setTimeout(() => this.processExport(), 5000);
+						return;
+					}
+
+					this.completedContactsPolls = 0;
+					this.updateProgress(100, 'export');
+				}
 			}
-
-
-			if( response.percent === 100 && way === 'users' && response.status === 'completed'){
-				this.startExportOrders();
-			} else if(response.percent === 100 && way === 'orders' && response.status === 'completed') this.updateProgress(100);
-
-			if(response.code && parseInt(response.code) === 0){
-
-				if(document.querySelector('.processPercent')) response.percent = document.querySelector('.processPercent').innerText;
-				if(!document.querySelector('.messageIconError')) this.showErrorPage(response.percent, '555');
-				setTimeout(() => {
-					if(way === 'users') this.processExportUsers();
-					if(way === 'orders') this.processExportOrders();
-				}, 5000);
-
-			} else if (response.exported !== response.total && response.status === 'active') {
-				this.exportStatus = true;
-				if(document.querySelector('.messageIconError')) this.resumeExportData();
-				setTimeout(() => {
-					if(way === 'users') this.processExportUsers();
-					if(way === 'orders') this.processExportOrders();
-				}, 5000);
-			} else if(response.status === 'error'){
-				if(document.querySelector('.processPercent')) response.percent = document.querySelector('.processPercent').innerText;
-				this.showErrorPage(response.percent, response.code);
-			} else {
-				this.usersExportStatus = false;
-			}
-		});
+		);
 	}
 
 	getProcessData(action, nonce, nonceValue, callback){

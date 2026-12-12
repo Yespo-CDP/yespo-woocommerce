@@ -20,6 +20,13 @@ class Yespo_Contact
 	const RESULT_TEMPORARY = 'temporary';
 	// Result of export_bulk_users() when Yespo rejected the key of the site (401).
 	const RESULT_UNAUTHORIZED = 'unauthorized';
+	// Result of export_bulk_users() when Yespo took the batch (200 with an asyncSessionId); the contacts it accepted are marked.
+	const RESULT_SENT = 'sent';
+	// Result of export_bulk_users() when the batch was answered but not taken (400, other non-success answers, 200 without an
+	// asyncSessionId, marks not written): nothing is marked.
+	const RESULT_DATA = 'data';
+	// Result of export_bulk_users() when nothing was sent (the site cannot send, no contacts to send).
+	const RESULT_REFUSED = 'refused';
 	private $wpdb;
 	private $table_yespo_removed;
 	private $blog_id;
@@ -46,29 +53,60 @@ class Yespo_Contact
 		return $this->process_on_yespo(Yespo_Contact_Mapping::update_woo_to_yes($request, $user->ID), 'update', $user->ID);
 	}
 
-	//method export bulk
+	/**
+	 * One batch of the initial export (POST /v1/contacts). After a 200 with an asyncSessionId the contacts of the batch are
+	 * marked as sent, except those that Yespo lists in failedContacts; the "change not sent" flags are cleared only for the
+	 * marked ones. The status of the import (importstatus) is not read, the session id is kept in the export queue table.
+	 *
+	 * @param array $data   Request body.
+	 * @param int   $offset Id of the last customer of the batch (for the logs).
+	 * @return array result: an outcome constant of this class; session: asyncSessionId of a taken batch; marked: contacts marked.
+	 */
 	public function export_bulk_users($data, $offset = 1){
-		if(!empty($data)){
+		$batch = ['result' => self::RESULT_REFUSED, 'session' => '', 'marked' => 0];
 
-			$pending_flags = Yespo_Change_Flags::read(Yespo_Send_Queue::TYPE_CONTACT, isset($data['contacts']) ? array_column($data['contacts'], 'externalCustomerId') : []);
+		if(empty($data['contacts'])) return $batch;
 
-			$response = $this->process_on_yespo($data, 'bulk', null, null, false, $offset);
-			if($response === self::RESULT_TEMPORARY || $response === self::RESULT_UNAUTHORIZED) return $response;
-			if($response === 0) {
-				(new Yespo_Export_Users())->error_export_users('555');
-				return 'blocked';
-			}
-			else if($response == 400 || $response == 429 || $response == 500) return $response;
+		$ids = array_values(array_unique(array_map('intval', array_column($data['contacts'], 'externalCustomerId'))));
+		$pending_flags = Yespo_Change_Flags::read(Yespo_Send_Queue::TYPE_CONTACT, $ids);
 
-			if($response) $response = json_decode($response, true);
+		$response = $this->process_on_yespo($data, 'bulk', null, null, false, $offset);
 
-			if(isset($response["asyncSessionId"])){
-				Yespo_Change_Flags::clear(Yespo_Send_Queue::TYPE_CONTACT, $pending_flags);
-				(new Yespo_Export_Users())->add_entry_yespo_queue($response["asyncSessionId"]);
-
-				return $response["asyncSessionId"];
-			}
+		if($response === self::RESULT_TEMPORARY || $response === self::RESULT_UNAUTHORIZED){
+			$batch['result'] = $response;
+			return $batch;
 		}
+
+		// A refusal of the site (it cannot send) comes as a message: nothing was sent.
+		if(!is_array($response)) return $batch;
+
+		$taken = Yespo_Send_Queue::classify($response) === Yespo_Send_Queue::SENT;
+		$session = ($taken && isset($response['body']) && is_array($response['body']) && !empty($response['body']['asyncSessionId'])) ? sanitize_text_field((string) $response['body']['asyncSessionId']) : '';
+
+		if($session === ''){
+			$batch['result'] = self::RESULT_DATA;
+			if($taken) Yespo_Site_State::log_not_sent('bulk contacts', 'the answer has no asyncSessionId, the batch is not marked', 'last customer ' . intval($offset));
+			return $batch;
+		}
+
+		$done = array_values(array_diff($ids, Yespo_Api_Client::failed_contact_ids($response, $data)));
+
+		(new Yespo_Export_Users())->add_entry_yespo_queue($session);
+
+		if(!empty($done)){
+			if(!Yespo_Marks::mark_contacts($done)){
+				$batch['result'] = self::RESULT_DATA;
+				Yespo_Site_State::log_not_sent('bulk contacts', 'the marks of the batch were not written', 'last customer ' . intval($offset));
+				return $batch;
+			}
+			Yespo_Change_Flags::clear(Yespo_Send_Queue::TYPE_CONTACT, array_intersect_key($pending_flags, array_flip($done)));
+		}
+
+		$batch['result'] = self::RESULT_SENT;
+		$batch['session'] = $session;
+		$batch['marked'] = count($done);
+
+		return $batch;
 	}
 
 	public function remove_user_phone_on_yespo($email){
@@ -134,7 +172,8 @@ class Yespo_Contact
 			if (Yespo_Send_Queue::is_temporary($result)) return self::RESULT_TEMPORARY;
 			// The site is idle from now on (see Yespo_Send_Queue::after_request()); the export ends its run with the code 401.
 			if (Yespo_Api_Client::is_unauthorized($result)) return self::RESULT_UNAUTHORIZED;
-			return Yespo_Api_Client::to_legacy_response($result, $request, 'users');
+			// The caller (export_bulk_users()) reads the whole answer.
+			return $result;
 		} else {
 			if ($operation === 'update' && $wc_id !== null) return $this->update_on_yespo_runtime($data, $wc_id);
 			if ($operation === 'clean') $url = self::REMOTE_CONTACTS_ESPUTNIK_URL;

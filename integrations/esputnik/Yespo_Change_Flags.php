@@ -357,9 +357,9 @@ class Yespo_Change_Flags
 		$failed = array();
 
 		if ( Yespo_Send_Queue::TYPE_CONTACT === $type ) {
-			foreach ( Yespo_Api_Client::failed_contacts( $result, $payload ) as $contact ) {
-				if ( isset( $contact['externalCustomerId'], $items[ (int) $contact['externalCustomerId'] ] ) ) {
-					$failed[ (int) $contact['externalCustomerId'] ] = $items[ (int) $contact['externalCustomerId'] ];
+			foreach ( Yespo_Api_Client::failed_contact_ids( $result, $payload ) as $user_id ) {
+				if ( isset( $items[ $user_id ] ) ) {
+					$failed[ $user_id ] = $items[ $user_id ];
 				}
 			}
 		} else {

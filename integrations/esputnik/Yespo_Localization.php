@@ -38,8 +38,6 @@ class Yespo_Localization
 			'yespoLinkText' => esc_html__( 'link', 'yespo-cdp' ),
 			'yespoApiKey' => esc_js(__( 'API Key', 'yespo-cdp' )),
 			'synchronize' =>  esc_js(__('Synchronize', 'yespo-cdp')),
-			'startExportUsersNonce' => wp_create_nonce('yespo_export_user_data_to_esputnik'),
-			'startExportOrdersNonce' => wp_create_nonce('yespo_export_order_data_to_esputnik'),
 
 			'getScriptButtonText' => esc_html__( 'Configure Web Tracking', 'yespo-cdp' ),
 			'getScriptSpanText' => esc_html__( 'General script will be added to the website and web tracking events will be configured', 'yespo-cdp' ),
@@ -70,8 +68,6 @@ class Yespo_Localization
 			'yespoGetProcessExportUsersDataToEsputnikNonce' => wp_create_nonce('yespo_get_process_export_users_data_to_esputnik'),
 
 			'yespoGetOrdersTotalNonce' => wp_create_nonce('get_orders_total'),
-			'yespoGetOrdersTotalExportNonce' => wp_create_nonce('yespo_get_orders_total_export'),
-			'yespoGetProcessExportOrdersDataToEsputnikNonce' => wp_create_nonce('yespo_get_process_export_orders_data_to_esputnik'),
 			'yespoStopExportDataToYespoNonce' => wp_create_nonce('yespo_stop_export_data_to_yespo'),
 			'yespoResumeExportDataNonce' => wp_create_nonce('yespo_resume_export_data')
 

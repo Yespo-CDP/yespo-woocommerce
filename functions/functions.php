@@ -619,8 +619,13 @@ function yespo_get_process_export_users_function(){
 }
 add_action('wp_ajax_yespo_get_process_export_users_data_to_esputnik', 'yespo_get_process_export_users_function');
 
-/** remove woocommerce user **/
+/** remove woocommerce user (single site) **/
 function yespo_delete_woocommerce_user_function( $user_id ) {
+	// In a network this hook only removes the user from one site (Remove, or wp_delete_user()): nothing is sent. The deletion
+	// of the user from the network is handled by yespo_network_delete_user_function().
+	if ( is_multisite() ) {
+		return;
+	}
 	$user = get_userdata($user_id);
 	if($user && $user->user_email){
 		(new Yespo\Integrations\Esputnik\Yespo_Contact())->add_entry_removed_user($user->user_email);
@@ -632,30 +637,43 @@ function yespo_delete_woocommerce_user_function( $user_id ) {
 }
 add_action( 'delete_user', 'yespo_delete_woocommerce_user_function');
 
-/*** Remove personal data from Yespo after erase personal data ***/
+/*** A user is deleted from the network (fires before anything is removed): a restorable delete is recorded for every site
+ * where the customer has a valid contact mark, and sent by the export cron of that site ***/
+function yespo_network_delete_user_function( $user_id, $user = null ) {
+	if ( ! $user instanceof WP_User ) {
+		$user = get_userdata( $user_id );
+	}
+	$email = ( $user && $user->user_email ) ? $user->user_email : '';
+
+	foreach ( \Yespo\Integrations\Esputnik\Yespo_Marks::get_valid_mark_sites( $user_id ) as $blog_id ) {
+		\Yespo\Integrations\Esputnik\Yespo_Contact::add_pending_delete( $user_id, $blog_id, \Yespo\Integrations\Esputnik\Yespo_Contact::DELETE_ACTION, $email );
+	}
+}
+add_action( 'wpmu_delete_user', 'yespo_network_delete_user_function', 10, 2 );
+
+/*** Remove personal data from Yespo after erase personal data: recorded for the account of the current site (also when the
+ * site cannot send now) and sent by its export cron ***/
 function yespo_clean_user_data_after_data_erased_function( $erased ){
-	if ( ! \Yespo\Integrations\Esputnik\Yespo_Site_State::gate( 'personal data erased' ) ) {
+	if ( ! is_numeric( $erased ) || $erased <= 0 ) {
 		return;
 	}
-	if ( is_numeric( $erased ) && $erased > 0 ){
-		$order = get_post( $erased );
-		if ( $order && $order instanceof WP_Post ){
-			if (filter_var($order->post_title, FILTER_VALIDATE_EMAIL)){
-				$email = $order->post_title;
-				if($email) $user = get_user_by('email', $email);
-			}
-			else {
-				$user = get_user_by( 'login', $order->post_title );
-				if($user) $email = $user->user_email;
-			}
+	$order = get_post( $erased );
+	if ( ! $order || ! $order instanceof WP_Post ) {
+		return;
+	}
 
-			if($user && $user->ID){
-				(new \Yespo\Integrations\Esputnik\Yespo_Logging_Data())->create(
-					$user->ID,
-					'delete');
-			}
+	if ( filter_var( $order->post_title, FILTER_VALIDATE_EMAIL ) ) {
+		$user = get_user_by( 'email', $order->post_title );
+	} else {
+		$user = get_user_by( 'login', $order->post_title );
+	}
 
-		}
+	if ( $user && $user->ID ) {
+		\Yespo\Integrations\Esputnik\Yespo_Contact::add_pending_delete(
+			$user->ID,
+			get_current_blog_id(),
+			\Yespo\Integrations\Esputnik\Yespo_Contact::ERASE_ACTION
+		);
 	}
 }
 add_action( 'wp_privacy_personal_data_erased', 'yespo_clean_user_data_after_data_erased_function', 10, 1 );
@@ -755,6 +773,8 @@ function yespo_export_data_cron_function(){
 		return;
 	}
 	set_time_limit(60);
+	// The moment the time limit of this run ends at: the sends that follow stop before it (set_time_limit() counts from now).
+	$limit_ends = microtime(true) + 60;
 	// A site that has just got its orgId may find its account held by another site of the network: it is idle from now on.
 	if ((new \Yespo\Integrations\Esputnik\Yespo_Account())->set_orgId() && !\Yespo\Integrations\Esputnik\Yespo_Site_State::gate('export cron')) { //set orgId value
 		\Yespo\Integrations\Esputnik\Yespo_Act_Deact_Export::drop_deactivation_time_if_taken();
@@ -766,8 +786,10 @@ function yespo_export_data_cron_function(){
 	if (!\Yespo\Integrations\Esputnik\Yespo_Migration::is_pending()) {
 		\Yespo\Integrations\Esputnik\Yespo_Export_Run::tick(); //the initial export: continue the run or start one
 	}
-	(new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->schedule_export_orders();
-	(new \Yespo\Integrations\Esputnik\Yespo_Contact())->remove_user_after_erase();
+	// Orders first (the common, time-sensitive send): the window ends at least 20 s before the end of the run, which is the time the
+	// pending deletes that follow are given (they are rare and wait in the table until a run has time).
+	(new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->schedule_export_orders($limit_ends);
+	(new \Yespo\Integrations\Esputnik\Yespo_Contact())->send_pending_deletes($limit_ends); //deletes and erasures recorded for the account
 	//(new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->check_script_code_cron();
 	(new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->check_exist_label_500();
 	(new \Yespo\Integrations\Webpush\Yespo_Web_Push())->check_exist_label_500();

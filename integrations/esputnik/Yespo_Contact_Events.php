@@ -23,7 +23,9 @@ namespace Yespo\Integrations\Esputnik;
  * what does not fit is flagged ("change not sent") for the sites that have the customer marked, the rest is left to the
  * initial export. Cron, Action Scheduler and WP-CLI requests have nobody waiting and are not limited.
  *
- * Data: a customer in a request is sent at most once per account. Not here: deletion and erasure, order events.
+ * Data: a customer in a request is sent at most once per account. A customer that WooCommerce's personal data eraser saved
+ * in the request is not sent to any account (the eraser outside the admin AJAX request is caught by its filter). Not here:
+ * deletion and erasure, order events.
  *
  * The class has no constructor: Initialize may instantiate it on every request.
  */
@@ -66,6 +68,13 @@ class Yespo_Contact_Events
 	 * @var array
 	 */
 	private static $activity = array();
+
+	/**
+	 * Customers that WooCommerce's personal data eraser saved in this request (id => true).
+	 *
+	 * @var array
+	 */
+	private static $erased = array();
 
 	/**
 	 * The sender is hooked to "shutdown".
@@ -111,6 +120,7 @@ class Yespo_Contact_Events
 		add_action( 'wp_login', array( __CLASS__, 'on_login' ), 10, 2 );
 		add_action( 'after_password_reset', array( __CLASS__, 'on_password_reset' ), 10, 1 );
 		add_action( 'woocommerce_add_to_cart', array( __CLASS__, 'on_add_to_cart' ), 10, 0 );
+		add_filter( 'woocommerce_privacy_erase_personal_data_customer', array( __CLASS__, 'on_customer_erased' ), 10, 2 );
 	}
 
 	/**
@@ -206,6 +216,25 @@ class Yespo_Contact_Events
 	}
 
 	/**
+	 * The customer eraser of WooCommerce has saved the customer. The filter value is returned as it is.
+	 *
+	 * @param mixed $response Response of the eraser.
+	 * @param mixed $customer The customer (WC_Customer).
+	 * @return mixed
+	 */
+	public static function on_customer_erased( $response, $customer = null ) {
+		if ( is_object( $customer ) && is_callable( array( $customer, 'get_id' ) ) ) {
+			$user_id = absint( $customer->get_id() );
+
+			if ( $user_id ) {
+				self::$erased[ $user_id ] = true;
+			}
+		}
+
+		return $response;
+	}
+
+	/**
 	 * The sender of the request. Called by "shutdown"; also callable by hand (WP-CLI scripts that end without it).
 	 *
 	 * @return void
@@ -222,6 +251,13 @@ class Yespo_Contact_Events
 		self::$changed  = array();
 		self::$created  = array();
 		self::$activity = array();
+
+		// An erased customer is sent nowhere (before the per-request limit counts customers).
+		if ( ! empty( self::$erased ) ) {
+			$changed  = array_diff_key( $changed, self::$erased );
+			$created  = array_diff_key( $created, self::$erased );
+			$activity = array_diff_key( $activity, self::$erased );
+		}
 
 		$user_ids = array_unique( array_merge( array_keys( $changed ), array_keys( $created ), array_keys( $activity ) ) );
 

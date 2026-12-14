@@ -15,6 +15,9 @@ use Yespo\Integrations\Webtracking\Yespo_Logging_Remote;
  *   type, item id. The job lives in the store of the site the request came from (a job is run by the runner of the site
  *   that owns the store), the payload is built from fresh data when the job runs. The attempt number is kept in a site
  *   option of that site, outside the job arguments, so that arguments identify the item only.
+ * - The job remembers the orgId of the account it was scheduled for (in the attempt option). A job that runs after the site
+ *   got a key of another account is dropped without a request and without a flag. A job scheduled without an orgId runs as
+ *   before.
  * - 6 retries; after the 6th failure the item is given up (local log).
  *
  * The class has no constructor: Initialize may instantiate it on every request.
@@ -103,6 +106,15 @@ class Yespo_Send_Queue
 	 */
 	public static function set_waiting_until( $until ) {
 		self::$waiting_until = (float) $until;
+	}
+
+	/**
+	 * The site starts with a new account: the pause belongs to the old one and is dropped. Called on the current site.
+	 *
+	 * @return void
+	 */
+	public static function clear_pause() {
+		delete_option( self::PAUSE_OPTION );
 	}
 
 	/**
@@ -301,6 +313,14 @@ class Yespo_Send_Queue
 		$attempt = $state['attempt'];
 		$failure = $state['failure'];
 
+		// A job of the account the site had before (a key of another account was saved since): nothing is sent for it and the
+		// item is not flagged, the site sends its items to the new account by the export.
+		if ( $this->is_stale( $blog_id, $state['org'] ) ) {
+			$this->forget_attempt( $blog_id, $type, $item_id );
+			$this->log( 'RETRY DROPPED', $type . ' ' . $item_id . ' of site ' . $blog_id . ': the site has another account now' );
+			return;
+		}
+
 		$outcome = Yespo_Site_State::run_for_site(
 			$blog_id,
 			function () use ( $type, $item_id, $failure ) {
@@ -445,6 +465,8 @@ class Yespo_Send_Queue
 			return false;
 		}
 
+		// The account of the target, read before the switch to the site that owns the store.
+		$org_id   = Yespo_Marks::get_org_id( $blog_id );
 		$origin   = Yespo_Site_State::get_origin_blog_id();
 		$switched = is_multisite() && (int) get_current_blog_id() !== $origin;
 
@@ -459,11 +481,13 @@ class Yespo_Send_Queue
 				return true;
 			}
 
-			update_option(
-				$this->get_attempt_option_name( $blog_id, $type, $item_id ),
-				array( 'attempt' => (int) $attempt, 'failure' => $failure ),
-				false
-			);
+			$state = array( 'attempt' => (int) $attempt, 'failure' => $failure );
+
+			if ( '' !== $org_id ) {
+				$state['org'] = $org_id;
+			}
+
+			update_option( $this->get_attempt_option_name( $blog_id, $type, $item_id ), $state, false );
 
 			return 0 !== (int) as_schedule_single_action( (int) $when, self::HOOK, $args, self::GROUP );
 		} finally {
@@ -520,7 +544,7 @@ class Yespo_Send_Queue
 	 * @param int    $blog_id Target blog id.
 	 * @param string $type    TYPE_CONTACT or TYPE_ORDER.
 	 * @param int    $item_id User id or order id.
-	 * @return array attempt (int, 1 when unknown) and failure (array).
+	 * @return array attempt (int, 1 when unknown), failure (array) and org (orgId the job was scheduled for, empty when unknown).
 	 */
 	private function get_attempt_state( $blog_id, $type, $item_id ) {
 		$state = get_option( $this->get_attempt_option_name( $blog_id, $type, $item_id ) );
@@ -528,7 +552,26 @@ class Yespo_Send_Queue
 		return array(
 			'attempt' => ( is_array( $state ) && isset( $state['attempt'] ) ) ? max( 1, (int) $state['attempt'] ) : 1,
 			'failure' => ( is_array( $state ) && ! empty( $state['failure'] ) && is_array( $state['failure'] ) ) ? $state['failure'] : array(),
+			'org'     => ( is_array( $state ) && ! empty( $state['org'] ) ) ? (string) $state['org'] : '',
 		);
+	}
+
+	/**
+	 * The site has another account than the one the job was scheduled for. A job without a stored orgId, or a site without
+	 * an orgId now, is not stale (it runs as before).
+	 *
+	 * @param int    $blog_id Target blog id.
+	 * @param string $org_id  orgId stored with the job.
+	 * @return bool
+	 */
+	private function is_stale( $blog_id, $org_id ) {
+		if ( '' === $org_id ) {
+			return false;
+		}
+
+		$current = Yespo_Marks::get_org_id( $blog_id );
+
+		return '' !== $current && $current !== $org_id;
 	}
 
 	/**

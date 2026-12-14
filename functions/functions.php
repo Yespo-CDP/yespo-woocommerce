@@ -162,7 +162,6 @@ function yespo_check_api_authorization_function(){
 		\Yespo\Integrations\Esputnik\Yespo_Site_State::clear_state(array(\Yespo\Integrations\Esputnik\Yespo_Site_State::REASON_UNAUTHORIZED));
 
 		$can_send = \Yespo\Integrations\Esputnik\Yespo_Site_State::gate('key check');
-		if ($can_send && !\Yespo\Integrations\Esputnik\Yespo_Migration::is_pending()) (new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->start_unexported_orders_because_errors(); // the export waits while the site is migrated
 
 		/* webtracking */
 		$is_webtracking = (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->is_script_in_options();
@@ -815,7 +814,6 @@ function yespo_export_data_cron_function(){
 	\Yespo\Integrations\Esputnik\Yespo_Change_Flags::hand_over(); //send the due "change not sent" flags in bulk
 	// While the data of the site is migrated after an update only the export waits; the runtime sends below go on.
 	if (!\Yespo\Integrations\Esputnik\Yespo_Migration::is_pending()) {
-		(new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->start_unexported_orders_because_errors();
 		\Yespo\Integrations\Esputnik\Yespo_Export_Run::tick(); //the initial export: continue the run or start one
 	}
 	(new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->schedule_export_orders();

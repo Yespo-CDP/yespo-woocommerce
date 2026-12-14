@@ -87,23 +87,23 @@ class Yespo_Order_Mapping
 
 	private static function order_transformation_to_array($order){
 		return [
-			'externalOrderId' => sanitize_text_field($order->ID),
+			'externalOrderId' => sanitize_text_field($order->get_id()),
 			'externalCustomerId' => !empty($order) && !is_bool($order)? $order->get_user_id() : '',
-			'totalCost' => sanitize_text_field($order->total),
-			'status' => self::get_order_status($order->status) ? self::get_order_status($order->status) : self::INITIALIZED,
+			'totalCost' => sanitize_text_field($order->get_total()),
+			'status' => self::get_order_status($order->get_status()) ? self::get_order_status($order->get_status()) : self::INITIALIZED,
 			'email' => (!empty($order) && !is_bool($order) && method_exists($order, 'get_billing_email') && !empty($order->get_billing_email())) ? $order->get_billing_email() : '',
 			'date' => self::get_order_date($order),
-			'currency' => sanitize_text_field($order->currency),
+			'currency' => sanitize_text_field($order->get_currency()),
 			'firstName' => (!empty($order) && !is_bool($order) && method_exists($order, 'get_billing_first_name') && !empty($order->get_billing_first_name())) ? sanitize_text_field($order->get_billing_first_name()) : (!empty($order) && !is_bool($order) && method_exists($order, 'get_shipping_first_name') && !empty($order->get_shipping_first_name()) ? sanitize_text_field($order->get_shipping_first_name()) : ''),
 			'lastName' => (!empty($order) && !is_bool($order) && method_exists($order, 'get_billing_last_name') && !empty($order->get_billing_last_name())) ? sanitize_text_field($order->get_billing_last_name()) : (!empty($order) && !is_bool($order) && method_exists($order, 'get_shipping_last_name') && !empty($order->get_shipping_last_name()) ? sanitize_text_field($order->get_shipping_last_name()) : ''),
 			'deliveryAddress' => self::get_delivery_address($order, 'shipping') ? sanitize_text_field(self::get_delivery_address($order, 'shipping')) : ( self::get_delivery_address($order, 'billing') ? sanitize_text_field(self::get_delivery_address($order, 'billing')) : ''),
 			'deliveryMethod' => self::get_delivery_method($order),
 			'phone' => self::get_phone_number($order),
-			'shipping' => ($order->shipping_total) ? $order->shipping_total : '',
-			'discount' => ($order->discount) ? $order->discount : '',
-			'taxes' => !empty($order->total_tax) ? $order->total_tax : ((!empty($order->discount_tax)) ? $order->discount_tax : ((!empty($order->cart_tax)) ? $order->cart_tax : ((!empty($order->shipping_tax)) ? $order->shipping_tax : ''))),
-			'source' => ($order->created_via) ? $order->created_via : '',
-			'paymentMethod' => ($order->payment_method) ? $order->payment_method : '',
+			'shipping' => ($order->get_shipping_total()) ? $order->get_shipping_total() : '',
+			'discount' => ($order->get_discount_total()) ? $order->get_discount_total() : '',
+			'taxes' => ($order->get_total_tax()) ? $order->get_total_tax() : '',
+			'source' => ($order->get_created_via()) ? $order->get_created_via() : '',
+			'paymentMethod' => ($order->get_payment_method()) ? $order->get_payment_method() : '',
 			'country_id' => (!empty($order) && !is_bool($order) && method_exists($order, 'get_billing_country') && !empty($order->get_billing_country())) ? $order->get_billing_country() : (!empty($order) && !is_bool($order) && method_exists($order, 'get_shipping_country') && !empty($order->get_shipping_country()) ? $order->get_shipping_country() : ''),
 			'additionalInfo' => (!empty($order) && !is_bool($order) && method_exists($order, 'get_customer_note') && !empty($order->get_customer_note()))? $order->get_customer_note():''
 		];
@@ -211,7 +211,7 @@ class Yespo_Order_Mapping
 	private static function get_phone_number($order){
 		$phone = (!empty($order) && !is_bool($order) && method_exists($order, 'get_billing_phone') && !empty($order->get_billing_phone())) ? $order->get_billing_phone() : (!empty($order) && !is_bool($order) && method_exists($order, 'get_shipping_phone') && !empty($order->get_shipping_phone()) ? $order->get_shipping_phone() : '');
 		if(!empty($phone)){
-			$validated_phone = self::phone_validation(trim(sanitize_text_field($phone)));
+			$validated_phone = self::phone_validation(trim(sanitize_text_field($phone), " \n\r\t\v\x00"));
 			if($validated_phone) return $validated_phone;
 		}
 		return '';

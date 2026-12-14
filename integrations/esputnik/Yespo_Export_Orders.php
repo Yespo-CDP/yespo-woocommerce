@@ -38,32 +38,41 @@ class Yespo_Export_Orders
 		$this->started_with_key = (is_array($options) && isset($options['yespo_api_key'])) ? (string) $options['yespo_api_key'] : '';
 	}
 
+	/**
+	 * Add the orders row of the run: the total is the number of orders the selection finds now (the cursor is read at the same
+	 * moment). When there is nothing to send, or WooCommerce is not loaded, the phase ends at once: a completed row with the
+	 * total 0 (the progress shows 100). Rows of the export queue table that version 1.2.2 left open are closed here, they have
+	 * no use any more.
+	 *
+	 * @param string $row_status active, or stopped when the run is paused at the switch from the contacts (a phase with nothing
+	 *                           to send is completed all the same).
+	 * @return bool True when the row was added, false when it was not (an orders row is active already, or the insert failed).
+	 */
 	public function add_orders_export_task($row_status = 'active'){
-		$status = $this->get_order_export_status_processed('active');
-		if(empty($status)){
-			$data = [
-				'export_type' => 'orders',
-				'total' => intval( $this->get_bulk_export_orders_count() ),
-				'exported' => 0,
-				'status' => $row_status === 'stopped' ? 'stopped' : 'active'
-			];
-			if($data['total'] > 0) {
-				$result = $this->insert_export_orders_data($data);
+		$this->close_stale_queue_items();
 
-				if ($result !== false) return true;
-				else return false;
-			}
-		}
-		else return false;
+		$status = $this->get_order_export_status_processed('active');
+		if(!empty($status)) return false;
+
+		$total = class_exists('WooCommerce') ? intval( $this->count_unexported() ) : 0;
+		$data = [
+			'export_type' => 'orders',
+			'total' => $total,
+			'exported' => 0,
+			'status' => $total < 1 ? 'completed' : ($row_status === 'stopped' ? 'stopped' : 'active')
+		];
+
+		return $this->insert_export_orders_data($data) === true;
 	}
 
+	/**
+	 * Real-time orders export: the orders changed in the window of the last minutes are sent one by one.
+	 */
 	public function schedule_export_orders(){
 
 		if (!$this->is_woocommerce_loaded('schedule orders export')) return;
 
 		$orders = $this->get_latest_orders();
-		$status = $this->get_order_export_status_processed('error');
-		$this->update_after_activation();
 
 		if (count($orders) > 0) {
 			// While the account waits after a temporary error, create_order_on_yespo() queues the order instead of sending it.
@@ -75,22 +84,20 @@ class Yespo_Export_Orders
 					}
 				}
 			}
-		} else if(!$this->is_account_waiting()) {
-			if(!empty($status) && $status->status == 'error') {
-				// An export stopped by a temporary error (no response, 429, 5xx) goes on when the pause is over.
-				if ($this->is_temporary_code($status->code)) {
-					$this->update_table_data($status->id, intval($status->exported), 'active', '200');
-				}
-			} else {
-				$status = $this->get_order_export_status();
-				if (!empty($status) && ($status->status === 'completed' || $this->get_export_orders_count() < 1) && $status->code === null) {
-					$this->update_table_data($status->id, intval($status->total), 'completed');
-				}
-			}
 		}
 
 	}
 
+	/**
+	 * One step of the orders phase of the run (the cron): up to 3 batches of 1000 orders or 7.5 seconds.
+	 *
+	 * The orders are taken by the cursor (the last order id of the batch), never by the count. A batch that Yespo took (200) or
+	 * answered with a data error (400, other 4xx), and a batch the order builder left out completely, moves the cursor on; a
+	 * temporary error or a refusal of the site leaves the cursor, the counters and the row as they are for the next step; a
+	 * rejected key ends the step with the code 401. An order that is selected but cannot be built (no email, no customer, no
+	 * valid phone) is not sent and not marked: it is counted as processed and found again by the next run.
+	 * The pass is complete when the selection has nothing after the cursor.
+	 */
 	public function start_bulk_export_orders(){
 		if (!$this->is_woocommerce_loaded('bulk orders export')) return;
 
@@ -102,106 +109,85 @@ class Yespo_Export_Orders
 
 		$status = $this->get_order_export_status_processed('active');
 
-		if(!empty($status) && $status->status == 'active' && !$this->check_queue_items_for_session() && !$this->is_account_waiting()){
-			$startTime = microtime(true);
-			$total = intval($status->total);
-			$exported = intval($status->exported);
-			$current_status = $status->status;
-			$live_exported = 0;
-			$code = $status->code;
-			$export_quantity = 0;
-			$unauthorized = false;
+		// The account waits after a temporary error (see Yespo_Send_Queue): the export goes on when the pause ends.
+		if (empty($status) || $this->is_account_waiting()) return;
 
-			if($total - $exported < $this->number_for_export) $this->number_for_export = $total - $exported;
+		$this->close_stale_queue_items();
 
-			do {
-				$export_quantity++;
+		// The cursor is read again from the database: another step that took the cron lock later must not start from a value
+		// the options cache of this request kept from before the step before it.
+		$this->id_more_then = intval($this->get_fresh_options_value('yespo_highest_exported_order', 0));
 
-				$orders = $this->get_bulk_export_orders();
-				$last_order = end($orders);
-				if ($last_order !== false) $last_element = $last_order->ID;
-				else $last_element = 1;
+		// The lock of the run is refreshed once per step by Yespo_Export_Run (its expiry is far beyond the time of a step), not per batch.
+		$startTime = microtime(true);
+		$total = intval($status->total);
+		$exported = intval($status->exported);
+		$current_status = 'active';
+		// NULL stays NULL (a row that has not been written yet), see save_pass().
+		$code = $status->code;
+		$processed = 0;
+		$export_quantity = 0;
 
-				$export_res = (new Yespo_Order())->create_bulk_orders_on_yespo(Yespo_Order_Mapping::create_bulk_order_export_array($orders), 'update', $last_element);
+		do {
+			$export_quantity++;
 
-				// Nothing was sent (the site cannot send, no WooCommerce): the cursor and the counters stay as they are.
-				if($export_res === null) {
-					if($live_exported === 0) return;
-					break;
-				}
+			// A key saved meanwhile: what this step has read belongs to the old account, nothing more is sent.
+			if ($this->is_key_replaced()) break;
 
-				// The key is rejected: the run row is already error / 401, the queue item is finished, the cursor and the counters stay.
-				if($export_res === Yespo_Order::RESULT_UNAUTHORIZED) {
-					$this->update_entry_queue_items('FINISHED');
-					$unauthorized = true;
-					break;
-				}
+			$orders = $this->get_bulk_export_orders();
 
-				if(count($orders) <= 0) {
-					$current_status = 'completed';
-					$exported = $total;
-				}
-
-				if(is_array($export_res) && isset($export_res['error'])){
-					// No response (0), 429 or 5xx: the pause of the account is set, the cursor and the counters stay.
-					$this->update_entry_queue_items('FINISHED');
-					if($export_res['error'] == 0) $code = '0';
-				} else {
-					$code = '200';
-					//$last_element = end($orders);
-					$endTime = microtime(true);
-					$live_exported += count($orders);
-					if ($export_res) {
-						$this->update_entry_queue_items('FINISHED');
-					}
-
-					if (count($orders) > 0) $this->set_exported_order_id($last_element);
-				}
-
-			} while ( !$this->is_account_waiting() && ($endTime - $startTime) <= $this->export_time && $export_quantity < 3);
-
-			if(!$unauthorized && ($total <= $exported + $live_exported)){
+			if (empty($orders)) {
 				$current_status = 'completed';
-				$exported = $total;
-			} else $exported += $live_exported;
-
-			$is_error = $this->check_orders_for_error();
-			if($is_error){
-				$current_status = 'error';
-				$code = $is_error;
+				break;
 			}
-			$this->update_table_data($status->id, $exported, $current_status, $code);
-		} else {
-			$status = $this->get_order_export_status();
-			if(!empty($status) && ($status->status === 'completed' || $this->get_bulk_export_orders_count() < 1) && $status->code === null){
-				$this->update_table_data($status->id, intval($status->total), $status->status);
+
+			$last_element = intval(end($orders)->ID);
+			$is_last_batch = count($orders) < $this->number_for_export;
+			$payload = Yespo_Order_Mapping::create_bulk_order_export_array($orders);
+			$built_ids = isset($payload['orders']) ? array_map('intval', array_column($payload['orders'], 'externalOrderId')) : array();
+			$left_out = array_values(array_diff(array_map('intval', array_column($orders, 'ID')), $built_ids));
+
+			if (!empty($left_out)) {
+				Yespo_Site_State::log_not_sent('bulk orders', 'orders that cannot be built (no customer, email or valid phone) are not sent and not marked', count($left_out) . ' orders in the batch, e.g. ' . implode(', ', array_slice($left_out, 0, 10)));
 			}
-		}
 
-	}
+			if (!empty($payload['orders'])) {
+				$batch = (new Yespo_Order())->create_bulk_orders_on_yespo($payload, 'update', $last_element);
 
-	public function start_unexported_orders_because_errors(){
-		if (!$this->is_woocommerce_loaded('unexported orders export')) return;
+				// No response, 429 or 5xx (the pause of the account is set), or nothing was sent: the cursor and the counters stay.
+				if ($batch['result'] === Yespo_Order::RESULT_TEMPORARY || $batch['result'] === Yespo_Order::RESULT_REFUSED) break;
 
-		if (Yespo_Marks::get_org_id() === '') {
-			Yespo_Site_State::log_not_sent('unexported orders export', 'the site has no orgId yet');
-			return;
-		}
-
-		// The account waits after a temporary error: nothing is sent until the pause ends.
-		if ($this->is_account_waiting()) return;
-
-		if($this->get_export_orders_count() > 0){
-			$entry_active = $this->get_order_export_status_processed('active');
-			if($entry_active == null){
-				$entry_completed = $this->get_order_export_status_processed('completed');
-				if($entry_completed && $entry_completed->updated_at){
-					$orders = $this->get_unexported_orders_because_error($entry_completed->updated_at);
-					if($orders && count($orders) > 0) {
-						(new Yespo_Order())->create_bulk_orders_on_yespo(Yespo_Order_Mapping::create_bulk_order_export_array($orders), 'update');
-					}
+				// The key is rejected: the run ends with the code 401 (a working key continues it), the cursor stays.
+				if ($batch['result'] === Yespo_Order::RESULT_UNAUTHORIZED) {
+					$current_status = 'error';
+					$code = '401';
+					break;
 				}
 			}
+
+			// A taken batch, a batch Yespo answered with an error and a batch of left-out orders: the cursor moves on.
+			$processed += count($orders);
+			$this->set_exported_order_id($last_element);
+			$this->id_more_then = $last_element;
+			$code = '200';
+
+			if ($is_last_batch) {
+				$current_status = 'completed';
+				break;
+			}
+
+		} while ( !$this->is_account_waiting() && (microtime(true) - $startTime) <= $this->export_time && $export_quantity < 3);
+
+		$exported += $processed;
+
+		// A finished pass counts the whole total, but only on a row that is still active: a row paused meanwhile keeps its counters
+		// and its cursor, Resume goes on from the cursor.
+		$exported_done = $current_status === 'completed' ? max($total, $exported) : $exported;
+
+		$this->save_pass($status->id, $exported_done, $exported, $current_status, $code);
+
+		if ($current_status === 'completed' && $this->get_order_export_status_by_id($status->id) === 'completed') {
+			$this->set_exported_order_id(0);
 		}
 	}
 
@@ -210,10 +196,26 @@ class Yespo_Export_Orders
 	}
 
 	public function stop_export_orders(){
+		global $wpdb;
+
 		$status = $this->get_order_export_status_processed('active');
 		if(!empty($status) && $status->status == 'active'){
-			$this->update_table_data($status->id, intval($status->exported), 'stopped', '200');
-			return $status;
+			// Only a row that is still active is paused (a step that has just completed it is not turned back), and the counter
+			// the step writes is not touched.
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$paused = $wpdb->query(
+				$wpdb->prepare(
+					"UPDATE %i SET status = %s, code = %s, updated_at = %s WHERE id = %d AND status = %s AND (code IS NULL OR code <> %s)",
+					esc_sql($this->table_name),
+					'stopped',
+					'200',
+					gmdate('Y-m-d H:i:s', time()),
+					intval($status->id),
+					'active',
+					'reset'
+				)
+			);
+			if($paused > 0) return $status;
 		}
 	}
 
@@ -245,20 +247,6 @@ class Yespo_Export_Orders
 		);
 	}
 
-	public function error_export_orders($code){
-		$status = $this->get_order_export_status_processed('active');
-		if(!empty($status) && $status->status == 'active'){
-			$this->update_table_data($status->id, intval($status->exported), 'error', $code);
-			return $status;
-		}
-	}
-
-	public function check_orders_for_error(){
-		$status = $this->get_order_export_status_processed('error');
-		if($status) return $status->code;
-		return false;
-	}
-
 	public function get_order_export_status_processed($action){
 		global $wpdb;
 		$table_name = esc_sql($this->table_name);
@@ -270,35 +258,6 @@ class Yespo_Export_Orders
 				$table_name,
 				'orders',
 				$action
-			)
-		);
-	}
-
-	public function update_after_activation(){
-		$order = $this->get_order_export_status_processed('active');
-		if(empty($order)) $order = $this->get_order_export_status_processed('stopped');
-		if(!empty($order) && ($order->status == 'stopped' || $order->status == 'active') ){
-			$exportEntry = intval($order->total) - intval($order->exported);
-			$export = $this->get_bulk_export_orders_count();
-			if($exportEntry != $export){
-				$newTotal = intval($order->total) + ($export - $exportEntry);
-				$this->update_table_total($order->id, $newTotal);
-			}
-		}
-	}
-
-	private function update_table_total($id, $total){
-		global $wpdb;
-		$table_name = esc_sql($this->table_name);
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		return $wpdb->query(
-			$wpdb->prepare(
-				"UPDATE %i SET total = %d WHERE id = %d AND (code IS NULL OR code <> %s)",
-				$table_name,
-				$total,
-				$id,
-				'reset'
 			)
 		);
 	}
@@ -319,10 +278,10 @@ class Yespo_Export_Orders
 		return $wpdb->query(
 			$wpdb->prepare(
 				"
-                    UPDATE %i
-                    SET exported = %d, status = %s, code = %s, updated_at = %s 
-                    WHERE id = %d AND (code IS NULL OR code <> %s)
-                ",
+					UPDATE %i
+					SET exported = %d, status = %s, code = %s, updated_at = %s 
+					WHERE id = %d AND (code IS NULL OR code <> %s)
+				",
 				$table_name, $exported, $status, $code, $updated_at, $id, 'reset'
 			)
 		);
@@ -335,107 +294,61 @@ class Yespo_Export_Orders
 		// phpcs:ignore WordPress.DB
 		return $wpdb->get_var("SELECT COUNT(*) FROM {$order_sql['from']} WHERE {$order_sql['eligible']}");
 	}
-	public function get_export_orders_count(){
+
+	/**
+	 * Number of the orders the export sends from the cursor on: shop orders without a valid mark, older than the selection
+	 * period, with someone to attach them to (see get_export_where()).
+	 *
+	 * @return int
+	 */
+	public function count_unexported(){
 		global $wpdb;
 		$order_sql = Yespo_Marks::get_order_sql();
 
 		// phpcs:ignore WordPress.DB
-		return $wpdb->get_var("SELECT COUNT({$order_sql['id']}) FROM {$order_sql['from_unmarked']} WHERE {$order_sql['eligible']} AND {$order_sql['unmarked']}");
-	}
-
-	public function get_bulk_export_orders_count(){
-		global $wpdb;
-		$period_start = gmdate('Y-m-d H:i:s', time() - absint($this->period_selection));
-		$id_more_then = absint($this->id_more_then);
-		$order_sql = Yespo_Marks::get_order_sql();
-
-		// phpcs:ignore WordPress.DB
-		return $wpdb->get_var($wpdb->prepare("SELECT COUNT({$order_sql['id']}) FROM {$order_sql['from_unmarked']} WHERE {$order_sql['eligible']} AND {$order_sql['unmarked']} AND {$order_sql['created']} < %s AND {$order_sql['id']} > %d", $period_start, $id_more_then));
+		return (int) $wpdb->get_var("SELECT COUNT({$order_sql['id']}) FROM {$order_sql['from_unmarked']} WHERE " . $this->get_export_where($order_sql, true));
 	}
 
 	/**
-	 * entry to yespo queue orders
-	 **/
-
-	public function add_entry_queue_items() {
+	 * The one condition of the orders the export sends (an alias o as in Yespo_Marks::get_order_sql()): eligible, reachable
+	 * (a customer, an email or a phone), without a valid mark, created before the selection period and, with the cursor,
+	 * after the last exported order.
+	 *
+	 * @param array $order_sql    Result of Yespo_Marks::get_order_sql().
+	 * @param bool  $with_cursor  Only the orders after the cursor.
+	 * @return string Escaped condition.
+	 */
+	private function get_export_where($order_sql, $with_cursor){
 		global $wpdb;
-		$table_yespo_queue_orders = esc_sql($this->table_yespo_queue_orders);
-		$count = $this->check_last_entry_status('STARTED');
 
-		if ($count == 0) {
-			$data = [
-				'yespo_status' => 'STARTED'
-			];
+		$where = "{$order_sql['eligible']} AND {$order_sql['reachable']} AND {$order_sql['unmarked']} AND {$order_sql['created']} < %s";
+		$args = array(gmdate('Y-m-d H:i:s', time() - absint($this->period_selection)));
 
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-			return $wpdb->query(
-				$wpdb->prepare(
-					"INSERT INTO %i (yespo_status) VALUES (%s)",
-					$table_yespo_queue_orders,
-					$data['yespo_status']
-				)
-			);
+		if ($with_cursor) {
+			$where .= " AND {$order_sql['id']} > %d";
+			$args[] = absint($this->id_more_then);
 		}
 
-		return false;
+		// phpcs:ignore WordPress.DB
+		return $wpdb->prepare($where, $args);
 	}
 
-	public function update_entry_queue_items($status) {
+	/**
+	 * Close the rows of the export queue table that are still open (version 1.2.2 left one open for every batch that did not
+	 * end well, and such a row blocked its export). The table is not written any more.
+	 */
+	private function close_stale_queue_items() {
 		global $wpdb;
-		$table_yespo_queue_orders = esc_sql($this->table_yespo_queue_orders);
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		$last_id = $wpdb->get_var(
+		$wpdb->query(
 			$wpdb->prepare(
-				"SELECT ID 
-                FROM %i 
-                ORDER BY ID DESC 
-                LIMIT 1",
-				$table_yespo_queue_orders
+				"UPDATE %i SET yespo_status = %s WHERE yespo_status = %s",
+				esc_sql($this->table_yespo_queue_orders),
+				'FINISHED',
+				'STARTED'
 			)
 		);
-
-		if ($last_id) {
-
-			$data = ['yespo_status' => $wpdb->prepare('%s', $status)];
-
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-			return $wpdb->query(
-				$wpdb->prepare(
-					"
-                    UPDATE %i
-                    SET yespo_status = %s
-                    WHERE ID = %d
-                    ",
-					$table_yespo_queue_orders,
-					$data['yespo_status'],
-					$last_id
-				)
-			);
-
-		}
-
-		return false;
-	}
-	public function check_queue_items_for_session() {
-		return $this->check_last_entry_status('STARTED');
-	}
-
-	private function check_last_entry_status($status) {
-		global $wpdb;
-		$table_yespo_queue_orders = esc_sql($this->table_yespo_queue_orders);
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		$last_status = $wpdb->get_var(
-			$wpdb->prepare(
-			"SELECT yespo_status 
-                FROM %i 
-                ORDER BY ID DESC 
-                LIMIT 1",
-				$table_yespo_queue_orders
-			)
-		);
-		return $last_status === $status;
 	}
 
 
@@ -454,24 +367,11 @@ class Yespo_Export_Orders
 
 	public function get_bulk_export_orders(){
 		global $wpdb;
-		$period_start = gmdate('Y-m-d H:i:s', time() - $this->period_selection);
 		$number_for_export = absint($this->number_for_export);
-		$id_more_then = absint($this->id_more_then);
 		$order_sql = Yespo_Marks::get_order_sql();
 
 		// phpcs:ignore WordPress.DB
-		return $wpdb->get_results($wpdb->prepare("SELECT {$order_sql['id']} AS ID FROM {$order_sql['from_unmarked']} WHERE {$order_sql['eligible']} AND {$order_sql['unmarked']} AND {$order_sql['created']} < %s AND {$order_sql['id']} > %d ORDER BY {$order_sql['id']} ASC LIMIT %d", $period_start, $id_more_then, $number_for_export), OBJECT);
-	}
-
-	public function get_unexported_orders_because_error($last_exported) {
-		global $wpdb;
-		$period_start = gmdate('Y-m-d H:i:s', time() - $this->period_selection);
-		$number_for_export = absint($this->number_for_export);
-		$id_more_then = absint($this->id_more_then);
-		$order_sql = Yespo_Marks::get_order_sql();
-
-		// phpcs:ignore WordPress.DB
-		return $wpdb->get_results($wpdb->prepare("SELECT {$order_sql['id']} AS ID FROM {$order_sql['from_unmarked']} WHERE {$order_sql['eligible']} AND {$order_sql['unmarked']} AND {$order_sql['created']} >= %s AND {$order_sql['created']} <= %s AND {$order_sql['id']} > %d ORDER BY {$order_sql['id']} ASC LIMIT %d", $last_exported, $period_start, $id_more_then, $number_for_export), OBJECT);
+		return $wpdb->get_results($wpdb->prepare("SELECT {$order_sql['id']} AS ID FROM {$order_sql['from_unmarked']} WHERE " . $this->get_export_where($order_sql, true) . " ORDER BY {$order_sql['id']} ASC LIMIT %d", $number_for_export), OBJECT);
 	}
 
 	private function get_orders_from_db($time){
@@ -541,8 +441,8 @@ class Yespo_Export_Orders
 		return 0;
 	}
 
-	private function set_exported_order_id($order){
-		yespo_update_options_key('yespo_highest_exported_order', intval($order->id), $this->started_with_key);
+	private function set_exported_order_id($order_id){
+		yespo_update_options_key('yespo_highest_exported_order', intval($order_id), $this->started_with_key);
 	}
 
 	private function insert_export_orders_data($data) {
@@ -560,11 +460,11 @@ class Yespo_Export_Orders
 		$added = $wpdb->query(
 			$wpdb->prepare(
 				"INSERT INTO %i (export_type, total, exported, status)
-                SELECT %s, %d, %d, %s FROM DUAL
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM %i e WHERE e.export_type = %s AND e.status IN ('active', 'stopped')
-                    AND e.id > COALESCE((SELECT MAX(u.id) FROM %i u WHERE u.export_type = %s), 0)
-                )",
+				SELECT %s, %d, %d, %s FROM DUAL
+				WHERE NOT EXISTS (
+					SELECT 1 FROM %i e WHERE e.export_type = %s AND e.status IN ('active', 'stopped')
+					AND e.id > COALESCE((SELECT MAX(u.id) FROM %i u WHERE u.export_type = %s), 0)
+				)",
 				$table_name,
 				$data['export_type'],
 				$data['total'],
@@ -602,11 +502,70 @@ class Yespo_Export_Orders
 
 		if (!class_exists('WooCommerce')) return false;
 
-		$period_start = gmdate('Y-m-d H:i:s', time() - absint($this->period_selection));
 		$order_sql = Yespo_Marks::get_order_sql();
 
 		// phpcs:ignore WordPress.DB
-		return $wpdb->get_var($wpdb->prepare("SELECT {$order_sql['id']} FROM {$order_sql['from_unmarked']} WHERE {$order_sql['eligible']} AND {$order_sql['unmarked']} AND {$order_sql['created']} < %s LIMIT 1", $period_start)) !== null;
+		return $wpdb->get_var("SELECT {$order_sql['id']} FROM {$order_sql['from_unmarked']} WHERE " . $this->get_export_where($order_sql, false) . " LIMIT 1") !== null;
+	}
+
+	/**
+	 * Result of a cron step: the counters always move; the status, the code and the finished-pass counter only while the row is
+	 * still active (a pause pressed while the step was running is kept). Written code first: the status test of the next
+	 * assignment sees the new status. A null code is stored as NULL.
+	 *
+	 * @param int         $id            Row id.
+	 * @param int         $exported_done Counter for a row that is still active.
+	 * @param int         $exported      Counter for a row that was paused meanwhile.
+	 * @param string      $status        New status of an active row.
+	 * @param string|null $code          New code of an active row.
+	 */
+	private function save_pass($id, $exported_done, $exported, $status, $code){
+		global $wpdb;
+		$table_name = esc_sql($this->table_name);
+		$code_sql = null === $code ? 'NULL' : '%s';
+		$args = array($table_name, intval($exported_done), intval($exported));
+		if (null !== $code) $args[] = sanitize_text_field($code);
+		array_push($args, sanitize_text_field($status), gmdate('Y-m-d H:i:s', time()), intval($id), 'reset');
+
+		// phpcs:ignore WordPress.DB
+		return $wpdb->query($wpdb->prepare("UPDATE %i SET exported = IF(status = 'active', %d, %d), code = IF(status = 'active', {$code_sql}, code), status = IF(status = 'active', %s, status), updated_at = %s WHERE id = %d AND (code IS NULL OR code <> %s)", $args));
+	}
+
+	/**
+	 * @param int $id Row id.
+	 * @return string Status of the row, empty when it does not exist.
+	 */
+	private function get_order_export_status_by_id($id){
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		return (string) $wpdb->get_var($wpdb->prepare('SELECT status FROM %i WHERE id = %d', esc_sql($this->table_name), intval($id)));
+	}
+
+	/**
+	 * The key of the site was replaced after this step began (read from the table, not from the cache of the request).
+	 *
+	 * @return bool
+	 */
+	private function is_key_replaced(){
+		return (string) $this->get_fresh_options_value('yespo_api_key', '') !== $this->started_with_key;
+	}
+
+	/**
+	 * One value of yespo_options read from the table, not from the cache of the request.
+	 *
+	 * @param string $name    Key of yespo_options.
+	 * @param mixed  $default Value when the key or the option is missing.
+	 * @return mixed
+	 */
+	private function get_fresh_options_value($name, $default){
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$raw = $wpdb->get_var($wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1", 'yespo_options'));
+		$options = null === $raw ? array() : maybe_unserialize($raw);
+
+		return is_array($options) && isset($options[$name]) ? $options[$name] : $default;
 	}
 
 	/**
@@ -627,13 +586,6 @@ class Yespo_Export_Orders
 	 */
 	private function is_account_waiting() {
 		return (new Yespo_Send_Queue())->is_waiting();
-	}
-
-	/**
-	 * Code of an export status that a temporary error left: no response, 429 or 5xx.
-	 */
-	private function is_temporary_code($code) {
-		return in_array((string) $code, array('0', '429'), true) || (is_numeric($code) && intval($code) >= 500 && intval($code) <= 599);
 	}
 
 }

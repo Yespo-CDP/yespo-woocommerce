@@ -393,11 +393,11 @@ class Yespo_Export_Run
 				return;
 			}
 
-			// Until the orders export has its own run row the 1.2.2 row of the orders is used (it has its own count). A pause
-			// pressed at this point has already made the row (stopped): no second one.
+			// The orders row is made here, with the number of orders the selection finds now (a completed row with the total 0 when there is nothing to send or WooCommerce is not loaded).
+			// A pause pressed at this point has already made the row (stopped): no second one.
 			$orders = self::get_last_row( 'orders' );
 
-			if ( class_exists( 'WooCommerce' ) && ! ( $orders && (int) $orders->id > (int) $users->id ) ) {
+			if ( ! ( $orders && (int) $orders->id > (int) $users->id ) ) {
 				( new Yespo_Export_Orders() )->add_orders_export_task();
 			}
 
@@ -427,8 +427,8 @@ class Yespo_Export_Run
 	}
 
 	/**
-	 * A run whose last row was completed outside the step of the run (the 1.2.2 housekeeping of the orders closes a row that has
-	 * nothing left) still has its lock: the run is finished now. A lock that was taken after the row was completed belongs to a
+	 * A run whose last row was completed outside the step of the run (the step ended before it could finish the run, or rows of
+	 * version 1.2.2) still has its lock: the run is finished now. A lock that was taken after the row was completed belongs to a
 	 * run that is just starting and is left alone.
 	 *
 	 * @param array $state State of the run, see get_state().

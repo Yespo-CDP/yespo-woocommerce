@@ -284,6 +284,9 @@ class Yespo_Marks
 	 *   only: no refunds, no checkout drafts);
 	 * - customer: a SELECT of the customer ids of the eligible orders of the site (the registered customers, not guests), to be
 	 *   used as "user id IN (customer)": the orders table has the customer column, posts keep it in the "_customer_user" meta;
+	 * - reachable: a condition on o that holds when Yespo has someone to attach the order to: a registered customer, a billing
+	 *   email or a billing / shipping phone (the order builder falls back to the shipping phone). An order without any of them
+	 *   is not selected for the export;
 	 * - marked: a condition on o that holds when the order carries a mark equal to the orgId of the site;
 	 * - from_unmarked and unmarked: used together, to select the orders without such a mark.
 	 *   With the orders table, from_unmarked is from plus a LEFT JOIN of the mark (alias m) and unmarked is the condition
@@ -314,6 +317,7 @@ class Yespo_Marks
 				'eligible' => "o.type = 'shop_order' AND o.status <> 'wc-checkout-draft' AND o.parent_order_id = 0",
 			);
 			$parts['customer'] = "SELECT o.customer_id FROM {$prefix}wc_orders o WHERE o.customer_id > 0 AND {$parts['eligible']}";
+			$parts['reachable'] = "(o.customer_id > 0 OR COALESCE(o.billing_email, '') <> '' OR EXISTS (SELECT 1 FROM {$prefix}wc_order_addresses a WHERE a.order_id = o.id AND COALESCE(a.phone, '') <> ''))";
 			$meta  = "{$prefix}wc_orders_meta m";
 			$link  = 'm.order_id = o.id';
 		} else {
@@ -325,6 +329,7 @@ class Yespo_Marks
 				'eligible' => "o.post_type IN ('shop_order', 'shop_order_placehold') AND o.post_status <> 'wc-checkout-draft' AND o.post_parent = 0",
 			);
 			$parts['customer'] = "SELECT CAST(cm.meta_value AS UNSIGNED) FROM {$prefix}postmeta cm JOIN {$prefix}posts o ON o.ID = cm.post_id WHERE cm.meta_key = '_customer_user' AND cm.meta_value > '0' AND {$parts['eligible']}";
+			$parts['reachable'] = "EXISTS (SELECT 1 FROM {$prefix}postmeta r WHERE r.post_id = o.ID AND r.meta_value <> '' AND (r.meta_key IN ('_billing_email', '_billing_phone', '_shipping_phone') OR (r.meta_key = '_customer_user' AND r.meta_value > '0')))";
 			$meta  = "{$prefix}postmeta m";
 			$link  = 'm.post_id = o.ID';
 		}

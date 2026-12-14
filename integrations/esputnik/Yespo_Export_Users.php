@@ -289,10 +289,10 @@ class Yespo_Export_Users
 		return $wpdb->query(
 			$wpdb->prepare(
 				"
-                    UPDATE %i 
-                    SET exported = %d, status = %s, code = %s, updated_at = %s 
-                    WHERE id = %d AND (code IS NULL OR code <> %s)
-                ",
+					UPDATE %i 
+					SET exported = %d, status = %s, code = %s, updated_at = %s 
+					WHERE id = %d AND (code IS NULL OR code <> %s)
+				",
 				$table_name,
 				$exported, $status, $code, $updated_at, $id, 'reset'
 			)
@@ -327,7 +327,7 @@ class Yespo_Export_Users
 		return $wpdb->query(
 			$wpdb->prepare(
 				"INSERT INTO %i (export_type, total, exported, status)
-        VALUES (%s, %d, %d, %s)",
+					VALUES (%s, %d, %d, %s)",
 				$table_name,
 				$data['export_type'],
 				$data['total'],

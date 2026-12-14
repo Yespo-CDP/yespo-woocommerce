@@ -10,6 +10,15 @@ class Yespo_Order
 	const CUSTOM_ORDER_REQUEST = 'POST';
 	// Result of create_bulk_orders_on_yespo() when Yespo rejected the key of the site (401).
 	const RESULT_UNAUTHORIZED = 'unauthorized';
+	// Result of create_bulk_orders_on_yespo() when Yespo took the batch (2xx); the orders it accepted are marked.
+	const RESULT_SENT = 'sent';
+	// Result of create_bulk_orders_on_yespo() when the batch was answered but not taken (400, other 4xx, an empty batch,
+	// marks not written): nothing is marked.
+	const RESULT_DATA = 'data';
+	// Result of create_bulk_orders_on_yespo() when Yespo did not take the batch for a temporary reason (the account waits).
+	const RESULT_TEMPORARY = 'temporary';
+	// Result of create_bulk_orders_on_yespo() when nothing was sent (the site cannot send, no WooCommerce).
+	const RESULT_REFUSED = 'refused';
 	private $wpdb;
 	private $blog_id;
 
@@ -65,78 +74,97 @@ class Yespo_Order
 
 	}
 
+	/**
+	 * One batch of the initial export (POST /v1/orders). After a 200 the orders of the batch are marked as sent, except those
+	 * that Yespo lists in failedOrders; the "change not sent" flags are cleared only for the marked ones. Any other answer marks
+	 * nothing: a data error (400, other 4xx) is logged and left to the next run, a temporary error leaves the batch where it is
+	 * (the pause of the account is set), a 401 puts the site idle.
+	 *
+	 * @param array $orders    Request body ("orders" key).
+	 * @param string $operation Name of the operation for the log.
+	 * @param int   $offset    Id of the last order of the batch (for the logs).
+	 * @return array result: an outcome constant of this class; marked: orders marked.
+	 */
 	public function create_bulk_orders_on_yespo($orders, $operation = 'update', $offset = 1){
-
-		global $wpdb;
+		$batch = ['result' => self::RESULT_REFUSED, 'marked' => 0];
 
 		if (!Yespo_Site_State::is_built_on_current_site($this->blog_id, 'bulk orders ' . $operation)) {
-			return null;
+			return $batch;
 		}
 
 		// Backstop: an entry point that did not check the site state sends nothing either.
-		// null (not false, not a message) tells the callers that nothing was sent and nothing was decided about the orders.
+		// RESULT_REFUSED tells the callers that nothing was sent and nothing was decided about the orders.
 		if (!Yespo_Site_State::gate('bulk orders ' . $operation)) {
-			return null;
+			return $batch;
 		}
 
 		if (!class_exists('WooCommerce')) {
 			Yespo_Site_State::log_not_sent('bulk orders ' . $operation, 'WooCommerce is not loaded');
-			return null;
+			return $batch;
 		}
 
 		// Backstop: a bulk send that did not check the pause sends nothing while the account waits after a temporary error.
 		if ((new Yespo_Send_Queue())->is_waiting()) {
-			return null;
+			return $batch;
 		}
 
 		if (empty(get_option('yespo_options'))) {
-			return __( 'Empty user authorization data', 'yespo-cdp' );
+			return $batch;
 		}
 
-		if (isset($orders['orders']) && $orders['orders'] > 0){
-			$pending_flags = Yespo_Change_Flags::read(Yespo_Send_Queue::TYPE_ORDER, array_column($orders['orders'], 'externalOrderId'));
+		if (empty($orders['orders'])) {
+			$batch['result'] = self::RESULT_DATA;
+			return $batch;
+		}
 
-			// An export batch writes a temporary error to the remote log itself (nobody waits for it).
-			$result = $this->request_result($orders, 'orders', $offset, null, true);
-			$response = (int) $result['code'];
+		$ids = array_values(array_unique(array_map('intval', array_column($orders['orders'], 'externalOrderId'))));
+		$pending_flags = Yespo_Change_Flags::read(Yespo_Send_Queue::TYPE_ORDER, $ids);
 
-			(new Yespo_Export_Orders())->add_entry_queue_items();
+		// An export batch writes a temporary error to the remote log itself (nobody waits for it).
+		$result = $this->request_result($orders, 'orders', $offset, null, true);
+		$status = Yespo_Send_Queue::classify($result);
+		$response = (int) $result['code'];
 
-			if (($response > 199 && $response < 300) || $response == 400) {
-				$orderCounter = 0;
-				$values = [];
-				$order_logs = [];
+		if ($status === Yespo_Send_Queue::TEMPORARY) {
+			// No response (error 0), 429 or 5xx: the account waits (pause set by the send queue), the batch stays where it is.
+			$batch['result'] = self::RESULT_TEMPORARY;
+			return $batch;
+		}
 
-				foreach ($orders['orders'] as $item) {
-					$order = wc_get_order($item['externalOrderId']);
-					if ($order && is_a($order, 'WC_Order') && $order->get_id()) {
-						$order_id = $order->get_id();
-						$values[] = $order_id;
-						$order_logs[] = $order_id;
-						$orderCounter++;
-					}
-				}
+		if ($status === Yespo_Send_Queue::UNAUTHORIZED) {
+			// The site is idle from now on (see Yespo_Send_Queue::after_request()); the run ends with the code 401.
+			$batch['result'] = self::RESULT_UNAUTHORIZED;
+			return $batch;
+		}
 
-				if (!empty($values)) Yespo_Marks::mark_orders($values);
-				if (!empty($values)) Yespo_Change_Flags::clear(Yespo_Send_Queue::TYPE_ORDER, array_intersect_key($pending_flags, array_flip($values)));
+		$batch['result'] = self::RESULT_DATA;
 
-				//add log entries
-				if (!empty($order_logs)) {
-					$this->add_log_order_entry($order_logs, $operation, $response, gmdate('Y-m-d H:i:s', time()));
-				}
+		if ($status !== Yespo_Send_Queue::SENT) {
+			$this->log_batch('Yespo answered ' . $response . ', the batch is not marked', 'last order ' . intval($offset) . ', ' . count($ids) . ' orders');
+			return $batch;
+		}
 
-				return $orderCounter;
+		$failed = array_values(array_unique(array_map('intval', array_column(Yespo_Api_Client::failed_orders($result, $orders), 'externalOrderId'))));
+		$done = array_values(array_diff($ids, $failed));
 
-			} else if($response === 401){
-				// The site is idle from now on (see Yespo_Send_Queue::after_request()); the run ends with the code 401.
-				(new Yespo_Export_Orders())->error_export_orders('401');
-				return self::RESULT_UNAUTHORIZED;
-			} else if(Yespo_Send_Queue::is_temporary($result)){
-				// No response (error 0), 429 or 5xx: the account waits (pause set by the send queue), the batch stays where it is.
-				return ['error'=> $response];
+		if (!empty($failed)) {
+			$this->log_batch('Yespo did not take ' . count($failed) . ' orders of the batch, they are not marked', 'orders ' . implode(', ', array_slice($failed, 0, 20)) . (count($failed) > 20 ? ', ...' : ''));
+		}
+
+		if (!empty($done)) {
+			if (!Yespo_Marks::mark_orders($done)) {
+				$this->log_batch('the marks of the batch were not written', 'last order ' . intval($offset));
+				return $batch;
 			}
+
+			Yespo_Change_Flags::clear(Yespo_Send_Queue::TYPE_ORDER, array_intersect_key($pending_flags, array_flip($done)));
+			$this->add_log_order_entry($done, $operation, $response, gmdate('Y-m-d H:i:s', time()));
 		}
-		return false;
+
+		$batch['result'] = self::RESULT_SENT;
+		$batch['marked'] = count($done);
+
+		return $batch;
 	}
 
 	public function add_time_label($order_id){
@@ -273,6 +301,21 @@ class Yespo_Order
 		}
 
 		return ['status' => $status];
+	}
+
+	/**
+	 * Write a line about an export batch to the local log (one line per batch, not throttled).
+	 *
+	 * @param string $why    What happened.
+	 * @param string $detail Detail of the entry.
+	 * @return void
+	 */
+	private function log_batch($why, $detail) {
+		(new \Yespo\Integrations\Webtracking\Yespo_Logger())->write_to_file(
+			'NOT SENT',
+			['where' => 'bulk orders', 'blog' => (int) $this->blog_id],
+			$why . ' (' . $detail . ')'
+		);
 	}
 
 	/**

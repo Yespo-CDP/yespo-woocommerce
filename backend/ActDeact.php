@@ -176,7 +176,6 @@ class ActDeact extends Base {
 
 		// The Yespo account of the site is registered and the changes made while the plugin was off are flagged; nothing is sent here.
 		\Yespo\Integrations\Esputnik\Yespo_Act_Deact_Export::activate();
-		(new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->update_after_activation();
 
 		// A site with a key exports what has no valid mark of the site again: the cron starts the run (it waits while a run is
 		// open or paused, and while the data of the site is migrated).

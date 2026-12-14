@@ -4,16 +4,22 @@ namespace Yespo\Integrations\Esputnik;
 
 class Yespo_Export_Orders
 {
+	// Site option: the place the real-time orders window has reached, "Y-m-d H:i:s|order id" (modified time in GMT, order id).
+	const WINDOW_OPTION = 'yespo_orders_window_since';
+	// Orders of the window are taken when they were changed at least this many seconds ago (a change that is being saved is left alone).
+	const WINDOW_DELAY = 30;
+	// How far back (seconds) a new or reset window starts: changes older than that go by flags and by the export.
+	const WINDOW_START = 300;
+	// Orders sent by one run of the window.
+	const WINDOW_BATCH = 50;
+	// Seconds of a cron run (60) the window keeps for the sends after it; the window itself works for the rest, 40 seconds.
+	const WINDOW_RESERVE = 20;
 	private $period_selection = 300;
-	private $period_selection_since = 300;
-	private $period_selection_up = 30;
 	private $number_for_export = 1000;
 	private $export_time = 7.5;
 	private $table_name;
 	private $table_yespo_queue_orders;
 	private $wpdb;
-	private $time_limit;
-	private $gmt;
 	private $shop_order = 'shop_order';
 	private $shop_order_placehold = 'shop_order_placehold';
 
@@ -28,8 +34,6 @@ class Yespo_Export_Orders
 		$this->wpdb = $wpdb;
 		$this->table_name = $this->wpdb->prefix . 'yespo_export_status_log';
 		$this->table_yespo_queue_orders = $this->wpdb->prefix . 'yespo_queue_orders';
-		$this->time_limit = current_time('timestamp') - $this->period_selection;
-		$this->gmt = time() - $this->period_selection;
 
 		$this->table_yespo_curl_json = $wpdb->prefix . 'yespo_curl_json';
 		$this->table_yespo_removed = $this->wpdb->prefix . 'yespo_removed_users';
@@ -66,26 +70,59 @@ class Yespo_Export_Orders
 	}
 
 	/**
-	 * Real-time orders export: the orders changed in the window of the last minutes are sent one by one.
+	 * Real-time orders export: the orders changed since the last run are sent one by one, each change once.
+	 *
+	 * The window keeps a place (WINDOW_OPTION: modified time and id of the last order handled) and takes the orders after it
+	 * that were changed at least WINDOW_DELAY seconds ago, the oldest change first, up to WINDOW_BATCH. The place moves after
+	 * the outcome of each order (sent, rejected or nothing to send, queued for a retry job), so a late cron run loses no change
+	 * and a change is not sent again by the next run. The run stops, with the place left after the last order handled, when the
+	 * key is rejected, the site cannot send, the account waits after a temporary error (or an order was queued for a retry job), or its time is over.
+	 *
+	 * @param float $limit_ends Time (microtime) the time limit of the cron run ends at, 0 when not known.
 	 */
-	public function schedule_export_orders(){
+	public function schedule_export_orders($limit_ends = 0){
 
 		if (!$this->is_woocommerce_loaded('schedule orders export')) return;
 
-		$orders = $this->get_latest_orders();
-
-		if (count($orders) > 0) {
-			// While the account waits after a temporary error, create_order_on_yespo() queues the order instead of sending it.
-			foreach ($orders as $order) {
-				$item = wc_get_order($order);
-				if (!empty($item) && !is_bool($item) && method_exists($item, 'get_billing_email') ) {
-					if (!$this->is_email_in_removed_users($item->get_billing_email())) {
-						(new Yespo_Order())->create_order_on_yespo($item, 'update');
-					}
-				}
-			}
+		// Without the orgId of the account nothing can be marked as sent: the window waits for it.
+		if (Yespo_Marks::get_org_id() === '') {
+			Yespo_Site_State::log_not_sent('schedule orders export', 'the site has no orgId yet');
+			return;
 		}
 
+		// An account that waits after a temporary error gets no request; the place stays and the window goes on when the pause ends.
+		if ($this->is_account_waiting()) return;
+
+		$deadline = ($limit_ends > 0 ? $limit_ends : microtime(true) + 60) - self::WINDOW_RESERVE;
+		$cursor = $this->get_window_cursor();
+		$orders = $this->get_window_orders($cursor);
+
+		foreach ($orders as $row) {
+			// An order is started only when its contact and its request, each up to the request timeout, end before the deadline.
+			if (microtime(true) + 2 * Yespo_Send_Queue::REQUEST_TIMEOUT > $deadline) break;
+
+			if (!Yespo_Site_State::can_send()) break;
+
+			$outcome = Yespo_Send_Queue::MISSING;
+			$item = wc_get_order((int) $row->ID);
+
+			// An order that is gone, and the order of a customer who has just been removed, are passed by.
+			if ($item instanceof \WC_Order && !$this->is_email_in_removed_users($item->get_billing_email())) {
+				$outcome = (new Yespo_Order())->create_order_on_yespo($item, 'update');
+			}
+
+			// The key is rejected or the site cannot send: the order is left for the next run.
+			if ($outcome === Yespo_Send_Queue::UNAUTHORIZED || $outcome === Yespo_Send_Queue::REFUSED) break;
+
+			// Another run took the place meanwhile: it handles what comes next.
+			$next = $row->modified . '|' . (int) $row->ID;
+			if (!$this->move_window_cursor($cursor['raw'], $next)) break;
+			$cursor['raw'] = $next;
+
+			// The order was queued for a retry job (the pause is on, or it has ended and no request has succeeded yet, so the job is
+			// the probe): the orders after it stay after the place and are not queued one by one.
+			if ($outcome === Yespo_Send_Queue::TEMPORARY || $this->is_account_waiting()) break;
+		}
 	}
 
 	/**
@@ -352,19 +389,6 @@ class Yespo_Export_Orders
 	}
 
 
-	private function get_latest_orders(){
-		$results = $this->get_orders_from_db($this->time_limit);
-		if(empty($results)) $results = $this->get_orders_from_db($this->gmt);
-
-		$orders = [];
-		if(count($results) > 0){
-			foreach ($results as $post){
-				$orders[] = $post->ID;
-			}
-		}
-		return $orders;
-	}
-
 	public function get_bulk_export_orders(){
 		global $wpdb;
 		$number_for_export = absint($this->number_for_export);
@@ -372,21 +396,6 @@ class Yespo_Export_Orders
 
 		// phpcs:ignore WordPress.DB
 		return $wpdb->get_results($wpdb->prepare("SELECT {$order_sql['id']} AS ID FROM {$order_sql['from_unmarked']} WHERE " . $this->get_export_where($order_sql, true) . " ORDER BY {$order_sql['id']} ASC LIMIT %d", $number_for_export), OBJECT);
-	}
-
-	private function get_orders_from_db($time){
-		global $wpdb;
-		$order_sql = Yespo_Marks::get_order_sql();
-
-		// Orders changed in the window, by the modification date of the order storage in use.
-		// phpcs:ignore WordPress.DB
-		return $wpdb->get_results(
-			$wpdb->prepare(
-				"SELECT {$order_sql['id']} AS ID FROM {$order_sql['from']} WHERE {$order_sql['eligible']} AND {$order_sql['modified']} BETWEEN %s AND %s",
-				gmdate('Y-m-d H:i:s', time() - $this->period_selection_since),
-				gmdate('Y-m-d H:i:s', time() - $this->period_selection_up)
-			)
-		);
 	}
 
 	public function is_email_in_removed_users($email) {
@@ -509,6 +518,17 @@ class Yespo_Export_Orders
 	}
 
 	/**
+	 * The window starts again from now: used when the plugin is activated on a site and when the site gets another account.
+	 * Changes older than WINDOW_START seconds are sent by the flags and by the export.
+	 *
+	 * @return void
+	 */
+	public static function reset_window_cursor(){
+		update_option(self::WINDOW_OPTION, self::get_window_start(), false);
+		wp_cache_delete(self::WINDOW_OPTION, 'options');
+	}
+
+	/**
 	 * Result of a cron step: the counters always move; the status, the code and the finished-pass counter only while the row is
 	 * still active (a pause pressed while the step was running is kept). Written code first: the status test of the next
 	 * assignment sees the new status. A null code is stored as NULL.
@@ -586,6 +606,80 @@ class Yespo_Export_Orders
 	 */
 	private function is_account_waiting() {
 		return (new Yespo_Send_Queue())->is_waiting();
+	}
+
+	/**
+	 * @return string The value a new or reset window starts with: WINDOW_START seconds ago, no order.
+	 */
+	private static function get_window_start(){
+		return gmdate('Y-m-d H:i:s', time() - self::WINDOW_START) . '|0';
+	}
+
+	/**
+	 * The place of the window, read from the table (not from the cache of the request); a missing or damaged value starts
+	 * the window.
+	 *
+	 * @return array raw: the stored value; modified: GMT time of the last order handled; id: its id.
+	 */
+	private function get_window_cursor(){
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$raw = $wpdb->get_var($wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1", self::WINDOW_OPTION));
+
+		if (!is_string($raw) || !preg_match('/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\|(\d+)$/', $raw, $found)) {
+			self::reset_window_cursor();
+			$raw = self::get_window_start();
+			preg_match('/^(.+)\|(\d+)$/', $raw, $found);
+		}
+
+		return array('raw' => $raw, 'modified' => $found[1], 'id' => (int) $found[2]);
+	}
+
+	/**
+	 * Orders changed after the place of the window and at least WINDOW_DELAY seconds ago, the oldest change first (the id
+	 * decides between equal times), by the modification date of the storage in use (GMT in both). The same eligibility as the
+	 * export, with an order that has someone to be attached to.
+	 *
+	 * @param array $cursor Result of get_window_cursor().
+	 * @return array Rows with ID and modified.
+	 */
+	private function get_window_orders($cursor){
+		global $wpdb;
+		$order_sql = Yespo_Marks::get_order_sql();
+
+		// phpcs:ignore WordPress.DB
+		$orders = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT {$order_sql['id']} AS ID, {$order_sql['modified']} AS modified FROM {$order_sql['from']} WHERE {$order_sql['eligible']} AND {$order_sql['reachable']} AND ({$order_sql['modified']} > %s OR ({$order_sql['modified']} = %s AND {$order_sql['id']} > %d)) AND {$order_sql['modified']} <= %s ORDER BY {$order_sql['modified']} ASC, {$order_sql['id']} ASC LIMIT %d",
+				$cursor['modified'],
+				$cursor['modified'],
+				$cursor['id'],
+				gmdate('Y-m-d H:i:s', time() - self::WINDOW_DELAY),
+				self::WINDOW_BATCH
+			)
+		);
+
+		return is_array($orders) ? $orders : array();
+	}
+
+	/**
+	 * Move the place of the window, only while it still has the value that was read (a run that overlaps this one does not
+	 * go back or send the same order again).
+	 *
+	 * @param string $old Value that was read.
+	 * @param string $new New value.
+	 * @return bool The place was moved.
+	 */
+	private function move_window_cursor($old, $new){
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$moved = $wpdb->query($wpdb->prepare("UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s", $new, self::WINDOW_OPTION, $old));
+
+		wp_cache_delete(self::WINDOW_OPTION, 'options');
+
+		return $moved === 1;
 	}
 
 }

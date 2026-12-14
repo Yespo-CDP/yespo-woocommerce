@@ -130,6 +130,7 @@ function yespo_uninstall() { // phpcs:ignore
 		'yespo_export_lock',
 		'yespo_export_tick',
 		'yespo_export_last_run',
+		'yespo_orders_window_since',
 		'yespo_migration_state',
 		'yespo_migration_lock',
 		'yespo_network_migration_lock',

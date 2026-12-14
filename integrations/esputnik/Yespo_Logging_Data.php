@@ -89,10 +89,14 @@ class Yespo_Logging_Data
 		global $wpdb;
 		$table_name = esc_sql($this->get_table_name());
 
+		// 0 is the status of a delete that waits to be sent: an answer without a code (no response) is not written, and a row
+		// that waits is never touched.
+		if ((int) $response <= 0) return;
+
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		$wpdb->query(
 			$wpdb->prepare(
-				"UPDATE %i SET yespo = %d WHERE action = %s AND user_id = %s",
+				"UPDATE %i SET yespo = %d WHERE action = %s AND user_id = %s AND yespo <> 0",
 				$table_name,
 				sanitize_text_field($response),
 				sanitize_text_field($action),

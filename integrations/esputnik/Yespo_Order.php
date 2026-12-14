@@ -27,50 +27,75 @@ class Yespo_Order
 		$this->wpdb = $wpdb;
 		$this->blog_id = get_current_blog_id();
 	}
+	/**
+	 * One order of the cron window (the runtime send): the order of a registered customer who has no valid contact mark on this
+	 * site is preceded by the contact of the customer. A temporary error (of the contact or of the order), or an outage that goes
+	 * on, queues the order for a retry job (the job sends the contact first again); an order that has nothing to send (a guest
+	 * without e-mail and phone) is not sent and not marked: it goes when it is changed with the data added.
+	 *
+	 * @param \WC_Order $order     Order.
+	 * @param string    $operation Name of the operation for the log.
+	 * @return string Outcome constant of Yespo_Send_Queue: sent, data (rejected or nothing to send), temporary (queued for a retry
+	 *                job), unauthorized (the key is rejected, the order was not sent) or refused (the site cannot send).
+	 */
 	public function create_order_on_yespo($order, $operation = 'update'){
 
 		// An object built on one site never sends from another one (and so never to the wrong account).
 		if (!Yespo_Site_State::is_built_on_current_site($this->blog_id, 'order ' . $operation)) {
-			return __( 'The site does not send data to Yespo', 'yespo-cdp' );
+			return Yespo_Send_Queue::REFUSED;
 		}
 
 		// Backstop: an entry point that did not check the site state sends nothing either. The idle site flags the order.
 		if (!Yespo_Site_State::gate('order ' . $operation, ['type' => Yespo_Send_Queue::TYPE_ORDER, 'id' => $order->get_id()])) {
-			return __( 'The site does not send data to Yespo', 'yespo-cdp' );
+			return Yespo_Send_Queue::REFUSED;
 		}
 
 		// Without WooCommerce an order cannot be read or mapped; it stays unmarked.
 		if (!class_exists('WooCommerce')) {
 			Yespo_Site_State::log_not_sent('order ' . $operation, 'WooCommerce is not loaded');
-			return __( 'Orders cannot be sent without WooCommerce', 'yespo-cdp' );
+			return Yespo_Send_Queue::REFUSED;
 		}
 
 		if (empty(get_option('yespo_options'))) {
-			return __( 'Empty user authorization data', 'yespo-cdp' );
+			return Yespo_Send_Queue::REFUSED;
 		}
 
 		$data = Yespo_Order_Mapping::order_woo_to_yes($order);
 
-		if($data){
-			$queue = new Yespo_Send_Queue();
-
-			// During an outage nothing is sent: the order is queued (the cron window never picks it again).
-			if ($queue->should_queue_at_once()) {
-				$queue->queue_item(Yespo_Send_Queue::TYPE_ORDER, $order->get_id());
-				return true;
-			}
-
-			$outcome = $this->send_order($order, $data, $operation, false);
-
-			if ($outcome['status'] === Yespo_Send_Queue::TEMPORARY) {
-				$queue->queue_item(Yespo_Send_Queue::TYPE_ORDER, $order->get_id());
-			}
-		} else{
-			$pending_flag = Yespo_Change_Flags::read(Yespo_Send_Queue::TYPE_ORDER, [$order->get_id()]);
-			Yespo_Marks::mark_orders([$order->get_id()]);
-			Yespo_Change_Flags::clear(Yespo_Send_Queue::TYPE_ORDER, $pending_flag);
+		if(!$data){
+			// Nothing to attach the order to: it is not marked (the data may be added later) and a flag would only ask again.
+			Yespo_Change_Flags::clear(Yespo_Send_Queue::TYPE_ORDER, Yespo_Change_Flags::read(Yespo_Send_Queue::TYPE_ORDER, [$order->get_id()]));
+			return Yespo_Send_Queue::DATA;
 		}
-		return true;
+
+		$queue = new Yespo_Send_Queue();
+
+		// During an outage nothing is sent: the order is queued (the cron window sends no more orders while the account waits).
+		if ($queue->should_queue_at_once()) {
+			$queue->queue_item(Yespo_Send_Queue::TYPE_ORDER, $order->get_id());
+			return Yespo_Send_Queue::TEMPORARY;
+		}
+
+		$contact = $this->send_first_order_contact($order, false);
+
+		if ($contact === Yespo_Send_Queue::TEMPORARY) {
+			// The retry job sends the contact first and then the order.
+			$queue->queue_item(Yespo_Send_Queue::TYPE_ORDER, $order->get_id());
+			return Yespo_Send_Queue::TEMPORARY;
+		}
+
+		// The key is rejected and the site is idle now: the order is not sent, the window stops and sends it when a key works.
+		if ($contact === Yespo_Send_Queue::UNAUTHORIZED) {
+			return Yespo_Send_Queue::UNAUTHORIZED;
+		}
+
+		$outcome = $this->send_order($order, $data, $operation, false);
+
+		if ($outcome['status'] === Yespo_Send_Queue::TEMPORARY) {
+			$queue->queue_item(Yespo_Send_Queue::TYPE_ORDER, $order->get_id());
+		}
+
+		return $outcome['status'];
 
 	}
 
@@ -169,6 +194,8 @@ class Yespo_Order
 
 	public function add_time_label($order_id){
 		$order = wc_get_order($order_id);
+		if (!$order instanceof \WC_Order) return;
+
 		$status = $order->get_status();
 
 		if (strpos($status, 'draft') === false) {
@@ -256,10 +283,19 @@ class Yespo_Order
 
 		$data = Yespo_Order_Mapping::order_woo_to_yes($order);
 		if (!$data) {
-			$pending_flag = Yespo_Change_Flags::read(Yespo_Send_Queue::TYPE_ORDER, [$order->get_id()]);
-			Yespo_Marks::mark_orders([$order->get_id()]);
-			Yespo_Change_Flags::clear(Yespo_Send_Queue::TYPE_ORDER, $pending_flag);
-			return ['status' => Yespo_Send_Queue::SENT];
+			// Nothing to attach the order to: it is not marked (the data may be added later) and a flag would only ask again.
+			Yespo_Change_Flags::clear(Yespo_Send_Queue::TYPE_ORDER, Yespo_Change_Flags::read(Yespo_Send_Queue::TYPE_ORDER, [$order->get_id()]));
+			return ['status' => Yespo_Send_Queue::DATA];
+		}
+
+		$contact = $this->send_first_order_contact($order, true);
+
+		if ($contact === Yespo_Send_Queue::TEMPORARY) return ['status' => $contact];
+
+		// The key is rejected and the site is idle now: nothing ends the job but the flag, which sends the order when a key works.
+		if ($contact === Yespo_Send_Queue::UNAUTHORIZED) {
+			Yespo_Change_Flags::set(Yespo_Send_Queue::TYPE_ORDER, $order->get_id(), 0, false);
+			return ['status' => $contact];
 		}
 
 		return $this->send_order($order, $data, 'update', true);
@@ -267,7 +303,8 @@ class Yespo_Order
 
 	/**
 	 * One send of an order (runtime, or a retry job) and what it leads to: the order is marked after a 2xx or a 400 (as in
-	 * 1.2.2), a 401 flags the order, a temporary error is left to the caller.
+	 * 1.2.2), except a 200 that lists the order in failedOrders (a data error: not marked, not retried), a 401 flags the order, a
+	 * temporary error is left to the caller.
 	 *
 	 * @param \WC_Order $order    Order.
 	 * @param array     $data     Mapped order.
@@ -281,6 +318,12 @@ class Yespo_Order
 		$result = $this->request_result($data, 'orders', 1000000, Yespo_Send_Queue::REQUEST_TIMEOUT, $from_job, !$from_job);
 		$status = Yespo_Send_Queue::classify($result);
 		$response = (int) $result['code'];
+
+		// Yespo took the request but rejected the order: nothing was accepted, the order is not marked and not retried.
+		if ($status === Yespo_Send_Queue::SENT && !empty(Yespo_Api_Client::failed_orders($result, $data))) {
+			$status = Yespo_Send_Queue::DATA;
+			$this->log_batch('Yespo did not take the order, it is not marked', 'order ' . ($order && is_a($order, 'WC_Order') ? (int) $order->get_id() : 0), 'order send');
+		}
 
 		if ($status === Yespo_Send_Queue::SENT || $response == 400) {
 			if ($order && is_a($order, 'WC_Order') && $order->get_id()) {
@@ -307,12 +350,13 @@ class Yespo_Order
 	 *
 	 * @param string $why    What happened.
 	 * @param string $detail Detail of the entry.
+	 * @param string $where  Short name of the place.
 	 * @return void
 	 */
-	private function log_batch($why, $detail) {
+	private function log_batch($why, $detail, $where = 'bulk orders') {
 		(new \Yespo\Integrations\Webtracking\Yespo_Logger())->write_to_file(
 			'NOT SENT',
-			['where' => 'bulk orders', 'blog' => (int) $this->blog_id],
+			['where' => $where, 'blog' => (int) $this->blog_id],
 			$why . ' (' . $detail . ')'
 		);
 	}
@@ -335,8 +379,39 @@ class Yespo_Order
 		if ($timeout !== null) $args['timeout'] = $timeout;
 
 		$result = (new Yespo_Api_Client())->request(self::CUSTOM_ORDER_REQUEST, self::REMOTE_ORDER_YESPO_URL, $data, $args);
-		(new Yespo_Send_Queue())->after_request($result, (string) $type, $offset, $log_temporary, $keep_failure);
+
+		// A 200 that lists the only order of the request in failedOrders is an error, not a success: the bookkeeping runs without
+		// the type (so no success entry is written to the remote log) and the rejected order is written as an error.
+		$rejected = Yespo_Send_Queue::classify($result) === Yespo_Send_Queue::SENT && isset($data['orders']) && count($data['orders']) === 1 && !empty(Yespo_Api_Client::failed_orders($result, $data));
+
+		(new Yespo_Send_Queue())->after_request($result, $rejected ? '' : (string) $type, $offset, $log_temporary, $keep_failure);
+
+		if ($rejected) {
+			// Logging must not change what the caller does with the answer.
+			try {
+				\Yespo\Integrations\Webtracking\Yespo_Logging_Remote::add_orders_bulk_error('200, the order is in failedOrders', $result['raw_body'], (int) $result['code'], $offset);
+			} catch (\Throwable $e) {
+				unset($e);
+			}
+		}
 
 		return $result;
+	}
+
+	/**
+	 * The contact of the registered customer of an order that has no valid contact mark on this site is sent before the order
+	 * (a customer of the site owned by another account is a new contact of this one). A contact that Yespo rejects (a data
+	 * error) is not marked and does not hold the order back: the next activity of the customer sends it again.
+	 *
+	 * @param \WC_Order $order    Order.
+	 * @param bool      $from_job Called by a retry job.
+	 * @return string Empty when no contact was needed, otherwise an outcome constant of Yespo_Send_Queue.
+	 */
+	private function send_first_order_contact($order, $from_job) {
+		$customer_id = (int) $order->get_customer_id();
+
+		if ($customer_id <= 0) return '';
+
+		return (new Yespo_Contact())->send_before_order($customer_id, $from_job);
 	}
 }

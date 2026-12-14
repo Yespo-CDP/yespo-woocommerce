@@ -113,13 +113,18 @@ class Yespo_Account
 	 * The site starts again with a new account (a key of another account was saved): every export run of the site that is not
 	 * completed is closed and none of them is continued. The cursors and the stored deactivation time live in yespo_options,
 	 * which the key save replaces; the lock of the run and the pending state are dropped (the key save sets the pending state
-	 * for the new account). The one place for what has to be forgotten about the old account.
+	 * for the new account) and the deletes that waited to be sent to the old account; the real-time orders window starts again
+	 * from now; the send pause of the old account is dropped (the retry jobs of the old account drop themselves when they run).
+	 * The one place for what has to be forgotten about the old account.
 	 *
 	 * @return void
 	 */
 	public static function reset_run_state() {
 		self::close_run_rows();
 		Yespo_Export_Run::reset();
+		Yespo_Contact::drop_pending_deletes();
+		Yespo_Export_Orders::reset_window_cursor();
+		Yespo_Send_Queue::clear_pause();
 	}
 
 	/**

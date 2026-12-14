@@ -36,15 +36,6 @@ class Yespo_Logging_Data
 			return $this->create_log_entry_order($order_id, $action, $status); //if success returns 1
 	}
 
-	public function create_single_contact_log($email){
-		if(!empty($email)){
-			$user = get_user_by('email', $email);
-			if($user && $user->ID){
-				if(!empty($yespo_contact_id)) return $this->create_log_entry_user($user->ID, 'update');
-			}
-		}
-	}
-
 	//remove contact_id column
 	public function remove_contact_log_column(){
 		global $wpdb;

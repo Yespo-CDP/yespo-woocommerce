@@ -9,6 +9,9 @@ class Yespo_Logging_Remote
 	// Seconds a log call may take: a log must not hold a request or a job for long (the API calls themselves keep their own timeouts).
 	const REQUEST_TIMEOUT = 10;
 
+	// Seconds the next log calls may take at most (set by a caller that has little time left), null for no limit.
+	private static $time_limit = null;
+
 	//added in functions yespo_save_settings_via_form_function()
 	public static function add_api_key_success()
 	{
@@ -388,6 +391,15 @@ class Yespo_Logging_Remote
 		else self::data_sync_error($error_message);
 	}
 
+	/**
+	 * Shorten the time the next log calls may take (a caller that has only a part of a second or a few seconds left).
+	 *
+	 * @param float|null $seconds Seconds, null to remove the limit.
+	 */
+	public static function limit_time($seconds){
+		self::$time_limit = null === $seconds ? null : (float) $seconds;
+	}
+
 	/***
 	 * Private methods
 	 ***/
@@ -438,7 +450,7 @@ class Yespo_Logging_Remote
 		try {
 			$args = [
 				'method'  => "POST",
-				'timeout' => self::REQUEST_TIMEOUT,
+				'timeout' => null === self::$time_limit ? self::REQUEST_TIMEOUT : min(self::REQUEST_TIMEOUT, self::$time_limit),
 				'headers' => [
 					'Accept'        => 'application/json; charset=UTF-8',
 					'Authorization' => 'Basic ' . base64_encode(':' . $auth_data['yespo_api_key']),

@@ -49,6 +49,10 @@ class Yespo_Export_Users
 		// The account waits after a temporary error (see Yespo_Send_Queue): the export goes on when the pause ends.
 		if (empty($status) || $queue->is_waiting()) return;
 
+		// The cursor is read again from the database: another step that took the cron lock later must not start from a value
+		// the options cache of this request kept from before the step before it.
+		$this->id_more_then = intval($this->get_fresh_options_value('yespo_highest_exported_user', 0));
+
 		$startTime = microtime(true);
 		$total = intval($status->total);
 		$exported = intval($status->exported);
@@ -118,10 +122,26 @@ class Yespo_Export_Users
 	}
 
 	public function stop_export_users(){
+		global $wpdb;
+
 		$status = $this->get_user_export_status_processed('active');
 		if(!empty($status) && $status->status == 'active'){
-			$this->update_table_data($status->id, intval($status->exported), 'stopped', '200');
-			return $status;
+			// Only a row that is still active is paused (a step that has just completed it is not turned back), and the counter
+			// the step writes is not touched.
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$paused = $wpdb->query(
+				$wpdb->prepare(
+					"UPDATE %i SET status = %s, code = %s, updated_at = %s WHERE id = %d AND status = %s AND (code IS NULL OR code <> %s)",
+					esc_sql($this->table_name),
+					'stopped',
+					'200',
+					gmdate('Y-m-d H:i:s', time()),
+					intval($status->id),
+					'active',
+					'reset'
+				)
+			);
+			if($paused > 0) return $status;
 		}
 	}
 	public function resume_export_users(){
@@ -254,6 +274,22 @@ class Yespo_Export_Users
 
 		// phpcs:ignore WordPress.DB
 		$found = $wpdb->get_var($wpdb->prepare("SELECT u.ID FROM {$wpdb->users} u WHERE u.ID > %d AND " . $this->get_selection_condition() . " LIMIT 1", 0));
+
+		return $found !== null;
+	}
+
+	/**
+	 * Would the selection of the export of the current site take this customer now: a member of the site without a valid mark of
+	 * the site who is the site's own by the owner rule. Used to find the site a new customer belongs to.
+	 *
+	 * @param int $user_id Customer id.
+	 * @return bool
+	 */
+	public function is_selected($user_id){
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB
+		$found = $wpdb->get_var($wpdb->prepare("SELECT u.ID FROM {$wpdb->users} u WHERE u.ID = %d AND ", absint($user_id)) . $this->get_selection_condition() . ' LIMIT 1');
 
 		return $found !== null;
 	}
@@ -492,6 +528,23 @@ class Yespo_Export_Users
 		$key = is_array($options) ? (string) ($options['yespo_api_key'] ?? '') : '';
 
 		return $key !== $this->started_with_key;
+	}
+
+	/**
+	 * One value of yespo_options read from the table, not from the cache of the request.
+	 *
+	 * @param string $name    Key of yespo_options.
+	 * @param mixed  $default Value when the key or the option is missing.
+	 * @return mixed
+	 */
+	private function get_fresh_options_value($name, $default){
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$raw = $wpdb->get_var($wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1", 'yespo_options'));
+		$options = null === $raw ? array() : maybe_unserialize($raw);
+
+		return is_array($options) && isset($options[$name]) ? $options[$name] : $default;
 	}
 
 }

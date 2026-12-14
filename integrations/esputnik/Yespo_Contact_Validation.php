@@ -4,12 +4,17 @@ namespace Yespo\Integrations\Esputnik;
 
 class Yespo_Contact_Validation
 {
-	const STRING_LENGTH = "/^.{2,40}$/u";
-	const APOSTROPHE = "/^(?!['`’]).*(?<!['`’])$/";
-	const HYPHEN = "/^(?!-).*(?<!-)$/";
-	const LIMIT_NUMBERS_STRING = '/^(?:\D*\d){0,3}\D*$/';
-	const ANY_FIGURE_SYMBOL = '/(?=.*\D)/';
-	const SPECIAL_CHARACTERS_ARRAY = [ '~', '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '=', '+', '[', '{', ']', '}', '\\', '|', ';', ':', ',', '<', '>', '/', '?', '"'];
+	/*** whole value: 1-40 characters (Unicode), no line break at the end ***/
+	const STRING_LENGTH = '/^.{1,40}\z/su';
+	/*** a word: letters, marks (diacritics), digits, "_", apostrophes, hyphen and the dot (the dot is checked separately) ***/
+	const ALLOWED_CHARACTERS = '/^[\p{L}\p{M}\p{Nd}_\'`’ʼ.\-]+\z/u';
+	/*** a word must not start or end with an apostrophe or a hyphen ***/
+	const APOSTROPHE_HYPHEN_EDGE = '/^(?![\'`’ʼ\-]).*(?<![\'`’ʼ\-])\z/su';
+	const DIGIT = '/\p{Nd}/u';
+	const LETTER = '/\p{L}/u';
+	/*** a word with a dot at the end ("Jr.", "X."): at most 3 characters including the dot ***/
+	const MAX_WORD_LENGTH_WITH_DOT = 3;
+	const MAX_DIGITS = 3;
 
 	public static function name_validation(string $name){
 		return self::validation_process($name, 'name');
@@ -21,6 +26,8 @@ class Yespo_Contact_Validation
 	/*** validation process ***/
 	private static function validation_process(string $word, string $type){
 		$validator = new self();
+		// leading and trailing spaces are accepted by Yespo
+		$word = trim($word, ' ');
 		if($validator->length_unicode_validation($word) && $validator->limit_numbers_inside_word($word)){
 			if($validator->can_split_string($word)) return $validator->check_array_requirements($validator->split_string_to_array($word), $type);
 			else return $validator->validation_algorithm($word);
@@ -28,18 +35,14 @@ class Yespo_Contact_Validation
 		return false;
 	}
 
-	/*** validation algorithm ***/
+	/*** validation algorithm (one word, without spaces) ***/
 	private function validation_algorithm(string $word){
-		if ($this->has_apostrophe_inside_word($word)) {
-			if ($this->has_hyphen_inside_word($word)) {
-				if ($this->has_point_at_the_end($word)) {
-					if ($this->limit_numbers_inside_word($word)) {
-						return $this->checking_special_chracters($word);
-					}
-				}
-			}
-		}
-		return false;
+		if($word === '') return false;
+		if(!$this->check_string_function($word, self::ALLOWED_CHARACTERS)) return false;
+		if(!$this->has_point_only_at_the_end($word)) return false;
+		if(substr($word, -1) === '.') $word = substr($word, 0, -1);
+		if(!$this->has_apostrophe_and_hyphen_inside_word($word)) return false;
+		return $this->has_letter($word);
 	}
 
 	/*** VALIDATION RULES ***/
@@ -47,37 +50,25 @@ class Yespo_Contact_Validation
 	private function length_unicode_validation(string $name){
 		return $this->check_string_function($name, self::STRING_LENGTH);
 	}
-	/*** checking for apostrophe ***/
-	private function has_apostrophe_inside_word(string $word){
-		return $this->check_string_function($word,self::APOSTROPHE);
+	/*** checking for apostrophe and hyphen at the start or the end ***/
+	private function has_apostrophe_and_hyphen_inside_word(string $word){
+		return $this->check_string_function($word, self::APOSTROPHE_HYPHEN_EDGE);
 	}
-	/*** checking for hyphen ***/
-	private function has_hyphen_inside_word(string $word){
-		return $this->check_string_function($word,self::HYPHEN);
+	/*** checking for point: only at the end of a short word ("Jr.", "X.") ***/
+	private function has_point_only_at_the_end(string $word){
+		if(strpos($word, '.') === false) return true;
+		if(substr($word, -1) !== '.' || strpos(substr($word, 0, -1), '.') !== false) return false;
+		$length = mb_strlen($word, 'UTF-8');
+		return $length > 1 && $length <= self::MAX_WORD_LENGTH_WITH_DOT;
 	}
-	/*** checking for point at the end ***/
-	private function has_point_at_the_end(string $word){
-		$length = strlen($word) - 1;
-		for($i = 0; $i < $length; $i++){
-			if($word[$i] === '.') return false;
-		}
-		if($word[$length] === '.') {
-			if ($length > 2 || $length < 1) return false;
-		}
-		return true;
-	}
-	/*** checking for limit numbers ***/
+	/*** checking for limit numbers: up to three digits in the whole value ***/
 	private function limit_numbers_inside_word(string $word){
-		if($this->check_string_function($word,self::LIMIT_NUMBERS_STRING)){
-			return $this->check_string_function($word, self::ANY_FIGURE_SYMBOL );
-		} else return false;
+		$digits = preg_match_all(self::DIGIT, $word);
+		return $digits !== false && $digits <= self::MAX_DIGITS;
 	}
-	/*** checking for special characters ***/
-	private function checking_special_chracters(string $word){
-		foreach (self::SPECIAL_CHARACTERS_ARRAY as $character) {
-			if (strpos($word, $character) !== false) return false;
-		}
-		return true;
+	/*** a word must contain a letter (no digits-only, no "_" only) ***/
+	private function has_letter(string $word){
+		return $this->check_string_function($word, self::LETTER);
 	}
 
 	/*** SERVICES FUNCTIONS ***/
@@ -97,7 +88,7 @@ class Yespo_Contact_Validation
 
 		foreach ($array as $element) {
 			if($this->validation_algorithm($element)) {
-				if (strlen($element) > 3) $longerThanThree++;
+				if (mb_strlen($element, 'UTF-8') > 3) $longerThanThree++;
 				else $shorterThanOrEqualToThree++;
 			} else return false;
 		}

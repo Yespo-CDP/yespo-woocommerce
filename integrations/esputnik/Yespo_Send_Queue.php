@@ -57,6 +57,14 @@ class Yespo_Send_Queue
 	private static $deferred_failure = array();
 
 	/**
+	 * Time (microtime) until which a visitor still waits for the end of the script, 0 when nobody waits. A remote log entry
+	 * written by the send path must end before it.
+	 *
+	 * @var float
+	 */
+	private static $waiting_until = 0;
+
+	/**
 	 * A temporary error: no response (network error, timeout), 429 or 5xx.
 	 *
 	 * @param array $result Result of Yespo_Api_Client::request().
@@ -85,6 +93,16 @@ class Yespo_Send_Queue
 		}
 
 		return Yespo_Api_Client::is_unauthorized( $result ) ? self::UNAUTHORIZED : self::DATA;
+	}
+
+	/**
+	 * A visitor waits for the end of the script until this time: the remote log of the sends takes only the time that is left.
+	 *
+	 * @param float $until Time (microtime), 0 when nobody waits.
+	 * @return void
+	 */
+	public static function set_waiting_until( $until ) {
+		self::$waiting_until = (float) $until;
 	}
 
 	/**
@@ -219,11 +237,25 @@ class Yespo_Send_Queue
 			return;
 		}
 
+		// A waiting visitor does not wait for the log: it gets the time that is left, and nothing when none is left.
+		$left = null;
+
+		if ( self::$waiting_until > 0 ) {
+			$left = self::$waiting_until - microtime( true );
+
+			if ( $left <= 0 ) {
+				return;
+			}
+		}
+
 		// Logging must not change what the caller does with the answer.
 		try {
+			Yespo_Logging_Remote::limit_time( $left );
 			Yespo_Logging_Remote::export_data_dealing( $result['raw_body'], (int) $result['code'], $type, $offset );
 		} catch ( \Throwable $e ) {
 			unset( $e );
+		} finally {
+			Yespo_Logging_Remote::limit_time( null );
 		}
 	}
 

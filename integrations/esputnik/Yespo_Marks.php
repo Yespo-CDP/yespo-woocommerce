@@ -143,73 +143,7 @@ class Yespo_Marks
 	 * @return bool
 	 */
 	public static function has_valid_mark_anywhere( $user_id ) {
-		global $wpdb;
-
-		$user_id = absint( $user_id );
-
-		if ( ! $user_id ) {
-			return false;
-		}
-
-		if ( ! is_multisite() ) {
-			return self::is_contact_marked( $user_id );
-		}
-
-		$like = $wpdb->esc_like( $wpdb->base_prefix ) . '%' . $wpdb->esc_like( self::CONTACT_KEY_SUFFIX );
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		$rows = $wpdb->get_results(
-			$wpdb->prepare(
-				"SELECT meta_key, meta_value FROM {$wpdb->usermeta} WHERE user_id = %d AND meta_key LIKE %s",
-				$user_id,
-				$like
-			),
-			ARRAY_A
-		);
-
-		if ( empty( $rows ) ) {
-			return false;
-		}
-
-		$pattern = '/^' . preg_quote( $wpdb->base_prefix, '/' ) . '(?:(\d+)_)?' . preg_quote( self::CONTACT_KEY_SUFFIX, '/' ) . '$/';
-		$marks   = array();
-
-		foreach ( $rows as $row ) {
-			if ( ! preg_match( $pattern, $row['meta_key'], $matches ) ) {
-				continue;
-			}
-
-			$blog_id = ( isset( $matches[1] ) && '' !== $matches[1] ) ? (int) $matches[1] : 1;
-
-			// Only the key the plugin writes for that site counts (the main site has no number in it).
-			if ( $row['meta_key'] !== self::get_contact_key( $blog_id ) ) {
-				continue;
-			}
-
-			$marks[ $blog_id ][] = (string) $row['meta_value'];
-		}
-
-		$current = (int) get_current_blog_id();
-
-		if ( isset( $marks[ $current ] ) ) {
-			$marks = array( $current => $marks[ $current ] ) + $marks;
-		}
-
-		foreach ( $marks as $blog_id => $values ) {
-			$site = get_site( $blog_id );
-
-			if ( ! $site || ! empty( (int) $site->deleted ) ) {
-				continue;
-			}
-
-			$org_id = self::get_org_id( $blog_id );
-
-			if ( '' !== $org_id && in_array( $org_id, $values, true ) ) {
-				return true;
-			}
-		}
-
-		return false;
+		return array() !== self::get_valid_mark_sites( $user_id, true );
 	}
 
 	/**
@@ -845,6 +779,93 @@ class Yespo_Marks
 		}
 
 		return $storage['hpos'] ? array( $orders, $posts ) : array( $posts, $orders );
+	}
+
+	/**
+	 * Sites where the customer has a valid contact mark: the site exists, is not deleted and the mark equals the orgId the
+	 * site has now. The idle state of the site (archived, key rejected, plugin deactivated...) is not looked at. One query
+	 * reads all marks of the customer; the current site comes first. A single site answers with its own mark only.
+	 *
+	 * @param int  $user_id    User id.
+	 * @param bool $first_only Stop at the first valid mark.
+	 * @return int[] Blog ids, the current site first.
+	 */
+	public static function get_valid_mark_sites( $user_id, $first_only = false ) {
+		global $wpdb;
+
+		$user_id = absint( $user_id );
+
+		if ( ! $user_id ) {
+			return array();
+		}
+
+		if ( ! is_multisite() ) {
+			return self::is_contact_marked( $user_id ) ? array( (int) get_current_blog_id() ) : array();
+		}
+
+		$like = $wpdb->esc_like( $wpdb->base_prefix ) . '%' . $wpdb->esc_like( self::CONTACT_KEY_SUFFIX );
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$rows = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT meta_key, meta_value FROM {$wpdb->usermeta} WHERE user_id = %d AND meta_key LIKE %s",
+				$user_id,
+				$like
+			),
+			ARRAY_A
+		);
+
+		if ( empty( $rows ) ) {
+			return array();
+		}
+
+		$pattern = '/^' . preg_quote( $wpdb->base_prefix, '/' ) . '(?:(\d+)_)?' . preg_quote( self::CONTACT_KEY_SUFFIX, '/' ) . '$/';
+		$marks   = array();
+
+		foreach ( $rows as $row ) {
+			if ( ! preg_match( $pattern, $row['meta_key'], $matches ) ) {
+				continue;
+			}
+
+			$blog_id = ( isset( $matches[1] ) && '' !== $matches[1] ) ? (int) $matches[1] : 1;
+
+			// Only the key the plugin writes for that site counts (the main site has no number in it).
+			if ( $row['meta_key'] !== self::get_contact_key( $blog_id ) ) {
+				continue;
+			}
+
+			$marks[ $blog_id ][] = (string) $row['meta_value'];
+		}
+
+		$current = (int) get_current_blog_id();
+
+		if ( isset( $marks[ $current ] ) ) {
+			$marks = array( $current => $marks[ $current ] ) + $marks;
+		}
+
+		$sites = array();
+
+		foreach ( $marks as $blog_id => $values ) {
+			$site = get_site( $blog_id );
+
+			if ( ! $site || ! empty( (int) $site->deleted ) ) {
+				continue;
+			}
+
+			$org_id = self::get_org_id( $blog_id );
+
+			if ( '' === $org_id || ! in_array( $org_id, $values, true ) ) {
+				continue;
+			}
+
+			$sites[] = (int) $blog_id;
+
+			if ( $first_only ) {
+				break;
+			}
+		}
+
+		return $sites;
 	}
 
 	/**

@@ -319,10 +319,10 @@ class Yespo_Export_Orders
 		return $wpdb->query(
 			$wpdb->prepare(
 				"
-                    UPDATE %i
-                    SET exported = %d, status = %s, code = %s, updated_at = %s 
-                    WHERE id = %d AND (code IS NULL OR code <> %s)
-                ",
+					UPDATE %i
+					SET exported = %d, status = %s, code = %s, updated_at = %s 
+					WHERE id = %d AND (code IS NULL OR code <> %s)
+				",
 				$table_name, $exported, $status, $code, $updated_at, $id, 'reset'
 			)
 		);
@@ -388,9 +388,9 @@ class Yespo_Export_Orders
 		$last_id = $wpdb->get_var(
 			$wpdb->prepare(
 				"SELECT ID 
-                FROM %i 
-                ORDER BY ID DESC 
-                LIMIT 1",
+				FROM %i 
+				ORDER BY ID DESC 
+				LIMIT 1",
 				$table_yespo_queue_orders
 			)
 		);
@@ -403,10 +403,10 @@ class Yespo_Export_Orders
 			return $wpdb->query(
 				$wpdb->prepare(
 					"
-                    UPDATE %i
-                    SET yespo_status = %s
-                    WHERE ID = %d
-                    ",
+					UPDATE %i
+					SET yespo_status = %s
+					WHERE ID = %d
+					",
 					$table_yespo_queue_orders,
 					$data['yespo_status'],
 					$last_id
@@ -429,9 +429,9 @@ class Yespo_Export_Orders
 		$last_status = $wpdb->get_var(
 			$wpdb->prepare(
 			"SELECT yespo_status 
-                FROM %i 
-                ORDER BY ID DESC 
-                LIMIT 1",
+				FROM %i 
+				ORDER BY ID DESC 
+				LIMIT 1",
 				$table_yespo_queue_orders
 			)
 		);
@@ -560,11 +560,11 @@ class Yespo_Export_Orders
 		$added = $wpdb->query(
 			$wpdb->prepare(
 				"INSERT INTO %i (export_type, total, exported, status)
-                SELECT %s, %d, %d, %s FROM DUAL
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM %i e WHERE e.export_type = %s AND e.status IN ('active', 'stopped')
-                    AND e.id > COALESCE((SELECT MAX(u.id) FROM %i u WHERE u.export_type = %s), 0)
-                )",
+				SELECT %s, %d, %d, %s FROM DUAL
+				WHERE NOT EXISTS (
+					SELECT 1 FROM %i e WHERE e.export_type = %s AND e.status IN ('active', 'stopped')
+					AND e.id > COALESCE((SELECT MAX(u.id) FROM %i u WHERE u.export_type = %s), 0)
+				)",
 				$table_name,
 				$data['export_type'],
 				$data['total'],

@@ -173,9 +173,9 @@ class Yespo_Order
 			$placeholders_string = implode(", ", $placeholders);
 
 			$sql = "
-                    INSERT INTO {$table_name_order} (order_id, action, status, created_at) 
-                    VALUES {$placeholders_string}
-                    ";
+					INSERT INTO {$table_name_order} (order_id, action, status, created_at) 
+					VALUES {$placeholders_string}
+					";
 
 			// phpcs:ignore WordPress.DB
 			$prepared_sql = $wpdb->prepare($sql, ...$query_values);

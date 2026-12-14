@@ -549,58 +549,8 @@ function yespo_get_current_status_500_function(){
 }
 add_action('wp_ajax_yespo_get_current_status_500', 'yespo_get_current_status_500_function');
 
-/** update user profile on Yespo service **/
-function yespo_update_user_profile_function($user_id, $old_user_data) {
-	if (isset($_POST['wc-ajax']) && sanitize_text_field(wp_unslash($_POST['wc-ajax'])) === 'checkout') {
-		return;
-	}
-
-	if (isset($_POST['action']) && sanitize_text_field(wp_unslash($_POST['action'])) === 'wp-privacy-erase-personal-data') {
-		return;
-	}
-
-	// An idle site sends nothing: the customer is flagged and sent when the site can send again.
-	if (!\Yespo\Integrations\Esputnik\Yespo_Site_State::gate('profile update', array('type' => \Yespo\Integrations\Esputnik\Yespo_Send_Queue::TYPE_CONTACT, 'id' => $user_id))) {
-		return;
-	}
-
-	if (isset($_POST['woocommerce-edit-address-nonce'])) {
-		if (!check_admin_referer('woocommerce-edit-address', 'woocommerce-edit-address-nonce')) {
-			return;
-		}
-		if (!empty($user_id)) {
-			$user = get_user_by('id', $user_id);
-			$request = [
-				'first_name'        => isset($_POST['first_name']) ? sanitize_text_field(wp_unslash($_POST['first_name'])) : '',
-				'last_name'         => isset($_POST['last_name']) ? sanitize_text_field(wp_unslash($_POST['last_name'])) : '',
-				'email'             => isset($_POST['email']) && is_email(wp_unslash($_POST['email'])) ? sanitize_email(wp_unslash($_POST['email'])) : '',
-				'billing_address_1' => isset($_POST['billing_address_1']) ? sanitize_text_field(wp_unslash($_POST['billing_address_1'])) : '',
-				'billing_address_2' => isset($_POST['billing_address_2']) ? sanitize_text_field(wp_unslash($_POST['billing_address_2'])) : '',
-				'billing_city'      => isset($_POST['billing_city']) ? sanitize_text_field(wp_unslash($_POST['billing_city'])) : '',
-				'billing_postcode'  => isset($_POST['billing_postcode']) ? sanitize_text_field(wp_unslash($_POST['billing_postcode'])) : '',
-				'billing_country'   => isset($_POST['billing_country']) ? sanitize_text_field(wp_unslash($_POST['billing_country'])) : '',
-				'billing_state'     => isset($_POST['billing_state']) ? sanitize_text_field(wp_unslash($_POST['billing_state'])) : '',
-				'billing_phone'     => isset($_POST['billing_phone']) ? sanitize_text_field(wp_unslash($_POST['billing_phone'])) : ''
-			];
-
-			return (new \Yespo\Integrations\Esputnik\Yespo_Contact())->update_woo_profile_yespo($request, $user);
-		}
-	} else {
-		if (!empty($user_id)) {
-			$user = get_user_by('id', $user_id);
-
-			if (empty($user->billing_phone) && empty($user->shipping_phone)) {
-				(new \Yespo\Integrations\Esputnik\Yespo_Contact())->remove_user_phone_on_yespo(sanitize_email($user->data->user_email));
-			}
-
-			if (isset($user->data->user_email)) {
-				return (new \Yespo\Integrations\Esputnik\Yespo_Contact())->update_on_yespo($user);
-			}
-		}
-	}
-}
-
-add_action('profile_update', 'yespo_update_user_profile_function', 10, 2);
+/*** Runtime contact events: registration, first activity and profile change are sent once per account at the end of the request ***/
+\Yespo\Integrations\Esputnik\Yespo_Contact_Events::register();
 
 /**
  * Retry of a send that failed for a temporary reason (Action Scheduler job of the send queue). Runs on the site that

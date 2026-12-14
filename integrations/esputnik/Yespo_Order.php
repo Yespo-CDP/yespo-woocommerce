@@ -287,7 +287,6 @@ class Yespo_Order
 				Yespo_Marks::mark_orders([$order->get_id()]);
 				Yespo_Change_Flags::clear(Yespo_Send_Queue::TYPE_ORDER, $pending_flag);
 				(new Yespo_Logging_Data())->create_entry_order($order->get_id(), $operation, $response); //add entry to logfile
-				(new Yespo_Logging_Data())->create_single_contact_log($order->get_billing_email()); //add entry contact log file
 			}
 		} else if($status === Yespo_Send_Queue::UNAUTHORIZED){
 			// The key is rejected and the site is idle now: an order that was sent before waits as a flag until a key works

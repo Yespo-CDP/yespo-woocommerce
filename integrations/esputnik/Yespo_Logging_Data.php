@@ -36,15 +36,6 @@ class Yespo_Logging_Data
 			return $this->create_log_entry_order($order_id, $action, $status); //if success returns 1
 	}
 
-	public function create_single_contact_log($email){
-		if(!empty($email)){
-			$user = get_user_by('email', $email);
-			if($user && $user->ID){
-				if(!empty($yespo_contact_id)) return $this->create_log_entry_user($user->ID, 'update');
-			}
-		}
-	}
-
 	//remove contact_id column
 	public function remove_contact_log_column(){
 		global $wpdb;
@@ -80,7 +71,7 @@ class Yespo_Logging_Data
 			return $wpdb->query(
 				$wpdb->prepare(
 					"INSERT INTO %i (user_id, action, yespo, log_date)
-                    VALUES (%s, %s, %d, %s)",
+					VALUES (%s, %s, %d, %s)",
 					$table_name,
 					$data['user_id'],
 					$data['action'],
@@ -128,9 +119,9 @@ class Yespo_Logging_Data
 				return $wpdb->query(
 					$wpdb->prepare(
 						"
-                        INSERT INTO %i (order_id, action, status, created_at) 
-                        VALUES (%s, %s, %s, %s)
-                        ",
+						INSERT INTO %i (order_id, action, status, created_at) 
+						VALUES (%s, %s, %s, %s)
+						",
 						$table_name_order,
 						$data['order_id'],
 						$data['action'],

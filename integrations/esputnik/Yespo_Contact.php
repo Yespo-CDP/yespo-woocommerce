@@ -40,19 +40,6 @@ class Yespo_Contact
 		$this->table_yespo_removed = $this->wpdb->prefix . 'yespo_removed_users';
 	}
 
-	public function update_on_yespo($user){
-		if (!Yespo_Contact_Mapping::is_mappable($user)) {
-			Yespo_Site_State::log_not_sent('contact update', 'WooCommerce is not loaded, the contact has a state', 'user ' . $user->ID);
-			return esc_html__( 'The contact cannot be mapped without WooCommerce', 'yespo-cdp' );
-		}
-
-		return $this->process_on_yespo(Yespo_Contact_Mapping::woo_to_yes($user), 'update', $user->ID);
-	}
-
-	public function update_woo_profile_yespo($request, $user){
-		return $this->process_on_yespo(Yespo_Contact_Mapping::update_woo_to_yes($request, $user->ID), 'update', $user->ID);
-	}
-
 	/**
 	 * One batch of the initial export (POST /v1/contacts). After a 200 with an asyncSessionId the contacts of the batch are
 	 * marked as sent, except those that Yespo lists in failedContacts; the "change not sent" flags are cleared only for the
@@ -107,12 +94,6 @@ class Yespo_Contact
 		$batch['marked'] = count($done);
 
 		return $batch;
-	}
-
-	public function remove_user_phone_on_yespo($email){
-		if (is_email($email)) {
-			return $this->process_on_yespo(Yespo_Contact_Mapping::clean_user_phone_data($email), 'clean');
-		}
 	}
 
 	public function delete_from_yespo($user_id, $relocate = false){
@@ -175,9 +156,6 @@ class Yespo_Contact
 			// The caller (export_bulk_users()) reads the whole answer.
 			return $result;
 		} else {
-			if ($operation === 'update' && $wc_id !== null) return $this->update_on_yespo_runtime($data, $wc_id);
-			if ($operation === 'clean') $url = self::REMOTE_CONTACTS_ESPUTNIK_URL;
-
 			$pending_flag = $wc_id !== null ? Yespo_Change_Flags::read(Yespo_Send_Queue::TYPE_CONTACT, [$wc_id]) : [];
 
 			$response = $this->send_request($url, $request, $data, null, 1000000);
@@ -270,7 +248,83 @@ class Yespo_Contact
 			return ['status' => Yespo_Send_Queue::REFUSED];
 		}
 
-		return $this->send_update(Yespo_Contact_Mapping::woo_to_yes($user), $user_id, true);
+		// Decided before the update: a successful update marks the contact, and a contact sent for the first time has no phone to clear.
+		$clean = $this->needs_phone_clean($user);
+
+		$outcome = $this->send_update(Yespo_Contact_Mapping::woo_to_yes($user), $user_id, true);
+
+		// The phone of a contact that has none any more is cleared after its update (see send_at_request_end()); a failure of the
+		// clearing repeats the job, both requests are repeatable.
+		if ($clean && $outcome['status'] === Yespo_Send_Queue::SENT) {
+			$cleaned = $this->clean_phone($user, Yespo_Send_Queue::REQUEST_TIMEOUT, true);
+			if ($cleaned !== '') return ['status' => $cleaned];
+		}
+
+		return $outcome;
+	}
+
+	/**
+	 * Runtime send of one contact to the account of the current site, made by the end-of-request sender: the contact is built
+	 * from the customer as it is saved now. A temporary failure (or an outage that is going on) queues a retry job. A contact
+	 * that was sent before and has no phone any more gets its phone cleared in Yespo after its update (the clearing is a bulk
+	 * request by e-mail: sent before the update it could create an empty contact with a new e-mail).
+	 *
+	 * @param int       $user_id User id.
+	 * @param int|float $timeout  Seconds a request may take.
+	 * @param float     $deadline Time (microtime) after which no new request starts because a visitor waits; 0 for no limit. A contact
+	 *                            whose update was sent but whose phone clearing does not fit before the deadline is left to a retry job.
+	 * @return array status (an outcome constant of Yespo_Send_Queue; temporary when a retry job was queued or none could be).
+	 */
+	public function send_at_request_end($user_id, $timeout, $deadline = 0){
+		if (!Yespo_Site_State::is_built_on_current_site($this->blog_id, 'contact send') || !Yespo_Site_State::gate('contact send')) {
+			return ['status' => Yespo_Send_Queue::REFUSED];
+		}
+
+		if (empty(get_option('yespo_options'))) return ['status' => Yespo_Send_Queue::REFUSED];
+
+		$user = get_userdata($user_id);
+		if (!$user) return ['status' => Yespo_Send_Queue::MISSING];
+
+		if (!Yespo_Contact_Mapping::is_mappable($user)) {
+			Yespo_Site_State::log_not_sent('contact send', 'WooCommerce is not loaded, the contact has a state', 'user ' . $user_id);
+			return ['status' => Yespo_Send_Queue::REFUSED];
+		}
+
+		$queue = new Yespo_Send_Queue();
+
+		// During an outage nobody waits for the timeout.
+		if ($queue->should_queue_at_once()) {
+			$this->queue_runtime_update($queue, $user_id);
+			return ['status' => Yespo_Send_Queue::TEMPORARY];
+		}
+
+		// Decided before the update: a successful update marks the contact, and a contact sent for the first time has no phone to clear.
+		$clean = $this->needs_phone_clean($user);
+
+		$outcome = $this->send_update(Yespo_Contact_Mapping::woo_to_yes($user), $user_id, false, $timeout);
+
+		if ($outcome['status'] === Yespo_Send_Queue::TEMPORARY) {
+			$this->queue_runtime_update($queue, $user_id);
+			return $outcome;
+		}
+
+		if (!$clean || $outcome['status'] !== Yespo_Send_Queue::SENT) return $outcome;
+
+		// The time of the visitor is used up by the update: the retry job does both requests again (a flag is not enough, the
+		// bulk request of a flag does not clear a phone).
+		if ($deadline > 0 && microtime(true) >= $deadline) {
+			$this->queue_runtime_update($queue, $user_id);
+			return ['status' => Yespo_Send_Queue::TEMPORARY];
+		}
+
+		$cleaned = $this->clean_phone($user, $timeout, false);
+
+		if ($cleaned === Yespo_Send_Queue::TEMPORARY) {
+			$this->queue_runtime_update($queue, $user_id);
+			return ['status' => $cleaned];
+		}
+
+		return ($cleaned === Yespo_Send_Queue::UNAUTHORIZED) ? ['status' => $cleaned] : $outcome;
 	}
 
 	/**
@@ -279,29 +333,6 @@ class Yespo_Contact
 	private function send_request($url, $method, $data = '', $type = '', $offset = 0) {
 		// A temporary error is remote-logged here only outside the request of a customer (cron, WP-CLI); there is no job to log it.
 		return Yespo_Api_Client::to_legacy_response($this->request_result($url, $method, $data, $type, $offset, null, $this->is_background_request()), $method, $type);
-	}
-
-	/**
-	 * Runtime update of a contact (profile save): the first attempt in the request with a short timeout, a temporary failure
-	 * (or an outage that is going on) queues a retry job.
-	 */
-	private function update_on_yespo_runtime($data, $user_id){
-		$queue = new Yespo_Send_Queue();
-
-		// During an outage the customer does not wait for the timeout.
-		if ($queue->should_queue_at_once()) {
-			return $this->queue_runtime_update($queue, $user_id);
-		}
-
-		$outcome = $this->send_update($data, $user_id, false);
-
-		if ($outcome['status'] === Yespo_Send_Queue::SENT) return true;
-
-		if ($outcome['status'] === Yespo_Send_Queue::TEMPORARY) {
-			return $this->queue_runtime_update($queue, $user_id);
-		}
-
-		return esc_html__( 'Other user authorization operation', 'yespo-cdp' );
 	}
 
 	/**
@@ -321,12 +352,13 @@ class Yespo_Contact
 	 * @param array $data      Contact.
 	 * @param int   $user_id   User id.
 	 * @param bool  $from_job  Called by a retry job: a temporary error is written to the remote log at once.
+	 * @param int|float $timeout Seconds the request may take.
 	 * @return array status (an outcome constant of Yespo_Send_Queue).
 	 */
-	private function send_update($data, $user_id, $from_job){
+	private function send_update($data, $user_id, $from_job, $timeout = Yespo_Send_Queue::REQUEST_TIMEOUT){
 		$pending_flag = Yespo_Change_Flags::read(Yespo_Send_Queue::TYPE_CONTACT, [$user_id]);
 
-		$result = $this->request_result(self::REMOTE_CONTACT_ESPUTNIK_URL, self::CUSTOM_REQUEST, $data, '', 1000000, Yespo_Send_Queue::REQUEST_TIMEOUT, $from_job, !$from_job);
+		$result = $this->request_result(self::REMOTE_CONTACT_ESPUTNIK_URL, self::CUSTOM_REQUEST, $data, '', 1000000, $timeout, $from_job, !$from_job);
 		$status = Yespo_Send_Queue::classify($result, true);
 
 		if ($status === Yespo_Send_Queue::SENT) {
@@ -373,5 +405,37 @@ class Yespo_Contact
 	 */
 	private function is_background_request() {
 		return wp_doing_cron() || (defined('WP_CLI') && WP_CLI);
+	}
+
+	/**
+	 * Does the phone of the contact have to be cleared in Yespo: the customer has none now and the contact was sent before (only
+	 * a sent contact has a phone there). To be asked before the contact is sent: the send marks it.
+	 *
+	 * @param \WP_User $user Customer as saved now.
+	 * @return bool
+	 */
+	private function needs_phone_clean($user) {
+		if (!empty($user->billing_phone) || !empty($user->shipping_phone)) return false;
+
+		return is_email($user->user_email) && Yespo_Marks::is_contact_marked($user->ID);
+	}
+
+	/**
+	 * Clear the phone of a contact in Yespo (the contact update does not clear a phone), by e-mail. Only after the update of the
+	 * contact was sent: a bulk request for an e-mail that Yespo does not know yet creates an empty contact.
+	 *
+	 * @param \WP_User  $user     Customer as saved now.
+	 * @param int|float $timeout  Seconds the request may take.
+	 * @param bool      $from_job Called by a retry job: a temporary error is written to the remote log at once.
+	 * @return string Outcome constant of Yespo_Send_Queue when the temporary error or the 401 stops the send, otherwise empty.
+	 */
+	private function clean_phone($user, $timeout, $from_job) {
+		$result = $this->request_result(self::REMOTE_CONTACTS_ESPUTNIK_URL, self::CUSTOM_REQUEST, Yespo_Contact_Mapping::clean_user_phone_data($user->user_email), '', 1000000, $timeout, $from_job, !$from_job);
+		$status = Yespo_Send_Queue::classify($result);
+
+		// The key is rejected and the site is idle now: the change waits as a flag until a key works.
+		if ($status === Yespo_Send_Queue::UNAUTHORIZED) Yespo_Change_Flags::set(Yespo_Send_Queue::TYPE_CONTACT, $user->ID, 0, false);
+
+		return ($status === Yespo_Send_Queue::TEMPORARY || $status === Yespo_Send_Queue::UNAUTHORIZED) ? $status : '';
 	}
 }

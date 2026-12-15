@@ -6,9 +6,7 @@ class YespoTracker
 		this.getAppInboxAuthToken = trackingData.getAppInboxAuthToken;
 		this.getAuthCallbackNonce = trackingData.getAuthCallbackNonce;
 		this.action = action;
-		this.storageProductAdded = 'productAdded';
-
-
+		this.blogId = trackingData.blogId;
 
 		if (trackingData.category) this.category = trackingData.category;
 		if (trackingData.product) this.product = trackingData.product;
@@ -16,7 +14,7 @@ class YespoTracker
 
 		if (trackingData.front) this.front = trackingData.front;
 		if (trackingData.notFound) this.notFound = trackingData.notFound;
-		if (trackingData.tenantWebId) this.tenantWebIdNonce = trackingData.tenantWebId;
+		if (trackingData.customerData) this.customerData = trackingData.customerData;
 
 		this.start();
 	}
@@ -30,7 +28,12 @@ class YespoTracker
 		if(this.front && this.action === null) this.sendFront(this.front);
 		if(this.notFound && this.action === null) this.sendNotFound(this.notFound);
 
-		this.actionTenantIdWebId();
+		if(this.customerData && this.action === null) this.sendCustomerData(this.customerData);
+	}
+
+	// Name of the key that keeps the flag "a product was added" in the tab session.
+	static get storageProductAdded(){
+		return 'productAdded';
 	}
 
 
@@ -59,9 +62,24 @@ class YespoTracker
 		if (typeof cart.cartPageKey === 'string' && cart.cartPageKey === 'StatusCartPage') eS('sendEvent', cart.cartPageKey);
 	}
 
-	static userData(customerData){
-		//console.log(customerData);
+	// CustomerData goes from the browser, once per tab session and site of the network.
+	sendCustomerData(customerData){
+		const userId = String(parseInt(customerData.externalCustomerId, 10));
+		const storageKey = 'yespo_customer_data_sent_' + this.blogId;
+
+		try {
+			if (sessionStorage.getItem(storageKey) === userId) return;
+		} catch (err) {
+			return;
+		}
+
 		eS('sendEvent', 'CustomerData', { 'CustomerData': { 'externalCustomerId': parseInt(customerData.externalCustomerId, 10), 'user_email': String(customerData.user_email), 'user_name': String(customerData.user_name), 'user_phone': String(customerData.user_phone) } });
+
+		try {
+			sessionStorage.setItem(storageKey, userId);
+		} catch (err) {
+			// The flag is not kept: the event is sent again on the next page.
+		}
 	}
 
 	cartMapping(cart){
@@ -107,8 +125,6 @@ class YespoTracker
 			if (xhr.readyState === 4 && xhr.status === 200) {
 				let response = JSON.parse(xhr.responseText);
 				if (((response.data.cart && response.data.cart.products && response.data.cart.products.length > 0) && cart === 'cart') || cart === 'cart_empty' || cart === 'cart_batch') this.sendCart(response.data.cart);
-			} else if (xhr.readyState === 4) {
-				console.log('Error fetching cart data:', xhr.status, xhr.statusText);
 			}
 		};
 
@@ -160,14 +176,13 @@ class YespoTracker
 		const originalOpen = XMLHttpRequest.prototype.open;
 		const originalSend = XMLHttpRequest.prototype.send;
 		let hasTriggered = false;
-		let storaged = sessionStorage.getItem(this.storageProductAdded)
+		let storaged = sessionStorage.getItem(YespoTracker.storageProductAdded);
 
 		XMLHttpRequest.prototype.open = function (method, url) {
 			if ( (url.includes('wc-ajax=add_to_cart') || url.includes('wc-ajax=get_refreshed_fragments')  ) && (storaged !== 'true')  && !hasTriggered ) {
 
 				hasTriggered = true;
-				console.log('AJAX add to cart triggered');
-				sessionStorage.removeItem(this.storageProductAdded);
+				sessionStorage.removeItem(YespoTracker.storageProductAdded);
 				setTimeout(() => {
 					new YespoTracker('cart');
 					hasTriggered = false;
@@ -198,15 +213,15 @@ class YespoTracker
 
 		if (addToCartButton) {
 			addToCartButton.addEventListener('click', function(event) {
-				sessionStorage.setItem(this.storageProductAdded, 'true');
+				sessionStorage.setItem(YespoTracker.storageProductAdded, 'true');
 			});
 		}
 	}
 
 	static getProductStorage(){
-		if (sessionStorage.getItem(this.storageProductAdded) === 'true') {
+		if (sessionStorage.getItem(YespoTracker.storageProductAdded) === 'true') {
 			new YespoTracker('cart');
-			sessionStorage.removeItem(this.storageProductAdded);
+			sessionStorage.removeItem(YespoTracker.storageProductAdded);
 		}
 	}
 
@@ -222,14 +237,6 @@ class YespoTracker
 			YespoTracker.emptyCart();
 			YespoTracker.addProductStorage();
 			YespoTracker.getProductStorage();
-
-			YespoTracker.trackAuthIntent();
-			YespoTracker.trackAuthAfterRedirect();
-			YespoTracker.trackLogoutReset();
-			YespoTracker.trackOrderSuccess();
-
-		} else {
-			console.log('trackingData is not defined');
 		}
 	}
 
@@ -249,10 +256,8 @@ class YespoTracker
 							let response = JSON.parse(xhr.responseText);
 
 							if (response && response.success && response.token) {
-								console.log(`auth token: ${response.token}`);
 								resolve(response.token);
 							} else {
-								console.log(`no token`);
 								reject('');
 							}
 						} catch (e) {
@@ -270,88 +275,6 @@ class YespoTracker
 			);
 		});
 	}
-	//send wedId to backend
-	checkWebIdOnLoad(webId, orgId, esState= '') {
-
-		if (!webId || typeof webId !== "string" || webId.trim() === "") {
-			console.warn("webId is empty or invalid.");
-		}
-
-		if (!orgId) {
-			console.warn("orgId is empty or invalid.");
-		}
-
-		//const userAgent = navigator.userAgent; // needs to be removed
-
-		fetch(this.ajaxUrl, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-			body: new URLSearchParams({
-				action: 'save_webid',
-				webId: webId,
-				orgId: orgId,
-				//userAgent: userAgent, // needs to be removed
-				//esState:esState, // needs to be removed
-				yespo_tenant_webid_nonce_name: this.tenantWebIdNonce
-			})
-		})
-			.then(response => {
-				if (!response.ok) {
-					throw new Error(`HTTP error! Status: ${response.status}`);
-				}
-				return response.json();
-			})
-			.then(data => {
-				console.log('Answer of WordPress server:', data);
-
-				if (data?.data?.webId?.saved === false) {
-					//console.warn("webId not saved, retrying in 5 seconds...");
-
-					setTimeout(() => {
-						let newWebId = "";
-						try {
-							newWebId = this.getWebIdData();
-						} catch (error) {
-							console.error("Failed to parse document.cookie:", error);
-						}
-
-						this.checkWebIdOnLoad(newWebId, orgId);
-					}, 5000);
-				}
-			})
-			.catch(error => console.error('Error sending webId:', error));
-	}
-
-	actionTenantIdWebId() {
-		const observeConfig = { childList: true, subtree: true };
-		const observer = new MutationObserver(() => {
-			if (window._esConfig) {
-				observer.disconnect();
-				const orgId = window._esConfig?.orgId || "";
-
-				let esState = localStorage.getItem("esState"); //needs to be removed
-
-				let webId = "";
-
-				try {
-					webId = this.getWebIdData();
-				} catch (error) {
-					console.error("Failed to parse document.cookie:", error);
-				}
-
-				//this.checkWebIdOnLoad(webId, orgId, esState); // only for debugging
-				this.checkWebIdOnLoad(webId, orgId);
-			}
-		});
-
-		observer.observe(document, observeConfig);
-	}
-
-	getWebIdData(){
-		const match = document.cookie.match(/(?:^|; )sc=([^;]*)/);
-		return match ? decodeURIComponent(match[1]) : null;
-	}
-
 	/*** Observer Interaction functions ***/
 	//mapping
 	generateImpressions(elements) {
@@ -403,92 +326,6 @@ class YespoTracker
 		const elements = document.querySelectorAll(observed);
 		elements.forEach(element => observer.observe(element));
 	}
-
-	//Authentication, registration method
-	static trackAuthIntent() {
-		document.addEventListener('submit', function (e) {
-			const form = e.target;
-			if (!(form instanceof HTMLFormElement)) return;
-
-			if (form.classList.contains('login')) {
-				const isCheckout = !!form.closest('.woocommerce-checkout');
-				sessionStorage.setItem(
-					'yespo_auth_intent',
-					isCheckout ? 'login_checkout' : 'login'
-				);
-			}
-
-			if (form.classList.contains('register')) {
-				sessionStorage.setItem('yespo_auth_intent', 'register');
-			}
-		});
-	}
-
-	static trackAuthAfterRedirect() {
-		try {
-			const intent = sessionStorage.getItem('yespo_auth_intent');
-			const alreadyTracked = sessionStorage.getItem('yespo_auth_tracked');
-			if (!intent || alreadyTracked) return;
-
-			const isLoggedIn =
-				document.body?.classList?.contains('logged-in') ||
-				!!document.querySelector('a[href*="customer-logout"]') ||
-				!!document.querySelector('.woocommerce-MyAccount-content');
-
-			if (isLoggedIn) {
-				//console.log('AUTH SUCCESS AFTER REDIRECT:', intent);
-
-				if (intent === 'login' || intent === 'login_checkout') {
-					//console.log(intent === 'login_checkout' ? 'checkout login success' : 'logged');
-					this.userData(trackingData.customerData);
-				}
-
-				if (intent === 'register') {
-					//console.log('registered');
-					this.userData(trackingData.customerData);
-				}
-
-				sessionStorage.setItem('yespo_auth_tracked', 'true');
-				sessionStorage.removeItem('yespo_auth_intent');
-			}
-		} catch (err) {
-			console.warn('Auth tracking error:', err);
-		}
-	}
-
-	static trackLogoutReset() {
-		document.addEventListener('click', function (e) {
-			const target = e.target;
-			if (target?.closest('a[href*="customer-logout"]')) {
-				sessionStorage.removeItem('yespo_auth_tracked');
-				sessionStorage.removeItem('yespo_auth_intent');
-			}
-		});
-	}
-
-	static trackOrderSuccess() {
-		try {
-			const alreadyTracked = sessionStorage.getItem('yespo_order_tracked');
-
-			const isClassic = document.body?.classList?.contains('woocommerce-order-received');
-			const isBlocks = !!document.querySelector('[data-block-name="woocommerce/order-confirmation-status"]');
-
-			if ((isClassic || isBlocks) && !alreadyTracked) {
-				//console.log('TRACKING ORDER SUCCESS');
-				this.userData(trackingData.customerData);
-
-				sessionStorage.setItem('yespo_order_tracked', 'true');
-			}
-
-			if (!isClassic && !isBlocks) {
-				sessionStorage.removeItem('yespo_order_tracked');
-			}
-		} catch (err) {
-			console.warn('Order tracking error:', err);
-		}
-	}
-
-
 }
 
 document.addEventListener('DOMContentLoaded', YespoTracker.init);

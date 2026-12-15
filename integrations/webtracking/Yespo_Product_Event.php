@@ -13,7 +13,8 @@ class Yespo_Product_Event extends Yespo_Web_Tracking_Abstract
 
 	public function get_data(){
 		// TODO: Implement get_data() method.
-		if(is_product()){
+		// The global product may be missing or not a product object: no event then.
+		if(is_product() && $this->product instanceof \WC_Product){
 			return [
 				'id' => $this->getId(),
 				'price' => $this->getPrice(),

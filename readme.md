@@ -95,7 +95,7 @@ During plugin installation, the following tables are created in the database:
 
 **Cron jobs** exist only while the site has an API key. They are scheduled (if missing) or cleared (when there is no key) on every load of the site (hook init), never during the activation itself, and are cleared on deactivation:  
      yespo\_export\_data\_cron – every minute (custom interval every\_minute): data export, see [Cron export tasks](#cron-export-tasks)  
-     yespo\_script\_cron\_event – hourly: removes yespo\_curl\_json entries older than 30 days  
+     yespo\_script\_cron\_event – hourly: removes yespo\_curl\_json entries older than 30 days and checks the site address against the one the tracking domain and web push were registered for (see [Site address check](#site-address-check))  
      yespo\_remove\_old\_logs – daily: removes old entries from the log file, see [Local log file](#local-log-file)
 
 # Plugin authorization
@@ -435,27 +435,44 @@ When a site is deleted, the filter wpmu\_drop\_tables adds the ten tables of the
 * **MainPage**: sends "MainPage" when the homepage is opened. The value is retrieved in the class Yespo\_Front\_Event and passed to Yespo via the method sendFront().  
 * **NotFound**: sends "NotFound" for 404 pages. The value is retrieved in the class Yespo\_NotFound\_Event and passed to Yespo via the method sendNotFound().  
 * **StatusCartPage**: sends "StatusCartPage" when the cart page is opened. The value is retrieved in the class Yespo\_Cart\_Event, where the method get\_cart\_page() checks whether the current page is the cart. Then, it is passed to Yespo via the method sendCart().  
-* **CustomerData**: sent via the method userData() after login or registration through the WooCommerce forms (including login on the checkout page) — once until logout — and on the order received page. The data (externalCustomerId, user\_email, user\_name, user\_phone) is passed to the page by the class Yespo\_Web\_Tracking\_Aggregator when the user has the user\_auth\_label meta, which the backend sets at login and profile update (see Backend events) and removes after passing.
+* **CustomerData**: sent from the browser via the method userData() for a logged-in customer (staff included) whose contact has a valid mark of this site (Yespo\_Marks::is\_contact\_marked()), at most once per browser tab and site: the sessionStorage key yespo\_customer\_data\_sent\_{blog id} holds the id of the customer it was sent for, and it is set only after the event was sent (a registration whose mark is written after the redirect gets CustomerData on the next page). The data (externalCustomerId, user\_email, user\_name, user\_phone) is read from the saved WooCommerce customer by the class Yespo\_User\_Event and passed to the page by the class Yespo\_Web\_Tracking\_Aggregator. A customer without a mark of this site (for example one who is marked only on another site of the network) is anonymous here until the first order is sent. There is no server-side CustomerData, no webcontact request and no user\_auth\_label user meta any more (the update and the uninstallation still delete the meta of 1.2.2)
 
 For the block-based cart and checkout, requests to the WooCommerce Store API (/wc/store/v1/batch) are intercepted by the method interceptFetch() to refresh the cart data.
 
 ## Backend events (via curl at https://tracker.yespo.io/api/v2)
 
-* **CustomerData:**  
-  * Tracked by the WordPress hooks wp\_login (login) and profile\_update (profile update). Data is formed using the method handle\_user\_event() of the class Yespo\_User\_Event and sent to Yespo; the user is marked with the user\_auth\_label meta for the frontend CustomerData event  
-  * Tracked by the WooCommerce hook woocommerce\_thankyou (after order placement) via the method after\_order\_complete() of the class Yespo\_User\_Event  
 * **StatusCart:**  
   * Product addition to cart is tracked by the WooCommerce hook woocommerce\_add\_to\_cart. The method add\_to\_cart\_event() of the class Yespo\_Cart\_Event forms and sends the data to Yespo  
   * Product quantity change is tracked by the WooCommerce hook woocommerce\_after\_cart\_item\_quantity\_update. The method after\_cart\_item\_quantity\_update() of the class Yespo\_Cart\_Event forms and sends the data to Yespo  
   * Product removal from the cart or clearing the cart is tracked by the WooCommerce hook woocommerce\_cart\_item\_removed. The method cart\_item\_removed() of the class Yespo\_Cart\_Event forms and sends the data to Yespo.  
 * **PurchasedItems**:  
-  * Tracked by the hook woocommerce\_thankyou when a user completes an order on the checkout page and is redirected to the thank you page. The method send\_order\_to\_yespo() of the class Yespo\_Purchased\_Event forms and sends the data to Yespo
+  * Tracked by the hook woocommerce\_thankyou when a user completes an order on the checkout page and is redirected to the thank you page. The method send\_order\_to\_yespo() of the class Yespo\_Purchased\_Event forms and sends the data to Yespo, once per order (the transient yespo\_purchase\_sent\_{order id}, one day, so a reload of the thank you page sends nothing). The purchase carries the cart GUID of this visitor; without one it gets a new GUID
 
-For these events, orgId and webId are intercepted by the method actionTenantIdWebId() of the class YespoTracker and stored in the session via the wp\_ajax\_nopriv\_save\_webid hook and the yespo\_save\_webid\_to\_session() function.
+The cart GUID is kept per visitor in the WooCommerce session (keys yespo\_cart\_guid and yespo\_cart\_events), not in yespo\_options; without a WooCommerce session (admin, cron, REST) nothing is written. The repeat protection of the cart events (the same event within 3 seconds) is kept in the same session, so visitors do not hide each other's events. An emptied cart sends an empty StatusCart with the stored GUID.
 
-The values are retrieved using the methods get\_webId() and get\_orgId() of the class Yespo\_User\_Event and appended to the events.
+The webId of the server events is the sc cookie the tracker sets in the browser (read from the request by the method get\_webId() of the class Yespo\_User\_Event); without the cookie no server event is sent. No PHP session is started, and the AJAX action save\_webid of 1.2.2 does not exist. The tenantId parameter is the siteId stored in the yespo\_tenant\_id key of the yespo\_options option, added to events via the method get\_tenant\_id\_from\_options() of the class Yespo\_Web\_Tracking\_Script.
 
-The tenantId parameter is the siteId from the response to POST [https://yespo.io/api/v1/site/domains](https://yespo.io/api/v1/site/domains) (domain registration after authorization). It is stored using the method add\_tenant\_id\_to\_options() of the class Yespo\_Web\_Tracking\_Script in the yespo\_tenant\_id property of the yespo\_options option. Then tenantId  is added to events via the method get\_tenant\_id\_from\_options() of the class Yespo\_Web\_Tracking\_Script.
+A site that cannot send (no key, key rejected, account taken, archived) prints no tracker and no web push script, sends no server events, and the tracking AJAX actions answer an error.
+
+## Tracking domain
+
+After authorization the class Yespo\_Web\_Tracking\_Script registers the host of the site (the stored home option, not home\_url(), which follows the scheme of the current request; normalized by the class Yespo\_Site\_Url: lower case, no trailing dot, internationalized names in punycode when the intl extension exists, www kept, no scheme, port or path) with POST [https://yespo.io/api/v1/site/domains](https://yespo.io/api/v1/site/domains) in the method register\_domain(). The answer decides:
+
+* **200 or 201 with siteId** – the siteId is stored in yespo\_tenant\_id (replacing the old one) and the state yespo\_tracking\_domain\_state is removed. Yespo answers "Already exists" with the siteId of the organization to any domain when the organization has one, so the answer does not prove that this host is registered
+* **A 2xx without siteId** (a stored siteId is kept) or **a failure that will not change by waiting** (400 and other 4xx except 401 and 429) – yespo\_tracking\_domain\_state = {code, message, time} ("tracking domain not registered")
+* **401** – the key is rejected, the site cannot send (see [Site state](#site-state)); the state and the stored host stay as they are
+* **No response, timeout, 429, 5xx** – no state is stored. At the key save, "Try again" and the key check of the plugin page (a missing siteId) the stored host becomes pending, and the hourly check below registers again; the hourly check itself keeps the old host and tries again at its next run
+
+After a 2xx the method refresh\_held\_domain() reads GET [https://yespo.io/api/v1/site/domains](https://yespo.io/api/v1/site/domains) (the domain Yespo holds: one object {domain, siteId}) and stores the domain in yespo\_held\_domain; a failed read keeps the old value. The tracking script itself (GET /v1/site/script) is fetched only at the key save and by "Try again": it is not tied to a domain, and fetching it again would turn App Inbox off.
+
+## Site address check
+
+yespo\_options holds the origin the web push was registered for (yespo\_webpush\_origin: scheme, host, port) and the host the tracking domain was registered for (yespo\_tracking\_host). Both are written after an answer that decides the call (2xx, or a failure that will not change); after a key save or "Try again" that got no such answer they are set to pending. The hourly cron job yespo\_script\_cron\_event calls Yespo\_Site\_Url::watch() after the log cleanup (only for a site that can send; an idle site does nothing):
+
+* a value that is absent (a site set up by 1.2.2) is only stored, without a call to Yespo
+* origin differs from the stored one (or pending) – web push is registered again, the stored script is replaced
+* host differs (or pending) – the tracking domain is registered again, the held domain is read, and yespo\_address\_changed = {old, new, time} is stored once per new host
+* a temporary error keeps the old value, so the next run tries again
 
 # Web push functionality
 
@@ -468,11 +485,12 @@ After the plugin is updated or user is authorized for the first time via API key
    * serviceWorkerName  
    * serviceWorkerPath  
    * serviceWorkerScope  
-2. If the response is 200, the plugin sends a GET request to [https://yespo.io/api/v1/site/webpush/script?domain=](https://yespo.io/api/v1/site/webpush/script?domain=)...  
+2. The answer body is read: HTTP 200 with a non-empty errors object ("Domain can't be reached", "Domain already in use") is a failure, like 400 (the host belongs to another organization). The site then has "web push unavailable": the label yespo\_webpush\_label\_400 and Yespo's message as is (yespo\_webpush\_message) are stored, the stored web push script is removed, and nothing retries until the key is saved again, "Try again" succeeds or the origin of the site changes (see [Site address check](#site-address-check)); a successful registration removes the label and the message. A temporary error (no response, 429, 5xx) or a 401 stores no such state; a 500 at the key save or "Try again" starts the short retry of the 500 labels (yespo\_webpush\_label\_500, a few minutes, by the export cron), and the stored origin becomes pending so that the hourly check registers again. Any other answer (for example 404) only stops the registration, without the label. After a decisive answer the origin of the site is stored in yespo\_webpush\_origin
+3. If the registration went through, the plugin sends a GET request to [https://yespo.io/api/v1/site/webpush/script?domain=](https://yespo.io/api/v1/site/webpush/script?domain=)...  
    * If the response is 200, the returned JSON object contains:  
      * Script is added to options via add\_script\_to\_options()  
      * serviceWorker is saved to the file push-yespo-sw.js at the path from the serviceWorkerPath property using the method write\_script\_to\_file()  
-3. After the data is saved, the plugin page displays the confirmation message
+4. After the data is saved, the plugin page displays the confirmation message
 
 ## Using web push scripts
 

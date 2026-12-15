@@ -15,6 +15,8 @@ class Yespo_Web_Tracking_Script
 	const WEBTRACKING_LABEL_400 = 'yespo_webtracking_label_400';
 	const WEBTRACKING_LABEL_500 = 'yespo_webtracking_label_500';
 	const WEBTRACKING_FORM_500 = 'yespo_webtracking_form_500';
+	const TRACKING_DOMAIN_STATE = 'yespo_tracking_domain_state';
+	const HELD_DOMAIN = 'yespo_held_domain';
 	private $options;
 	private $cur_time;
 	// API key the options were read with: a key saved in the meantime keeps what this object has for the old one out.
@@ -47,8 +49,6 @@ class Yespo_Web_Tracking_Script
 
 	public function make_tracking_script(){
 		if(!$this->is_script_in_options()){
-			$this->add_label_domain_options('true');
-
 			$response = $this->add_script_to_options();
 			$this->add_tenant_id_to_options();
 
@@ -60,29 +60,6 @@ class Yespo_Web_Tracking_Script
 			}
 		}
 		return false;
-	}
-
-	public function send_domain_to_yespo(){
-		$url = $this->get_url();
-		if(!empty($url)) {
-			$data = ['domain' => $url];
-			return $this->make_curl_request(
-				self::ADD_DOMAIN_URL,
-				self::METHOD_POST,
-				$this->options,
-				$data
-			);
-		}
-		return false;
-	}
-
-	public function add_label_domain_options($status){
-		$this->options['yespo_domain_sent'] = $status;
-		yespo_update_options_key('yespo_domain_sent', $status, $this->started_with_key);
-	}
-
-	public function get_label_domain_from_options(){
-		if (isset($this->options['yespo_domain_sent'])) return $this->options['yespo_domain_sent'];
 	}
 
 	public function add_script_to_options(){
@@ -113,35 +90,124 @@ class Yespo_Web_Tracking_Script
 	}
 
 	public function add_tenant_id_to_options(){
-		if (!$this->is_tenant_in_options()) {
-			$response = $this->send_domain_to_yespo();
+		if (!$this->is_tenant_in_options()) $this->register_domain();
+	}
 
-			if (!empty($response)) {
-				$data = json_decode($response, true);
+	/**
+	 * Register the host of the site (the stored home address) as the tracking domain and store what Yespo answers: the siteId (replaced), or
+	 * the state "tracking domain not registered" after a definitive failure (400 and other 4xx except 401 and 429, or a 2xx
+	 * without siteId). A 401 puts the site idle and changes nothing else; a temporary error (no
+	 * response, 429, 5xx) changes nothing but the stored host: it gets "pending" unless the call comes from the hourly
+	 * address check (that one keeps the old host, so the next run tries again). After a 2xx the domain Yespo holds is read.
+	 *
+	 * @param bool $from_url_watch The call comes from the hourly address check.
+	 * @return void
+	 */
+	public function register_domain($from_url_watch = false){
+		$host = Yespo_Site_Url::host();
+		if ($host === '' || empty($this->options['yespo_api_key'])) return;
 
-				if (json_last_error() === JSON_ERROR_NONE && is_array($data["response_body"]) && !empty($data["response_body"]['siteId'])) {
-					$tenantId = $data["response_body"]['siteId'];
+		$data = ['domain' => $host];
+		$result = $this->domain_request(self::METHOD_POST, $data);
 
-					(new Yespo_Logger())->write_to_file('Response post curl', $tenantId, 'got tenantId');
+		if (Yespo_Api_Client::is_unauthorized($result)) return;
 
-					$this->options['yespo_tenant_id'] = $tenantId;
-					yespo_update_options_key('yespo_tenant_id', $tenantId, $this->started_with_key);
+		$code = (int) $result['code'];
+		$body = $result['body'];
+		$message = $this->get_error_message($result);
 
-					Yespo_Logging_Remote::add_site_domain_success($data["request_data"], $data["response_body"], $data["code"]);
-				} else {
-					$error_msg = json_last_error() !== JSON_ERROR_NONE
-						? 'JSON decode error: ' . json_last_error_msg()
-						: 'Missing or invalid siteId';
-					(new Yespo_Logger())->write_to_file('Response post curl', $error_msg, 'error');
-
-					Yespo_Logging_Remote::add_site_domain_error($error_msg, $data["request_data"], $data["response_body"], $data["code"]);
-				}
-			} else {
-				(new Yespo_Logger())->write_to_file('Response post curl', 'Empty response from send_domain_to_yespo', 'error');
-			}
-
+		if (Yespo_Api_Client::is_unavailable($result) || Yespo_Api_Client::is_rate_limited($result)) {
+			Yespo_Logging_Remote::add_site_domain_error($message, $data, $body, $code);
+			if (!$from_url_watch) yespo_update_options_key(Yespo_Site_Url::TRACKING_HOST, Yespo_Site_Url::PENDING, $this->started_with_key);
+			return;
 		}
 
+		$set = [Yespo_Site_Url::TRACKING_HOST => $host];
+		$remove = [];
+		$site_id = (is_array($body) && !empty($body['siteId']) && is_scalar($body['siteId'])) ? sanitize_text_field((string) $body['siteId']) : '';
+
+		if ($code >= 200 && $code < 300 && $site_id !== '') {
+			(new Yespo_Logger())->write_to_file('Response post curl', $site_id, 'got tenantId');
+			Yespo_Logging_Remote::add_site_domain_success($data, $body, $code);
+
+			$set['yespo_tenant_id'] = $site_id;
+			$remove[] = self::TRACKING_DOMAIN_STATE;
+		} else {
+			// A 2xx without siteId is a failure too; a stored siteId is left as it is.
+			$set[self::TRACKING_DOMAIN_STATE] = [
+				'code' => $code,
+				'message' => ($code >= 200 && $code < 300) ? 'Missing or invalid siteId' : $message,
+				'time' => time(),
+			];
+			(new Yespo_Logger())->write_to_file('Response post curl', 'Missing or invalid siteId', 'error');
+			Yespo_Logging_Remote::add_site_domain_error(($code >= 200 && $code < 300) ? 'Missing or invalid siteId' : $message, $data, $body, $code);
+		}
+
+		yespo_change_options($set, $remove, $this->started_with_key);
+		foreach ($set as $key => $value) $this->options[$key] = $value;
+		foreach ($remove as $key) unset($this->options[$key]);
+
+		if ($code >= 200 && $code < 300) $this->refresh_held_domain();
+	}
+
+	/**
+	 * Read the domain Yespo holds (GET /v1/site/domains: one object {domain, siteId}, an array of such objects is tolerated)
+	 * and store it for the status line; a failed or unreadable answer keeps the old value.
+	 *
+	 * @return void
+	 */
+	private function refresh_held_domain(){
+		$result = $this->domain_request(self::METHOD_GET);
+		$code = (int) $result['code'];
+		if ($code < 200 || $code >= 300 || !is_array($result['body'])) return;
+
+		$entry = $result['body'];
+		if (!isset($entry['domain']) && isset($entry[0]) && is_array($entry[0])) $entry = $entry[0];
+		if (!isset($entry['domain']) || !is_string($entry['domain'])) return;
+
+		$domain = sanitize_text_field($entry['domain']);
+		if ($domain === '') return;
+
+		$this->options[self::HELD_DOMAIN] = $domain;
+		yespo_update_options_key(self::HELD_DOMAIN, $domain, $this->started_with_key);
+	}
+
+	/**
+	 * Request to /v1/site/domains with the stored key; a 401 puts the site idle.
+	 *
+	 * @param string     $method GET or POST.
+	 * @param array|bool $data   Body of a POST.
+	 * @return array Result of Yespo_Api_Client::request().
+	 */
+	private function domain_request($method, $data = false){
+		$headers = [];
+		// The domain list is read with Accept */* (the API answers 406 to application/json on the script request).
+		if ($method === self::METHOD_GET) $headers = ['Accept' => '*/*', 'Content-Type' => null];
+
+		$result = (new Yespo_Api_Client())->request(
+			$method,
+			self::ADD_DOMAIN_URL,
+			$data,
+			[
+				'timeout' => 30,
+				'headers' => $headers,
+			]
+		);
+
+		Yespo_Site_State::set_unauthorized_from($result);
+
+		return $result;
+	}
+
+	private function get_error_message($result){
+		if (is_array($result['body']) && isset($result['body']['errors']['message']) && is_string($result['body']['errors']['message'])) {
+			return $result['body']['errors']['message'];
+		}
+		// A 400 may carry the message at the top level of the body.
+		if (is_array($result['body']) && isset($result['body']['message']) && is_string($result['body']['message']) && $result['body']['message'] !== '') {
+			return $result['body']['message'];
+		}
+		return (int) $result['code'] === 0 ? (string) $result['error'] : $result['code'] . ' ERROR';
 	}
 
 	public function is_script_in_options(){
@@ -160,13 +226,6 @@ class Yespo_Web_Tracking_Script
 			self::METHOD_GET,
 			$this->options
 		);
-	}
-
-	private function get_url(){
-		$url = get_site_url();
-		if(empty($url)) $url = home_url();
-
-		return $url;
 	}
 
 	private function make_curl_request(

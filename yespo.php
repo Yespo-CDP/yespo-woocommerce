@@ -96,8 +96,8 @@ if ( ! $requirements->satisfied() ) {
 }
 
 if ( ! wp_installing() ) {
-	register_activation_hook( YESPO_MAIN_PLUGIN_FOLDER . '/' . 'yespo' . '.php', array( new \Yespo\Backend\ActDeact, 'activate' ) );
-	register_deactivation_hook( YESPO_MAIN_PLUGIN_FOLDER . '/' . 'yespo' . '.php', array( new \Yespo\Backend\ActDeact, 'deactivate' ) );
+	register_activation_hook( __FILE__, array( new \Yespo\Backend\ActDeact, 'activate' ) );
+	register_deactivation_hook( __FILE__, array( new \Yespo\Backend\ActDeact, 'deactivate' ) );
 	add_action(
 		'plugins_loaded',
 		static function () use ( $yespo_libraries ) {

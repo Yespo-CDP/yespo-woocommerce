@@ -15,8 +15,10 @@ use Yespo\Integrations\Webtracking\Yespo_Logger;
  *   orgId of the site; the old "true" / contact id values are not marks. A site without an orgId marks nothing.
  *
  * Marks (and other plugin meta, such as the "change not sent" flags) are written by SQL, never through the WooCommerce
- * order API. With order storage sync on, the meta is written to both storages: the authoritative one first, the other
- * one only after that succeeded (WooCommerce does not copy meta written by SQL).
+ * order API. The meta is written to both order storages: the authoritative one first, the other one only after that
+ * succeeded, and there only for the orders that already have a row in it (WooCommerce does not copy meta written by SQL,
+ * and with order storage sync off it does not re-copy orders whose modified dates are equal, so a mark written to one
+ * storage only would be lost when the site switches to the other storage later).
  *
  * The meta tables have no unique key, so an upsert is an UPDATE of the existing rows followed by an INSERT for the
  * entities that have no row yet (only existing users and orders get one).
@@ -327,8 +329,8 @@ class Yespo_Marks
 	 * Write one meta value to existing orders of a site, by SQL, in the order storage of that site.
 	 *
 	 * The storage mode is read from the options of the site; nothing is switched and WooCommerce is not asked, so it also
-	 * works for another site of the network and while WooCommerce is not loaded. With order storage sync on, the other
-	 * storage is written after the authoritative one succeeded; a failure of the authoritative write is an error (logged,
+	 * works for another site of the network and while WooCommerce is not loaded. The other order storage (sync
+	 * on, or sync off with its table there) is written after the authoritative one succeeded; a failure of the authoritative write is an error (logged,
 	 * false returned, the other storage is not touched), a failure of the other one is only logged. Orders that do not
 	 * exist in a storage get nothing there (only orders of type shop_order are written, refunds are not); a repeated call
 	 * changes nothing. There is no transaction: after a database error some rows may already be written in the authoritative
@@ -362,7 +364,9 @@ class Yespo_Marks
 			return false;
 		}
 
-		if ( $storage['sync'] ) {
+		// The other storage gets the value too (only for the orders it has a row for), also with sync off: WooCommerce does
+		// not copy it later, and a switch of the authoritative storage would find the order without it.
+		if ( self::has_other_order_storage( $storage, $blog_id ) ) {
 			self::write_order_meta_to_storage( $order_ids, $meta_key, $meta_value, $blog_id, ! $storage['hpos'], $overwrite );
 		}
 
@@ -404,7 +408,7 @@ class Yespo_Marks
 
 	/**
 	 * Delete meta rows of users or orders of a site, each only while it still holds the value that was read before (a value
-	 * changed in the meantime stays). Orders: the authoritative storage first and, with sync on, the other one, where the
+	 * changed in the meantime stays). Orders: the authoritative storage first and then the other one, where the
 	 * row of every item that is gone from the authoritative storage is deleted whatever value it holds.
 	 *
 	 * @param string $type      Yespo_Send_Queue::TYPE_CONTACT or TYPE_ORDER.
@@ -465,7 +469,7 @@ class Yespo_Marks
 
 	/**
 	 * Change the value of one meta row of a user or an order of a site, only while it still holds the value that was read.
-	 * With order storage sync on, the other storage follows once the authoritative row changed, whatever value it holds.
+	 * For orders the other storage follows once the authoritative row changed, whatever value it holds.
 	 *
 	 * @param string $type     Yespo_Send_Queue::TYPE_CONTACT or TYPE_ORDER.
 	 * @param int    $id       User id or order id.
@@ -754,8 +758,8 @@ class Yespo_Marks
 	}
 
 	/**
-	 * Meta tables the meta of users or orders of a site is kept in: the authoritative one first and, for orders with sync on,
-	 * the other storage.
+	 * Meta tables the meta of users or orders of a site is kept in: the authoritative one first and, for orders, the other
+	 * storage (with sync on, and with sync off when its table exists).
 	 *
 	 * @param string $type    Yespo_Send_Queue::TYPE_CONTACT or TYPE_ORDER.
 	 * @param int    $blog_id Blog id, 0 for the current site.
@@ -774,7 +778,7 @@ class Yespo_Marks
 		$orders  = array( $prefix . 'wc_orders_meta', 'order_id' );
 		$posts   = array( $prefix . 'postmeta', 'post_id' );
 
-		if ( ! $storage['sync'] ) {
+		if ( ! self::has_other_order_storage( $storage, $blog_id ) ) {
 			return array( $storage['hpos'] ? $orders : $posts );
 		}
 
@@ -955,5 +959,48 @@ class Yespo_Marks
 		}
 
 		return true;
+	}
+
+	/**
+	 * Does the other order storage (the one that is not authoritative) take the meta written by SQL: with sync on always, with
+	 * sync off when its table exists (a site where the orders table was never created has no other storage).
+	 *
+	 * @param array $storage Result of get_order_storage().
+	 * @param int   $blog_id Resolved blog id.
+	 * @return bool
+	 */
+	private static function has_other_order_storage( $storage, $blog_id ) {
+		global $wpdb;
+
+		if ( $storage['sync'] ) {
+			return true;
+		}
+
+		// The posts tables always exist.
+		if ( ! $storage['hpos'] ) {
+			return self::table_exists( $wpdb->get_blog_prefix( $blog_id ) . 'wc_orders_meta' );
+		}
+
+		return true;
+	}
+
+	/**
+	 * @param string $table Table name with the prefix.
+	 * @return bool
+	 */
+	private static function table_exists( $table ) {
+		global $wpdb;
+
+		static $known = array();
+
+		if ( ! isset( $known[ $table ] ) ) {
+			// phpcs:ignore WordPress.DB
+			$found = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) );
+
+			// The name may come back in another case (a case-insensitive file system).
+			$known[ $table ] = is_string( $found ) && 0 === strcasecmp( $table, $found );
+		}
+
+		return $known[ $table ];
 	}
 }

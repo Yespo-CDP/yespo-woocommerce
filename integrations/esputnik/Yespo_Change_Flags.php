@@ -486,7 +486,7 @@ class Yespo_Change_Flags
 			return false;
 		}
 
-		// With order storage sync on, the other storage gets the same flags (only for orders it has).
+		// The other storage gets the same flags (only for orders it has a row for), so a later switch of the storage keeps them.
 		if ( isset( $tables[1] ) ) {
 			list( $other, $other_column ) = $tables[1];
 

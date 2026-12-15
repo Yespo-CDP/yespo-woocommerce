@@ -175,6 +175,29 @@ class Yespo_Change_Flags
 	}
 
 	/**
+	 * Does the current site have any "change not sent" flag (a customer or an order), due or not. One EXISTS query per
+	 * storage (the usermeta of the site's key, the authoritative order meta table), an index lookup on the meta key.
+	 *
+	 * @return bool
+	 */
+	public static function has_flags() {
+		global $wpdb;
+
+		foreach ( array( Yespo_Send_Queue::TYPE_CONTACT, Yespo_Send_Queue::TYPE_ORDER ) as $type ) {
+			$tables = Yespo_Marks::get_meta_tables( $type, 0 );
+
+			// phpcs:ignore WordPress.DB
+			$found = $wpdb->get_var( $wpdb->prepare( "SELECT EXISTS (SELECT 1 FROM {$tables[0][0]} WHERE meta_key = %s)", self::get_key( $type ) ) );
+
+			if ( '1' === (string) $found ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
 	 * @param string $type Yespo_Send_Queue::TYPE_CONTACT or TYPE_ORDER.
 	 * @return int Number of items sent.
 	 */

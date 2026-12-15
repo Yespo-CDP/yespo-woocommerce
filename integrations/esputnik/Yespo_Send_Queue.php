@@ -18,6 +18,9 @@ use Yespo\Integrations\Webtracking\Yespo_Logging_Remote;
  * - The job remembers the orgId of the account it was scheduled for (in the attempt option). A job that runs after the site
  *   got a key of another account is dropped without a request and without a flag. A job scheduled without an orgId runs as
  *   before.
+ * - A job that runs on a site whose account is held by another site (a copy of a site, which carries the jobs of its source and
+ *   queues jobs for other sites too) sends nothing: it is dropped, and its item is flagged ("change not sent") at the site it
+ *   is aimed at when that is another site and the job is not stale.
  * - 6 retries; after the 6th failure the item is given up (local log).
  *
  * The class has no constructor: Initialize may instantiate it on every request.
@@ -313,6 +316,22 @@ class Yespo_Send_Queue
 		$attempt = $state['attempt'];
 		$failure = $state['failure'];
 
+		// A job that runs on a site whose account is held by another site sends nothing from here: it is a copy that a cloned
+		// site carries, or a job the clone queued itself for another site (its own requests queue jobs in its store for any
+		// site). The item is flagged at its site when that is another site and the job is not stale, so that site sends it
+		// (a copy of a source job gives one idempotent re-send by the source); a job aimed at this site is dropped.
+		if ( is_multisite() && Yespo_Account_Registry::is_taken_by_other() ) {
+			$flagged = $blog_id !== (int) get_current_blog_id() && ! $this->is_stale( $blog_id, $state['org'] );
+
+			if ( $flagged ) {
+				Yespo_Change_Flags::set( $type, $item_id, $blog_id, false );
+			}
+
+			$this->forget_attempt( $blog_id, $type, $item_id );
+			$this->log( 'RETRY DROPPED', $type . ' ' . $item_id . ' of site ' . $blog_id . ': the account of the site running the job is held by another site' . ( $flagged ? ', the item is flagged at site ' . $blog_id : ', not flagged' ) );
+			return;
+		}
+
 		// A job of the account the site had before (a key of another account was saved since): nothing is sent for it and the
 		// item is not flagged, the site sends its items to the new account by the export.
 		if ( $this->is_stale( $blog_id, $state['org'] ) ) {
@@ -376,38 +395,20 @@ class Yespo_Send_Queue
 	 * @return int Number of jobs turned into flags.
 	 */
 	public function release_pending_jobs() {
-		if ( ! $this->can_queue() || ! Yespo_Site_State::is_plugin_active_on_site( 'woocommerce/woocommerce.php' ) ) {
-			return 0;
-		}
+		return $this->cancel_pending_jobs( true );
+	}
 
-		$ids = as_get_scheduled_actions(
-			array(
-				'hook'     => self::HOOK,
-				'group'    => self::GROUP,
-				'status'   => 'pending',
-				'per_page' => -1,
-			),
-			'ids'
-		);
-
-		$store    = \ActionScheduler::store();
-		$released = 0;
-
-		foreach ( (array) $ids as $id ) {
-			$args = $store->fetch_action( $id )->get_args();
-
-			if ( is_array( $args ) && 3 === count( $args ) ) {
-				list( $blog_id, $type, $item_id ) = array_values( $args );
-
-				Yespo_Change_Flags::set( (string) $type, (int) $item_id, (int) $blog_id, false );
-				$this->forget_attempt( (int) $blog_id, (string) $type, (int) $item_id );
-			}
-
-			$store->cancel_action( $id );
-			$released++;
-		}
-
-		return $released;
+	/**
+	 * The current site starts with a new account (a key of another account was saved, or the site took over the account of a
+	 * site that was not using it): its pending retry jobs are cancelled. A job aimed at this site belongs to the old account
+	 * (or is a copy of a job of another site) and is just cancelled with its attempt state, the export sends the items to the
+	 * new account. A job aimed at another site is cancelled and its item flagged there, as on deactivation, so that site sends
+	 * it (an item that was sent already is sent again, which Yespo accepts).
+	 *
+	 * @return int Number of jobs cancelled.
+	 */
+	public function cancel_jobs_for_new_account() {
+		return $this->cancel_pending_jobs( false );
 	}
 
 	/**
@@ -649,5 +650,51 @@ class Yespo_Send_Queue
 	 */
 	private function log( $property, $detail ) {
 		( new Yespo_Logger() )->write_to_file( $property, array( 'blog' => (int) get_current_blog_id() ), $detail );
+	}
+
+	/**
+	 * Cancel the pending retry jobs of the current site.
+	 *
+	 * @param bool $flag_own_site True flags the items of jobs aimed at the current site too (deactivation); false leaves them
+	 *                            to the export (a new account).
+	 * @return int Number of jobs cancelled.
+	 */
+	private function cancel_pending_jobs( $flag_own_site ) {
+		if ( ! $this->can_queue() || ! Yespo_Site_State::is_plugin_active_on_site( 'woocommerce/woocommerce.php' ) ) {
+			return 0;
+		}
+
+		$ids = as_get_scheduled_actions(
+			array(
+				'hook'     => self::HOOK,
+				'group'    => self::GROUP,
+				'status'   => 'pending',
+				'per_page' => -1,
+			),
+			'ids'
+		);
+
+		$store     = \ActionScheduler::store();
+		$cancelled = 0;
+		$current   = (int) get_current_blog_id();
+
+		foreach ( (array) $ids as $id ) {
+			$args = $store->fetch_action( $id )->get_args();
+
+			if ( is_array( $args ) && 3 === count( $args ) ) {
+				list( $blog_id, $type, $item_id ) = array_values( $args );
+
+				if ( $flag_own_site || (int) $blog_id !== $current ) {
+					Yespo_Change_Flags::set( (string) $type, (int) $item_id, (int) $blog_id, false );
+				}
+
+				$this->forget_attempt( (int) $blog_id, (string) $type, (int) $item_id );
+			}
+
+			$store->cancel_action( $id );
+			$cancelled++;
+		}
+
+		return $cancelled;
 	}
 }

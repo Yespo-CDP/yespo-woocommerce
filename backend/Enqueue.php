@@ -110,9 +110,7 @@ class Enqueue extends Base {
 			);
 		}
 
-		$scripts[1] = new Script( YESPO_TEXTDOMAIN . '-settings-admin', \plugins_url( 'assets/build/plugin-admin.js', YESPO_PLUGIN_ABSOLUTE ) );
-		$scripts[1]->forLocation( Asset::BACKEND )->withVersion( YESPO_VERSION );
-		$scripts[1]->dependencies();
+		// plugin-admin.js is enqueued by yespo_enqueue_scripts_localization() (the plugin page only), with its localization.
 
 		return $scripts;
 	}

@@ -32,7 +32,14 @@ function yespo_refuse_when_idle( $where ) {
 		return;
 	}
 
-	wp_send_json_error( array( 'reason' => \Yespo\Integrations\Esputnik\Yespo_Site_State::get_idle_reason() ) );
+	$reason = \Yespo\Integrations\Esputnik\Yespo_Site_State::get_idle_reason();
+
+	wp_send_json_error(
+		array(
+			'reason'  => $reason,
+			'message' => \Yespo\Integrations\Esputnik\Yespo_Admin_State::get_idle_text( $reason ),
+		)
+	);
 }
 
 /**
@@ -57,40 +64,123 @@ function yespo_refuse_when_migrating( $where ) {
 }
 
 /**
- * show error api key notice
+ * Notices of the Yespo connection of the current site, built from the stored state only (no call to Yespo).
+ *
+ * @return array[] Each: type (error or warning), text, and optionally link_url and link_text (a link after the text).
  */
-function yespo_error_api_key_admin_notice_function() {
-	// An idle site or a site without a key makes no Yespo call on admin pages.
-	if ( ! \Yespo\Integrations\Esputnik\Yespo_Site_State::can_send() ) {
+function yespo_get_admin_notices() {
+	$state    = \Yespo\Integrations\Esputnik\Yespo_Admin_State::get();
+	$reason   = $state['reason'];
+	$notices  = array();
+	$settings = admin_url( 'admin.php?page=yespo-cdp' );
+
+	// An idle site: the reason is the notice; a site without a key has the form on the plugin page, as before.
+	if ( '' !== $reason ) {
+		if ( \Yespo\Integrations\Esputnik\Yespo_Site_State::REASON_UNAUTHORIZED === $reason ) {
+			$notices[] = array(
+				'type'      => 'error',
+				'text'      => \Yespo\Integrations\Esputnik\Yespo_Admin_State::get_idle_text( $reason ),
+				'link_url'  => $settings,
+				'link_text' => __( 'Open the Yespo settings', 'yespo-cdp' ),
+			);
+		} elseif ( \Yespo\Integrations\Esputnik\Yespo_Site_State::REASON_ACCOUNT_TAKEN === $reason ) {
+			$notices[] = array(
+				'type'      => 'warning',
+				'text'      => \Yespo\Integrations\Esputnik\Yespo_Admin_State::get_idle_text( $reason ),
+				'link_url'  => $settings,
+				'link_text' => __( 'Open the Yespo settings', 'yespo-cdp' ),
+			);
+		}
+
+		return $notices;
+	}
+
+	if ( $state['pause_until'] > 0 ) {
+		$notices[] = array(
+			'type' => 'warning',
+			/* translators: %s: date and time the sending resumes at. */
+			'text' => sprintf( __( 'Yespo is unavailable. Sending data to Yespo is paused until %s and resumes by itself.', 'yespo-cdp' ), wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), $state['pause_until'] ) ),
+		);
+	}
+
+	if ( '' !== $state['webpush_message'] ) {
+		$notices[] = array(
+			'type' => 'warning',
+			/* translators: %s: message of Yespo. */
+			'text' => sprintf( __( 'Web push is unavailable: %s', 'yespo-cdp' ), $state['webpush_message'] ),
+		);
+	}
+
+	if ( '' !== $state['tracking_error'] ) {
+		$notices[] = array(
+			'type' => 'warning',
+			/* translators: %s: message of Yespo. */
+			'text' => sprintf( __( 'The tracking domain of this site is not registered in Yespo: %s', 'yespo-cdp' ), $state['tracking_error'] ),
+		);
+	}
+
+	if ( ! empty( $state['address_changed'] ) ) {
+		$notices[] = array_merge( array( 'type' => 'warning' ), \Yespo\Integrations\Esputnik\Yespo_Admin_State::get_address_changed_item( $state['address_changed'] ) );
+	}
+
+	return $notices;
+}
+
+/**
+ * Show the notices of the Yespo connection: site administrators only, every admin page of the site except the plugin page
+ * (it shows the same on its own).
+ */
+function yespo_admin_notices_function() {
+	if ( ! current_user_can( 'manage_options' ) ) {
 		return;
 	}
 
-	if ( get_option( 'yespo_options' ) !== false ) {
-		$options = get_option('yespo_options', array());
-		if (isset($options['yespo_api_key'])) $yespo_api_key = sanitize_text_field($options['yespo_api_key']);
-		else $yespo_api_key = '';
+	$screen = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
+
+	if ( $screen && 'toplevel_page_yespo-cdp' === $screen->id ) {
+		return;
 	}
-	if(!empty($yespo_api_key)){
-		$result = json_decode( (new \Yespo\Integrations\Esputnik\Yespo_Account())->send_keys($yespo_api_key));
-		(new \Yespo\Integrations\Esputnik\Yespo_Account())->add_entry_auth_log($yespo_api_key, $result);
-	}
-	if (isset($result) && strpos($result->code, 'Connection refused') !== false) $result->code = 0;
-	if(!empty($yespo_api_key) && $result->code === 401){
-		?>
-		<div class="notice notice-error is-dismissible">
-			<p><?php echo esc_html__("Invalid API key. Please delete the plugin and start the configuration from scratch using a valid API key. No data will be lost.", 'yespo-cdp'); ?></p>
-		</div>
-		<?php
-	}
-	if(isset($result) && $result->code === 0){
-		?>
-		<div class="notice notice-error is-dismissible">
-			<p><?php echo esc_html__('Outgoing activity on the server is blocked. Please contact your provider to resolve this issue. Data synchronization will automatically be resumed without any data loss once the issue is resolved.', 'yespo-cdp')?></p>
-		</div>
-		<?php
+
+	foreach ( yespo_get_admin_notices() as $notice ) {
+		$links = '';
+
+		if ( ! empty( $notice['link_url'] ) ) {
+			$links .= ' <a href="' . esc_url( $notice['link_url'] ) . '">' . esc_html( $notice['link_text'] ) . '</a>';
+		}
+
+		if ( ! empty( $notice['dismiss_url'] ) ) {
+			$links .= ' <a href="' . esc_url( $notice['dismiss_url'] ) . '">' . esc_html( $notice['dismiss_text'] ) . '</a>';
+		}
+
+		echo '<div class="notice notice-' . esc_attr( $notice['type'] ) . '"><p>' . esc_html( $notice['text'] ) . wp_kses_post( $links ) . '</p></div>';
 	}
 }
-add_action( 'admin_notices', 'yespo_error_api_key_admin_notice_function' );
+add_action( 'admin_notices', 'yespo_admin_notices_function' );
+
+/**
+ * Dismiss the "site address changed" notice (the link of the notice with its nonce). The change stays recorded as dismissed, so
+ * the hourly address check does not store it again; a key save clears it.
+ */
+function yespo_dismiss_address_changed_function() {
+	if ( ! isset( $_GET['yespo_dismiss_address_changed'], $_GET['_wpnonce'] ) ) {
+		return;
+	}
+
+	if ( ! current_user_can( 'manage_options' ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_GET['_wpnonce'] ) ), 'yespo_dismiss_address_changed' ) ) {
+		return;
+	}
+
+	$options = get_option( 'yespo_options', array() );
+	$key     = \Yespo\Integrations\Webtracking\Yespo_Site_Url::ADDRESS_CHANGED;
+
+	if ( is_array( $options ) && ! empty( $options['yespo_api_key'] ) && isset( $options[ $key ] ) && is_array( $options[ $key ] ) ) {
+		yespo_update_options_key( $key, array_merge( $options[ $key ], array( 'dismissed' => true ) ), (string) $options['yespo_api_key'] );
+	}
+
+	wp_safe_redirect( remove_query_arg( array( 'yespo_dismiss_address_changed', '_wpnonce' ) ) );
+	exit;
+}
+add_action( 'admin_init', 'yespo_dismiss_address_changed_function' );
 
 
 /*** Get profile username on Yespo ***/
@@ -136,9 +226,9 @@ function yespo_check_api_authorization_function(){
 			wp_send_json_error(['auth' => 'no_key']);
 		}
 
-		// The account of the site is held by another site of the network: the form with the reason, no call to Yespo. The
-		// registry is read directly because a stored "unauthorized" state is reported first by the state of the site.
-		if ( is_multisite() && \Yespo\Integrations\Esputnik\Yespo_Account_Registry::is_taken_by_other() ) {
+		// The account of the site is held by another site of the network: the form with the reason, no call to Yespo. A stored
+		// "unauthorized" state does not stop the check (a working key clears it), the account being taken does.
+		if ( \Yespo\Integrations\Esputnik\Yespo_Site_State::REASON_ACCOUNT_TAKEN === \Yespo\Integrations\Esputnik\Yespo_Site_State::get_idle_reason() ) {
 			wp_send_json_error(['auth' => 'account_taken', 'message' => yespo_get_account_taken_message()]);
 		}
 
@@ -261,6 +351,9 @@ function yespo_save_settings_via_form_function() {
 		// An answer without an orgId stores none: the export cron asks again until it gets one.
 		$orgId = (isset($account['orgId']) && is_scalar($account['orgId'])) ? sanitize_text_field((string) $account['orgId']) : '';
 
+		// The site that holds the account before this save: a takeover of the row of another site starts a clean run state.
+		$holder_before = \Yespo\Integrations\Esputnik\Yespo_Account_Registry::get_holder($orgId);
+
 		// The account is taken by the site first (nothing is stored yet): an account that another site of the network holds is
 		// refused, and nothing changes.
 		if (!\Yespo\Integrations\Esputnik\Yespo_Account_Registry::register(0, $orgId)) {
@@ -294,17 +387,31 @@ function yespo_save_settings_via_form_function() {
 				'status' => 'account_taken',
 				'message' => wp_kses_post('<div class="errorAPiKey"><p>' . esc_html(yespo_get_account_taken_message()) . '</p></div>'),
 				'total' => esc_html__("Completed unsuccessfully!", 'yespo-cdp'),
+				// the key is saved and the site is idle now: the status line of the page shows this text (plain)
+				'idle_text' => yespo_get_account_taken_message(),
 			));
 		}
 
-		// Another account: its marks are not valid here, the runs of the old one are closed and its registry row is released.
-		// An answer without an orgId changes none of this: the site does not know its new account yet, so nothing is released
-		// or closed; the export cron saves the orgId later and registers the site then. The tracking script and web push are
-		// set up below in any case (they need the key only and nothing else sets them up later).
-		if ($orgId !== '' && $old_orgId !== $orgId) {
-			if ($old_orgId !== '') \Yespo\Integrations\Esputnik\Yespo_Account_Registry::release_account($old_orgId, get_current_blog_id());
-			\Yespo\Integrations\Esputnik\Yespo_Account::reset_run_state();
+		// Another account, or the account of a row that another site held (this site takes it over): what the site knew of the
+		// old state (the runs, the pending deletes, the window of orders, the send pause, the retry jobs) is not valid here. The
+		// registry row of the old account is released only when the account changes. An answer without an orgId changes none of
+		// this: the site does not know its new account yet, so nothing is released or closed; the export cron saves the orgId
+		// later and registers the site then. The same account entered again by its own site (also on a single site) keeps all
+		// of it. The tracking script and web push are set up below in any case (they need the key only and nothing else sets them
+		// up later).
+		if ($orgId !== '') {
+			$took_over = is_multisite() && $holder_before > 0 && $holder_before !== (int) get_current_blog_id();
+
+			if ($old_orgId !== $orgId) {
+				if ($old_orgId !== '') \Yespo\Integrations\Esputnik\Yespo_Account_Registry::release_account($old_orgId, get_current_blog_id());
+			}
+
+			if ($old_orgId !== $orgId || $took_over) \Yespo\Integrations\Esputnik\Yespo_Account::reset_run_state();
 		}
+
+		// The time of the last run is not valid for the account that was just entered (a copy of a site carries the one of its
+		// source): the next daily check does not wait for it.
+		delete_option(\Yespo\Integrations\Esputnik\Yespo_Export_Run::LAST_RUN_OPTION);
 
 		\Yespo\Integrations\Esputnik\Yespo_Site_State::clear_after_key_save();
 		\Yespo\Integrations\Esputnik\Yespo_Act_Deact_Export::reconcile_cron();
@@ -365,7 +472,7 @@ function yespo_get_unavailable_message() {
 }
 
 function yespo_get_account_taken_message() {
-	return __( 'This Yespo account is already connected to another site of the network.', 'yespo-cdp' );
+	return \Yespo\Integrations\Esputnik\Yespo_Admin_State::get_idle_text( \Yespo\Integrations\Esputnik\Yespo_Site_State::REASON_ACCOUNT_TAKEN );
 }
 
 function yespo_get_security_check_message() {
@@ -719,8 +826,8 @@ function yespo_stop_export_function(){
 	}
 
 	if(isset($_GET['action']) && sanitize_text_field(wp_unslash($_GET['action'])) === 'yespo_stop_export_data_to_yespo' ) {
-		$progress = Yespo\Integrations\Esputnik\Yespo_Export_Run::stop();
-		wp_send_json($progress['percent']);
+		// The page shows what the run is now, as its progress poll does (a pause that did not stop anything is not a paused run).
+		wp_send_json(Yespo\Integrations\Esputnik\Yespo_Export_Run::stop());
 	}
 	wp_die();
 }
@@ -851,9 +958,14 @@ add_action( 'wp_delete_site', 'yespo_delete_site_data_function' );
 /***
  * JAVASCRIPT ADMIN LOCALIZATION
  */
-function yespo_enqueue_scripts_localization() {
+function yespo_enqueue_scripts_localization( $hook_suffix = '' ) {
+	// The script runs the page of the plugin only: on any other admin page it would ask Yespo about the key.
+	if ( 'toplevel_page_yespo-cdp' !== $hook_suffix ) {
+		return;
+	}
+
 	if (!wp_script_is(YESPO_TEXTDOMAIN . '-settings-admin', 'enqueued')) {
-		wp_enqueue_script( YESPO_TEXTDOMAIN . '-settings-admin', plugins_url( 'assets/build/plugin-admin.js', YESPO_PLUGIN_ABSOLUTE ), array(), '1.0', true );
+		wp_enqueue_script( YESPO_TEXTDOMAIN . '-settings-admin', plugins_url( 'assets/build/plugin-admin.js', YESPO_PLUGIN_ABSOLUTE ), array(), (string) filemtime( YESPO_PLUGIN_ROOT . 'assets/build/plugin-admin.js' ), true );
 	}
 
 	return \Yespo\Integrations\Esputnik\Yespo_Localization::localize_template();

@@ -20,8 +20,6 @@ class Yespo_Site_State
 	const REASON_UNAUTHORIZED = 'unauthorized';
 	// The Yespo account is taken by another site.
 	const REASON_ACCOUNT_TAKEN = 'account_taken';
-	// The site is an unconnected clone of another one.
-	const REASON_CLONE = 'clone';
 	// There is no key to send with.
 	const REASON_NO_KEY = 'no_key';
 	// The plugin is not active on the site (Multisite): checked for a site other than the one the request started on.
@@ -33,7 +31,6 @@ class Yespo_Site_State
 	const STORED_REASONS = array(
 		self::REASON_UNAUTHORIZED,
 		self::REASON_ACCOUNT_TAKEN,
-		self::REASON_CLONE,
 	);
 
 	/**
@@ -345,17 +342,18 @@ class Yespo_Site_State
 			return self::REASON_PLUGIN_INACTIVE;
 		}
 
+		// The account of the site is held by another site of the network. Checked before the stored reasons: a cloned site
+		// carries the source's copied stored state, and it must show that the account is taken, not the source's reason.
+		if ( is_multisite() && Yespo_Account_Registry::is_taken_by_other( $blog_id ) ) {
+			return self::REASON_ACCOUNT_TAKEN;
+		}
+
 		$state = self::get_state( $blog_id );
 
-		foreach ( array( self::REASON_UNAUTHORIZED, self::REASON_ACCOUNT_TAKEN, self::REASON_CLONE ) as $reason ) {
+		foreach ( self::STORED_REASONS as $reason ) {
 			if ( isset( $state[ $reason ] ) ) {
 				return $reason;
 			}
-		}
-
-		// The account of the site is held by another site of the network.
-		if ( is_multisite() && Yespo_Account_Registry::is_taken_by_other( $blog_id ) ) {
-			return self::REASON_ACCOUNT_TAKEN;
 		}
 
 		if ( ! self::has_key( $blog_id ) ) {

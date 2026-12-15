@@ -7,6 +7,10 @@ class YespoExportData {
 		this.error = yespoVars.error;
 		//this.error401 = yespoVars.error401;
 		this.error401 = yespoVars.invalidAPIKey;
+		// texts of the status line of the page, which the key check updates (the line itself is printed by PHP)
+		this.statusConnected = yespoVars.statusConnected;
+		this.statusUnauthorized = yespoVars.statusUnauthorized;
+		this.statusNoKey = yespoVars.statusNoKey;
 		this.error555 = yespoVars.error555;
 		this.success = yespoVars.success;
 		this.trackerAdded = yespoVars.trackerAdded;
@@ -112,6 +116,11 @@ class YespoExportData {
 		this.getRequest('yespo_check_api_authorization_yespo', 'yespo_check_api_authorization_yespo_nonce', this.yespoCheckApiAuthorizationYespoNonce,  (response) => {
 			response = JSON.parse(response);
 			const auth = (response.data && response.data.auth) ? response.data.auth : '';
+			// the first line of the status panel follows the answer (no other request, no reload)
+			if(response.success && auth === 'success') this.updateStatusLine('success', this.statusConnected);
+			else if(auth === 'incorrect') this.updateStatusLine('warning', this.statusUnauthorized);
+			else if(auth === 'account_taken') this.updateStatusLine('warning', response.data.message);
+			else if(auth === 'no_key') this.updateStatusLine('info', this.statusNoKey);
 			if(response.success && auth === 'success'){
 				this.queueProcess(response.data.tracker, response.data.webpush);
 			} else if(auth === 'unavailable') {
@@ -127,6 +136,16 @@ class YespoExportData {
 		}, (xhr) => {
 			this.showAuthMessage(this.getResponseMessage(xhr));
 		});
+	}
+
+	// the state line of the status panel printed by PHP: its type and text
+	updateStatusLine(type, text){
+		const line = document.querySelector('.yespoStatusMain');
+		if (!line || !text) return;
+		line.classList.remove('notice-success', 'notice-info', 'notice-warning', 'notice-error');
+		line.classList.add('notice-' + type);
+		const place = line.querySelector('.yespoStatusText');
+		if (place) place.textContent = text;
 	}
 
 	// message in the place of the key form (the form is not shown)
@@ -875,6 +894,9 @@ class YespoExportData {
 				if (xhr.status === 200) {
 					var response = JSON.parse(xhr.responseText);
 					try {
+						// the status line follows the answer; a refused or rejected key changes nothing stored, so the line stays
+						if(response.status === 'success') this.updateStatusLine('success', this.statusConnected);
+						else if(response.status === 'account_taken' && response.idle_text) this.updateStatusLine('warning', response.idle_text);
 						if(response.status === 'success') {
 							if (document.querySelector('.panelUser') && response.username !== '' && response.username !== undefined) document.querySelector('.panelUser').textContent = response.username;
 							this.getNumberDataExport();
@@ -994,13 +1016,36 @@ class YespoExportData {
 
 	//STOP EXPORT
 	stopExportData(){
-		Promise.all([
-			this.getRequest('yespo_stop_export_data_to_yespo', 'yespo_stop_export_data_to_yespo_nonce', this.yespoStopExportDataToYespoNonce, (response) => {
-				this.percentTransfered = parseInt(response);
-			})
-		]).then(() => {
-			this.showResumeExportProgress(this.percentTransfered);
-			this.resumeExportEventListener();
+		let refused = false;
+
+		this.getRequest('yespo_stop_export_data_to_yespo', 'yespo_stop_export_data_to_yespo_nonce', this.yespoStopExportDataToYespoNonce, (response) => {
+			let run = null;
+			try { run = JSON.parse(response); } catch (error) {}
+
+			if (run && run.success === false) {
+				// the server refused: its message is shown
+				refused = true;
+				this.showRunRefusal(this.getRefusalMessage(run.data));
+			} else if (run && typeof run.status === 'string') {
+				this.exportRun = run;
+			} else {
+				refused = true;
+				this.showRunRefusal(this.error);
+			}
+		}, (xhr) => {
+			refused = true;
+			this.showRunRefusal(this.getResponseMessage(xhr));
+		}).then(() => {
+			if (refused) {
+				if (document.querySelector('#stop-send-data')) document.querySelector('#stop-send-data').disabled = false;
+				return;
+			}
+
+			// the page shows what the run is now, as it does for the progress poll
+			if (this.pollTimer) clearTimeout(this.pollTimer);
+			this.pollTimer = null;
+			this.route(this.exportRun);
+			this.stopExportEventListener();
 		});
 
 	}
@@ -1038,15 +1083,48 @@ class YespoExportData {
 	}
 
 	resumeExportData(){
-		Promise.all([
-			this.getRequest('yespo_resume_export_data', 'yespo_resume_export_data_nonce', this.yespoResumeExportDataNonce, (response) => {
+		let refused = false;
+
+		this.getRequest('yespo_resume_export_data', 'yespo_resume_export_data_nonce', this.yespoResumeExportDataNonce, (response) => {
+			let answer = null;
+			try { answer = JSON.parse(response); } catch (error) {}
+
+			if (answer && answer.success === false) {
+				// the site cannot send now (idle, data update): the message of the server is shown, the run stays paused
+				refused = true;
+				this.showRunRefusal(this.getRefusalMessage(answer.data));
+			} else {
 				this.percentTransfered = parseInt(response);
-			})
-		]).then(() => {
+			}
+		}, (xhr) => {
+			refused = true;
+			this.showRunRefusal(this.getResponseMessage(xhr));
+		}).then(() => {
+			if (refused) {
+				if (document.querySelector('#resume-send-data')) document.querySelector('#resume-send-data').disabled = false;
+				return;
+			}
+
 			this.stopExportEventListener();
 			this.getNumberDataExport();
 		});
 
+	}
+
+	// text of a refusal answer of the server ({reason, message}), a general one without a message
+	getRefusalMessage(data){
+		return (data && data.message) ? data.message : this.error;
+	}
+
+	// message of a refused Pause or Resume under the run form
+	showRunRefusal(message){
+		const place = document.querySelector('.settingsSection .formBlock');
+		if (!place) return;
+		const old = place.querySelector('.runRefusal');
+		if (old) old.remove();
+		const errorBlock = this.createElement('div', { className: 'errorAPiKey runRefusal' });
+		errorBlock.appendChild(this.createElement('p', {}, message));
+		place.appendChild(errorBlock);
 	}
 
 	//ERROR PAGE

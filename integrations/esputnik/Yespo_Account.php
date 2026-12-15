@@ -51,29 +51,6 @@ class Yespo_Account
 		return $result;
 	}
 
-	public function add_entry_auth_log($api_key, $response){
-		global $wpdb;
-
-		$table_yespo_auth = esc_sql($wpdb->prefix . 'yespo_auth_log');
-		$raw_key = sanitize_text_field($api_key);
-		$api_key = str_repeat( '*', max( 0, strlen( $raw_key ) - 4 ) ) . substr( $raw_key, -4 );
-		$response = sanitize_text_field($response);
-		$time = gmdate('Y-m-d H:i:s');
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		return $wpdb->query(
-			$wpdb->prepare(
-			"INSERT INTO %i (api_key, response, time) 
-                VALUES (%s, %s, %s)",
-				$table_yespo_auth,
-				$api_key,
-				$response,
-				$time
-			)
-		);
-
-	}
-
 	/**
 	 * Fetch and store the orgId of the account of the site when the site has a key and no orgId (absent or empty). The site
 	 * is registered as the holder of the account in the registry (Multisite); the caller looks at the gate again: another site
@@ -110,11 +87,12 @@ class Yespo_Account
 	}
 
 	/**
-	 * The site starts again with a new account (a key of another account was saved): every export run of the site that is not
-	 * completed is closed and none of them is continued. The cursors and the stored deactivation time live in yespo_options,
-	 * which the key save replaces; the lock of the run and the pending state are dropped (the key save sets the pending state
-	 * for the new account) and the deletes that waited to be sent to the old account; the real-time orders window starts again
-	 * from now; the send pause of the old account is dropped (the retry jobs of the old account drop themselves when they run).
+	 * The site starts again with a new account (a key of another account was saved, or the site took over an account that
+	 * another site held): every export run of the site that is not completed is closed and none of them is continued. The
+	 * cursors and the stored deactivation time live in yespo_options, which the key save replaces; the locks of the run and of
+	 * the cron step and the pending state are dropped (the key save sets the pending state for the new account) and the deletes
+	 * that waited to be sent to the old account; the real-time orders window starts again from now; the send pause of the old
+	 * account is dropped; the pending retry jobs of the site are cancelled (jobs aimed at other sites flag their items there).
 	 * The one place for what has to be forgotten about the old account.
 	 *
 	 * @return void
@@ -125,6 +103,7 @@ class Yespo_Account
 		Yespo_Contact::drop_pending_deletes();
 		Yespo_Export_Orders::reset_window_cursor();
 		Yespo_Send_Queue::clear_pause();
+		( new Yespo_Send_Queue() )->cancel_jobs_for_new_account();
 	}
 
 	/**

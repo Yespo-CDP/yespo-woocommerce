@@ -208,14 +208,15 @@ class Yespo_Export_Run
 	}
 
 	/**
-	 * What the site forgets about the old account when a key of another account is saved: the run lock and the pending state
-	 * (the key save sets the pending state again for the new account). The lock of the cron step is not touched: its owner
-	 * releases it by its expiry value, the uninstallation removes it.
+	 * What the site forgets about the old account when the site starts with a new one: the run lock, the lock of the cron
+	 * step (a copy of it would make the first cron steps wait; its owner releases it by its expiry value, so deleting it is
+	 * harmless) and the pending state (the key save sets the pending state again for the new account).
 	 *
 	 * @return void
 	 */
 	public static function reset() {
 		delete_option( self::LOCK_OPTION );
+		delete_option( self::TICK_OPTION );
 		delete_option( Yespo_Migration::REEXPORT_OPTION );
 	}
 

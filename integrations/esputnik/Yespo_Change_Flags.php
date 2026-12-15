@@ -20,8 +20,9 @@ use Yespo\Integrations\Webtracking\Yespo_Logger;
  *   another account) is dropped instead: the historical export sends such items. An order marked with the old value
  *   "true" is left out until its mark is converted.
  * - Answer 200 deletes the flags of the sent items, but only when the value is still the one read before the send (a change
- *   that came during the send keeps its flag); items Yespo reports as failed (failedContacts, failedOrders) and every
- *   other answer except a temporary error and a 401 (400...) move their flag one hour ahead. A temporary error (no response,
+ *   that came during the send keeps its flag); items Yespo reports as failed (failedContacts, failedOrders) are a data error:
+ *   their flag is deleted too (and logged), as the single send does, so they are not tried every hour. Every other answer
+ *   except a temporary error and a 401 (400 for the whole batch...) moves the flags one hour ahead. A temporary error (no response,
  *   timeout, 429, 5xx) and a 401 (the site is idle until a key works) leave the flags as they are: the pause of the account delays the next try. An item that no longer
  *   exists or has nothing to send loses its flag.
  * - The runtime single sends delete the flag of the item they send in the same way.
@@ -396,10 +397,12 @@ class Yespo_Change_Flags
 		$done = array_diff_key( $items, $failed );
 
 		self::clear( $type, $done );
-		self::postpone( $type, $failed );
 
+		// Yespo took the request but rejected these items (a data error): they are not marked and not retried, as the single
+		// send does it, so the flag would only make the same request again every hour.
 		if ( ! empty( $failed ) ) {
-			self::log( $type, count( $failed ) . ' of ' . count( $items ) . ' items failed in Yespo, their flags wait an hour' );
+			self::clear( $type, $failed );
+			self::log( $type, count( $failed ) . ' of ' . count( $items ) . ' items rejected by Yespo (ids ' . implode( ', ', array_slice( array_keys( $failed ), 0, 20 ) ) . '), their flags are dropped' );
 		}
 
 		return count( $done );
@@ -486,7 +489,7 @@ class Yespo_Change_Flags
 			return false;
 		}
 
-		// With order storage sync on, the other storage gets the same flags (only for orders it has).
+		// The other storage gets the same flags (only for orders it has a row for), so a later switch of the storage keeps them.
 		if ( isset( $tables[1] ) ) {
 			list( $other, $other_column ) = $tables[1];
 

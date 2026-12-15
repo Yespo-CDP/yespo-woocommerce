@@ -486,7 +486,8 @@ class Yespo_Migration
 
 	/**
 	 * Copy the order meta that 1.2.2 left in the post meta of the placeholder posts to the orders table (what it already
-	 * holds there stays). The post meta rows are deleted unless order storage sync keeps both storages.
+	 * holds there stays). The post meta rows stay, so that the storage that is not in use keeps its marks (they are converted
+	 * with the others in the next phase).
 	 *
 	 * @param array $state Stored state.
 	 * @param int   $size  Rows per batch.
@@ -523,16 +524,6 @@ class Yespo_Migration
 		if ( false === $copied ) {
 			self::log_error( 'the order meta could not be copied to the orders table: ' . $wpdb->last_error );
 			return 'error';
-		}
-
-		if ( ! $storage['sync'] ) {
-			// phpcs:ignore WordPress.DB
-			$deleted = $wpdb->query( "DELETE pm FROM {$prefix}postmeta pm INNER JOIN {$prefix}wc_orders o ON o.id = pm.post_id WHERE pm.meta_id IN ({$list})" );
-
-			if ( false === $deleted ) {
-				self::log_error( 'the order meta of the post meta could not be deleted: ' . $wpdb->last_error );
-				return 'error';
-			}
 		}
 
 		$state['cursor'] = max( $ids );
@@ -604,8 +595,19 @@ class Yespo_Migration
 
 			$drop = array_map( 'intval', $rejected );
 
+			$converted = array();
+
 			foreach ( array_diff( $ids, $drop ) as $order_id ) {
-				Yespo_Marks::replace_meta_if( Yespo_Send_Queue::TYPE_ORDER, $order_id, Yespo_Marks::ORDER_KEY, self::LEGACY_MARK, $state['org_id'] );
+				if ( Yespo_Marks::replace_meta_if( Yespo_Send_Queue::TYPE_ORDER, $order_id, Yespo_Marks::ORDER_KEY, self::LEGACY_MARK, $state['org_id'] ) ) {
+					$converted[] = $order_id;
+				}
+			}
+
+			// The other order storage got the new value only where it held a mark row. An order that has a row there but no mark
+			// gets the mark now (one set of queries per batch), so a later switch of the storage finds it; a value that is
+			// already there stays.
+			if ( ! empty( $converted ) ) {
+				Yespo_Marks::upsert_order_meta( $converted, Yespo_Marks::ORDER_KEY, $state['org_id'], 0, false );
 			}
 		}
 
@@ -952,7 +954,10 @@ class Yespo_Migration
 		global $wpdb;
 
 		// phpcs:ignore WordPress.DB
-		return $table === $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) );
+		$found = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) );
+
+		// The name may come back in another case (a case-insensitive file system).
+		return is_string( $found ) && 0 === strcasecmp( $table, $found );
 	}
 
 	/**

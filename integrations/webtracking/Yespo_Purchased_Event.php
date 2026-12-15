@@ -4,20 +4,30 @@ namespace Yespo\Integrations\Webtracking;
 
 class Yespo_Purchased_Event extends Yespo_Web_Tracking_Abstract
 {
+	// Transient prefix (+ order id): the purchase of the order has been sent.
+	const SENT_TRANSIENT = 'yespo_purchase_sent_';
 
 	public function __construct() {}
 
 
 	public function send_order_to_yespo($order_id) {
 		if (!empty($order_id) && (new Yespo_User_Event())->get_webId()) {
+			// The "Thank you" page is shown again on reload: the order is sent once.
+			if (get_transient(self::SENT_TRANSIENT . (int) $order_id)) return false;
+
 			$order = wc_get_order($order_id);
-			$hash = (new Yespo_Cart_Event())->get_option();
+			$cart_event = new Yespo_Cart_Event();
+			// The GUID of the visitor's own cart; a new one when this visitor has no cart stored.
+			$hash = $cart_event->get_guid();
+			if (!$hash) $hash = uniqid();
 
 			$json = $this->generate_json($order, $order_id, $hash);
 			$response = json_decode(Yespo_Web_Tracking_Curl_Request::curl_request($json), true);
 
 			(new Yespo_Logger())->write_to_file('PurchasedItems', $json, $response['response_body']);
 			if($response['code'] > 199 && $response['code'] < 300) {
+				set_transient(self::SENT_TRANSIENT . (int) $order_id, 1, DAY_IN_SECONDS);
+				$cart_event->clear_session_state();
 				Yespo_Logging_Remote::send_customer_data_event_success($response['request_data'], $response['response_body'], $response['code']);
 				Yespo_Logging_Remote::send_purchased_items_event_success($response['request_data'], $response['response_body'], $response['code']);
 			} else {
@@ -82,10 +92,10 @@ class Yespo_Purchased_Event extends Yespo_Web_Tracking_Abstract
 			"user_name" => trim(
 				(!empty($order->get_billing_first_name()) ? $order->get_billing_first_name() : '') . ' ' .
 				(!empty($order->get_billing_last_name()) ? $order->get_billing_last_name() : '')
-			)
+			, " \t\n\r\0\x0B")
 		];
 
-		if (empty(trim($user_data["user_name"]))) {
+		if (empty(trim($user_data["user_name"], " \t\n\r\0\x0B"))) {
 			$user_data["user_name"] = null;
 		}
 

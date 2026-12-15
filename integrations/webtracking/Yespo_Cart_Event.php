@@ -4,20 +4,16 @@ namespace Yespo\Integrations\Webtracking;
 
 class Yespo_Cart_Event extends Yespo_Web_Tracking_Abstract
 {
-	const CART_HASH = 'cart_hash';
-	const YESPO_OPTIONS = 'yespo_options';
-	private $options;
-	// API key the options were read with: a key saved in the meantime keeps the cart hash of the old one out.
-	private $started_with_key;
-
-	public function __construct(){
-		$this->options = get_option(self::YESPO_OPTIONS);
-		$this->started_with_key = (is_array($this->options) && isset($this->options['yespo_api_key'])) ? (string) $this->options['yespo_api_key'] : '';
-	}
+	// WooCommerce session keys: the visitor's cart GUID and the times of the last cart events (deduplication).
+	const SESSION_GUID_KEY = 'yespo_cart_guid';
+	const SESSION_EVENTS_KEY = 'yespo_cart_events';
+	// Seconds in which a repeated add / update event of one visitor is dropped.
+	const EVENT_WINDOW = 3;
 
 	// SEND DATA TO YESPO
 	public function add_to_cart_event() {
 		if(!(new Yespo_User_Event())->get_webId()) return false;
+		if($this->is_repeated_event('add')) return false;
 		$json = $this->generate_json();
 		$response = json_decode(Yespo_Web_Tracking_Curl_Request::curl_request($json), true);
 
@@ -31,6 +27,7 @@ class Yespo_Cart_Event extends Yespo_Web_Tracking_Abstract
 
 	public function after_cart_item_quantity_update() {
 		if(!(new Yespo_User_Event())->get_webId()) return false;
+		if($this->is_repeated_event('update')) return false;
 		$json = $this->generate_json();
 		$response = json_decode(Yespo_Web_Tracking_Curl_Request::curl_request($json), true);
 
@@ -70,13 +67,13 @@ class Yespo_Cart_Event extends Yespo_Web_Tracking_Abstract
 				);
 			}
 
-			$cart_items['GUID'] =  WC()->cart->get_cart_hash();
+			$cart_items['GUID'] = WC()->cart->get_cart_hash();
 
 			if(empty($cart_items['GUID'])){
-				$cart_items['GUID'] = $this->get_option();
+				// An emptied cart is reported with the GUID the visitor's last cart had.
+				$cart_items['GUID'] = $this->get_guid();
 				$cart_items['empty'] = true;
-				//$this->update_option('');
-			} else $this->update_option($cart_items['GUID']);
+			} else $this->set_guid($cart_items['GUID']);
 
 			return $cart_items;
 
@@ -84,17 +81,20 @@ class Yespo_Cart_Event extends Yespo_Web_Tracking_Abstract
 		return null;
 	}
 
-	private function update_option($cart_hash){
-		$cart_hash = sanitize_text_field($cart_hash);
-		// The same hash is not written again (the cart is read on every cart request).
-		if ($this->get_option() === $cart_hash) return;
-		$this->options[self::CART_HASH] = $cart_hash;
-		yespo_update_options_key(self::CART_HASH, $cart_hash, $this->started_with_key);
+	// GUID of the cart of the current visitor, false when there is none stored.
+	public function get_guid(){
+		$session = $this->get_session();
+		if (!$session) return false;
+		$guid = $session->get(self::SESSION_GUID_KEY);
+		return !empty($guid) ? (string) $guid : false;
 	}
 
-	public function get_option(){
-		if (isset($this->options[self::CART_HASH])) return $this->options[self::CART_HASH];
-		return false;
+	// Forget the stored GUID and event times of the current visitor (the cart is over).
+	public function clear_session_state(){
+		$session = $this->get_session();
+		if (!$session) return;
+		$session->set(self::SESSION_GUID_KEY, null);
+		$session->set(self::SESSION_EVENTS_KEY, null);
 	}
 
 	//DETECTING CART PAGE
@@ -114,7 +114,7 @@ class Yespo_Cart_Event extends Yespo_Web_Tracking_Abstract
 
 		$general_info = (new Yespo_User_Event)->generate_user_array("StatusCart", '');
 		$status_cart = [
-			"GUID" => $cart_data['GUID'] ?? uniqid(),
+			"GUID" => !empty($cart_data['GUID']) ? $cart_data['GUID'] : uniqid(),
 			"Products" => array_map(function ($product) {
 				return array_filter([
 					"productKey" => $product['productKey'] ?? null,
@@ -128,12 +128,45 @@ class Yespo_Cart_Event extends Yespo_Web_Tracking_Abstract
 			}, $cart_data['products'] ?? [])
 		];
 
-		if (isset($cart_items['empty']) && $cart_items['empty'] === true ) $this->update_option('');
+		// The empty cart is sent with its GUID, then the GUID is forgotten.
+		if (!empty($cart_data['empty'])) $this->clear_session_state();
 
 		return [
 			"GeneralInfo" => $general_info,
 			"StatusCart" => $status_cart
 		];
+	}
+
+	// WooCommerce session of the visitor; null where there is none (admin, cron, REST) or it has not started yet.
+	private function get_session(){
+		if (!function_exists('WC')) return null;
+		$session = WC()->session;
+		if (!is_object($session) || !method_exists($session, 'get') || !method_exists($session, 'set')) return null;
+		// A guest session starts with the first item in the cart: the cookie is set after this request's hooks ran.
+		if (method_exists($session, 'has_session') && !$session->has_session() && !(WC()->cart && !WC()->cart->is_empty())) return null;
+		return $session;
+	}
+
+	private function set_guid($guid){
+		$session = $this->get_session();
+		if (!$session) return;
+		$session->set(self::SESSION_GUID_KEY, sanitize_text_field($guid));
+	}
+
+	// True when the visitor already had the same event within the last seconds; marks the event otherwise.
+	private function is_repeated_event($event){
+		$session = $this->get_session();
+		if (!$session) return false;
+
+		$events = $session->get(self::SESSION_EVENTS_KEY);
+		if (!is_array($events)) $events = [];
+
+		$now = time();
+		if (isset($events[$event]) && $now - (int) $events[$event] < self::EVENT_WINDOW) return true;
+
+		$events[$event] = $now;
+		$session->set(self::SESSION_EVENTS_KEY, $events);
+		return false;
 	}
 
 }

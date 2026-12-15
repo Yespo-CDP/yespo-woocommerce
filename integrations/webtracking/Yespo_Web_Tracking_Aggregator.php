@@ -57,6 +57,8 @@ class Yespo_Web_Tracking_Aggregator
 		$tracking_data = [];
 
 		$tracking_data['ajaxUrl'] = esc_url( admin_url( 'admin-ajax.php' ) );
+		// The browser keeps its "CustomerData sent" mark per site of the network.
+		$tracking_data['blogId'] = get_current_blog_id();
 		$tracking_data['getCartContentNonce'] = wp_create_nonce('yespo_get_cart_content_nonce');
 		$tracking_data['getAppInboxAuthToken'] = ''; //(new Yespo_Web_Tracking_Script_Configuration())->get_auth_token();
 		$tracking_data['getAuthCallbackNonce'] = wp_create_nonce('yespo_get_app_inbox_auth_token_action');
@@ -93,21 +95,10 @@ class Yespo_Web_Tracking_Aggregator
 				'cartPageKey' => isset($cart['cartPageKey']) ? esc_js($cart['cartPageKey']) : '',
 			);
 		}
-/*
-		if (!is_null($userData)) {
-			$tracking_data['userData'] = array(
-				'externalCustomerId' => isset($userData['externalCustomerId']) ? esc_js($userData['externalCustomerId']) : '',
-				'user_email' => isset($userData['user_email']) ? esc_js($userData['user_email']) : '',
-				'user_name' => isset($userData['user_name']) ? esc_js($userData['user_name']) : '',
-				'user_phone' => isset($userData['user_phone']) ? esc_js($userData['user_phone']) : '',
-			);
-		}
-*/
+		// CustomerData is sent by the browser, for a logged-in customer marked on this site (null otherwise).
 		if (!is_null($userData) && !empty($userData['externalCustomerId'])) {
 			$tracking_data['customerData'] = $userData;
 		}
-
-		$tracking_data['tenantWebId'] = wp_create_nonce('yespo_send_tenant_webid');
 
 		return $tracking_data;
 	}

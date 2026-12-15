@@ -323,7 +323,7 @@ class Yespo_Logging_Remote
 		return self::send_curl_request(self::generate_json($message, $log_level, $data, $errorMessage));
 	}
 
-	//added in handle_user_event() of Yespo_User_Event class and send_order_to_yespo() of Yespo_Purchased_Event
+	//added in send_order_to_yespo() of Yespo_Purchased_Event class
 	public static function send_customer_data_event_success($requestBody, $responseBody, $statusCode)
 	{
 		$message = "WEB_TRACKING_CUSTOMER_DATA_SUCCESS";
@@ -335,7 +335,7 @@ class Yespo_Logging_Remote
 		return self::send_curl_request(self::generate_json($message, $log_level, $data));
 	}
 
-	//added in handle_user_event() of Yespo_User_Event class and send_order_to_yespo() of Yespo_Purchased_Event
+	//added in send_order_to_yespo() of Yespo_Purchased_Event class
 	public static function send_customer_data_event_error($errorMessage, $requestBody, $responseBody, $statusCode)
 	{
 		$message = "WEB_TRACKING_CUSTOMER_DATA_ERROR";

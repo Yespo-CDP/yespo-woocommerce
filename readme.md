@@ -1,3 +1,11 @@
+# Yespo CDP for WooCommerce: Email Marketing, Automation & Web Tracking
+
+Yespo CDP is a [WooCommerce plugin](https://yespo.io/woocommerce) for WordPress that connects your online store to the Yespo customer data platform without manual code changes. It syncs customers and orders, tracks shopper behavior and sets up web push notifications for omnichannel marketing automation: email, SMS, push notifications and widgets.
+
+[Plugin overview](https://yespo.io/woocommerce) · [Download from WordPress.org](https://wordpress.org/plugins/yespo-cdp/) · [Installation guide](https://docs.yespo.io/docs/installing-plugin-woocommerce-sites)
+
+**Requirements:** WordPress 6.5.5+, PHP 7.4+, WooCommerce
+
 # Purpose
 
 The purpose of the plugin is to simplify the integration of WooCommerce-based online stores with the Yespo platform and to provide all the necessary functionality without manual code intervention.

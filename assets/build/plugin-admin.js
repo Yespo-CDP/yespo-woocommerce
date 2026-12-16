@@ -92,7 +92,7 @@ class YespoExportData {
 	 * check authomatic authorization
 	 **/
 
-	async queueProcess(tracker, webpush) {
+	async queueProcess(tracker, webpush, webpushLine) {
 		try {
 			const response = await this.getNumberDataExport();
 
@@ -101,9 +101,7 @@ class YespoExportData {
 				this.addConfiguringWebtrackingForm();
 			} else if (response === true && tracker === false) this.addErrorWebtrackingForm();
 
-			if (response === true && webpush === true && webpush !== 500) {
-				this.addSuccessMessage(this.webPushAdded);
-			} else if (response === true && webpush === false) this.addErrorWebpushForm();
+			if (response === true) this.showWebpushResult(webpush, webpushLine);
 			//else this.showGetTrackingForm(); //show web tracking form
 			//this.getCurrentStatus500();
 			this.startPollingStatus500();
@@ -122,7 +120,7 @@ class YespoExportData {
 			else if(auth === 'account_taken') this.updateStatusLine('warning', response.data.message);
 			else if(auth === 'no_key') this.updateStatusLine('info', this.statusNoKey);
 			if(response.success && auth === 'success'){
-				this.queueProcess(response.data.tracker, response.data.webpush);
+				this.queueProcess(response.data.tracker, response.data.webpush, response.data.webpush_line);
 			} else if(auth === 'unavailable') {
 				// Yespo does not answer: the stored key may be fine, so there is no form
 				this.showAuthMessage(response.data.message);
@@ -146,6 +144,54 @@ class YespoExportData {
 		line.classList.add('notice-' + type);
 		const place = line.querySelector('.yespoStatusText');
 		if (place) place.textContent = text;
+	}
+
+	// the web push line of the status panel: the text and type come from the server (the stored state), as on page load
+	updateWebpushStatusLine(webpushLine){
+		if (!webpushLine || !webpushLine.text) return;
+		let line = document.querySelector('.yespoStatusWebpush');
+		if (!line) {
+			const lines = document.querySelectorAll('.yespoStatusLine');
+			const last = lines[lines.length - 1];
+			if (!last) return;
+			line = this.createElement('div', { className: 'notice inline yespoStatusLine yespoStatusWebpush' });
+			const paragraph = this.createElement('p');
+			paragraph.appendChild(this.createElement('span', { className: 'yespoStatusText' }));
+			line.appendChild(paragraph);
+			last.insertAdjacentElement('afterend', line);
+		}
+		line.classList.remove('notice-success', 'notice-info', 'notice-warning', 'notice-error');
+		line.classList.add('notice-' + (webpushLine.type || 'info'));
+		const place = line.querySelector('.yespoStatusText');
+		if (place) place.textContent = webpushLine.text;
+	}
+
+	// web push after a key check, a key save, "try again" or the poll: what the stored state says (the status line), one message
+	// at a time. webpush: true - installed, false - not installed and the failure form is due, anything else - no change.
+	showWebpushResult(webpush, webpushLine){
+		if (webpushLine && webpushLine.text) this.updateWebpushStatusLine(webpushLine);
+
+		// "unavailable" is Yespo's answer: neither a success message nor the try again form (a failure that can go away) fits it
+		if (webpushLine && webpushLine.text && webpushLine.type === 'warning') {
+			this.removeWebpushMessages();
+			return;
+		}
+
+		if (webpush === true) {
+			this.removeWebpushMessages();
+			this.addSuccessMessage(this.webPushAdded);
+		} else if (webpush === false) {
+			this.removeWebpushMessages(true);
+			if (!document.getElementById('errorWebpushSection')) this.addErrorWebpushForm();
+		}
+	}
+
+	// remove the web push messages of the page: the success message and, unless the form is to stay, the try again form
+	removeWebpushMessages(keepForm = false){
+		if (!keepForm) document.getElementById('errorWebpushSection')?.remove();
+		document.querySelectorAll('.settingsSection .sectionBodySuccess').forEach(section => {
+			if (section.querySelector('.messageTextSuccess')?.textContent === this.webPushAdded) section.remove();
+		});
 	}
 
 	// message in the place of the key form (the form is not shown)
@@ -271,6 +317,8 @@ class YespoExportData {
 			this.getRequest(actionName, nonceKey, nonceValue, (response) => {
 				try {
 					response = JSON.parse(response);
+					// web push: the line of the status panel follows the stored state, the failure form goes when Yespo has answered
+					if (response && 'webpush_line' in response) this.showWebpushResult(response.webpush === true ? true : undefined, response.webpush_line);
 					if (response?.status === 'success' && ((response?.webpush === true && response?.webpush !== 500) || response?.tracker === true)) {
 						document.querySelector(`#${sectionIdToRemove}`)?.remove();
 						this.addSuccessMessage(successMessage);
@@ -341,10 +389,8 @@ class YespoExportData {
 								this.addConfiguringWebtrackingForm();
 							}
 
-							if (response.webpush) {
-								const errorWebpushSection = document.getElementById('errorWebpushSection');
-								if (!errorWebpushSection) this.addErrorWebpushForm();
-							} else if(response?.webpush_code === 200) this.addSuccessMessage(this.webPushAdded);
+							// web push as the status line tells it: installed, unavailable, or the failure form is due
+							this.showWebpushResult(response.webpush_installed === true ? true : (response.webpush ? false : undefined), response.webpush_line);
 
 							if (response?.webtracking_code === 200 && response?.webpush_code === 200) {
 								return;
@@ -906,8 +952,7 @@ class YespoExportData {
 								this.addConfiguringWebtrackingForm();
 							} else if(response.tracker === false) this.addErrorWebtrackingForm();
 
-							if(response.webpush === true) this.addSuccessMessage(this.webPushAdded);
-							else if(response.webpush === false) this.addErrorWebpushForm();
+							this.showWebpushResult(response.webpush, response.webpush_line);
 
 							this.startPollingStatus500(); // start polling 500 error
 

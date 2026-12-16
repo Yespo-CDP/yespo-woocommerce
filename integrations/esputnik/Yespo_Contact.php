@@ -33,7 +33,6 @@ class Yespo_Contact
 	// Days a row with a final answer stays in yespo_contact_log.
 	const FINAL_DELETE_DAYS = 30;
 	private $wpdb;
-	private $table_yespo_removed;
 	private $blog_id;
 
 	public function __construct(){
@@ -41,7 +40,6 @@ class Yespo_Contact
 		$this->wpdb = $wpdb;
 		$this->blog_id = get_current_blog_id();
 		$this->table_users = $this->wpdb->prefix . 'users';
-		$this->table_yespo_removed = $this->wpdb->prefix . 'yespo_removed_users';
 	}
 
 	/**
@@ -61,7 +59,7 @@ class Yespo_Contact
 		$ids = array_values(array_unique(array_map('intval', array_column($data['contacts'], 'externalCustomerId'))));
 		$pending_flags = Yespo_Change_Flags::read(Yespo_Send_Queue::TYPE_CONTACT, $ids);
 
-		$response = $this->process_on_yespo($data, 'bulk', null, null, false, $offset);
+		$response = $this->process_on_yespo($data, 'bulk', null, $offset);
 
 		if($response === self::RESULT_TEMPORARY || $response === self::RESULT_UNAUTHORIZED){
 			$batch['result'] = $response;
@@ -100,13 +98,7 @@ class Yespo_Contact
 		return $batch;
 	}
 
-	public function delete_from_yespo($user_id, $relocate = false){
-		if (!empty(get_option('yespo_options')) && !empty($user_id)) {
-			return $this->process_on_yespo(null, 'delete', null, $user_id, $relocate);
-		}
-	}
-
-	private function process_on_yespo($data, $operation, $wc_id = null, $yespo_id = null, $relocate = false, $offset = 0) {
+	private function process_on_yespo($data, $operation, $wc_id = null, $offset = 0) {
 		// An object built on one site never sends from another one (and so never to the wrong account).
 		if (!Yespo_Site_State::is_built_on_current_site($this->blog_id, 'contact ' . $operation)) {
 			return esc_html__( 'The site does not send data to Yespo', 'yespo-cdp' );
@@ -128,14 +120,7 @@ class Yespo_Contact
 
 		$url = self::REMOTE_CONTACT_ESPUTNIK_URL;
 		$request = self::CUSTOM_REQUEST;
-		if($operation === 'delete') {
-			if ($relocate) $erase = '&erase=false';
-			else $erase = '&erase=true';
-			$url = self::REMOTE_CONTACT_ESPUTNIK_URL . '?externalCustomerId=' . $yespo_id . $erase;
-
-			$response = $this->send_request($url, self::CUSTOM_REQUEST_DELETE, $data, null, 1000000);
-			(new \Yespo\Integrations\Esputnik\Yespo_Logging_Data())->update_contact_log($yespo_id, $operation, $response);
-		} else if($operation === 'add_meta_key'){
+		if($operation === 'add_meta_key'){
 			return $this->send_request($data, self::CUSTOM_REQUEST_GET);
 		} else if($operation === 'bulk'){
 			// Backstop: a bulk send that did not check the pause (the activation catch-up) sends nothing while the account waits.
@@ -156,14 +141,12 @@ class Yespo_Contact
 			$responseArray = json_decode($response, true);
 
 			if (isset($responseArray['id'])) {
-				if ($operation !== 'delete') {
-					if ($wc_id !== null) {
-						Yespo_Marks::mark_contacts([$wc_id]);
-						Yespo_Change_Flags::clear(Yespo_Send_Queue::TYPE_CONTACT, $pending_flag);
-						$log_operation = ($operation === 'create') ? 'create' : (($operation === 'guest') ? 'guest' : (($operation === 'subscription') ? 'subscription' : 'update'));
-						(new Yespo_Logging_Data())->create((string)$wc_id, $log_operation); //add entry to logfile
-						return true;
-					}
+				if ($wc_id !== null) {
+					Yespo_Marks::mark_contacts([$wc_id]);
+					Yespo_Change_Flags::clear(Yespo_Send_Queue::TYPE_CONTACT, $pending_flag);
+					$log_operation = ($operation === 'create') ? 'create' : (($operation === 'guest') ? 'guest' : (($operation === 'subscription') ? 'subscription' : 'update'));
+					(new Yespo_Logging_Data())->create((string)$wc_id, $log_operation); //add entry to logfile
+					return true;
 				}
 				return true;
 			} else if ($response == 400){
@@ -171,22 +154,6 @@ class Yespo_Contact
 			}
 		}
 		return esc_html__( 'Other user authorization operation', 'yespo-cdp' );
-	}
-
-	public function add_entry_removed_user($email){
-		global $wpdb;
-		$time = current_time('mysql');
-		$table_yespo_removed = esc_sql($this->table_yespo_removed);
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		return $wpdb->query(
-			$wpdb->prepare(
-				"INSERT INTO %i (email, time) VALUES (%s, %s)",
-				$table_yespo_removed,
-				$email,
-				$time
-			)
-		);
 	}
 
 	/**

@@ -81,7 +81,8 @@ class Yespo_Admin_State
 
 		$state['migrating']           = Yespo_Migration::is_pending();
 		$state['catch_up']            = Yespo_Change_Flags::has_flags();
-		$state['webpush_registered']  = ! empty( $options[ Yespo_Web_Push::WEBPUSH_OPTION_NAME ] );
+		// Registered = the script is stored and the service worker file exists: the same check as the page's web push flag.
+		$state['webpush_registered']  = ( new Yespo_Web_Push() )->check_webpush_installation();
 		$state['tracking_registered'] = ! empty( $options['yespo_tracking_script'] );
 
 		if ( ! empty( $options[ Yespo_Web_Tracking_Script::HELD_DOMAIN ] ) && is_string( $options[ Yespo_Web_Tracking_Script::HELD_DOMAIN ] ) ) {
@@ -116,7 +117,7 @@ class Yespo_Admin_State
 			case Yespo_Site_State::REASON_NO_KEY:
 				return __( 'There is no API key yet. Enter it to connect the site to Yespo.', 'yespo-cdp' );
 			case Yespo_Site_State::REASON_SITE_FLAG:
-				return __( 'The site is archived, marked as spam or deleted, so no data is sent.', 'yespo-cdp' );
+				return __( 'The site is archived, marked as spam or deactivated, so no data is sent.', 'yespo-cdp' );
 			case Yespo_Site_State::REASON_PLUGIN_INACTIVE:
 				return __( 'The plugin is not active on this site, so no data is sent.', 'yespo-cdp' );
 		}
@@ -141,5 +142,32 @@ class Yespo_Admin_State
 			'dismiss_url'  => wp_nonce_url( add_query_arg( 'yespo_dismiss_address_changed', '1' ), 'yespo_dismiss_address_changed' ),
 			'dismiss_text' => __( 'Dismiss', 'yespo-cdp' ),
 		);
+	}
+
+	/**
+	 * The web push line of the status panel, built from the stored state: Yespo's message when web push is unavailable, a note
+	 * when it is registered. The plugin page (on load) and the answers of its requests (after a key check, a key save, "try
+	 * again") show this same line, so the page never says two things about the one stored state.
+	 *
+	 * @param array $state The result of get() with $full: webpush_message and webpush_registered are read.
+	 * @return array type and text; an empty array when there is nothing to tell.
+	 */
+	public static function get_webpush_line( $state ) {
+		if ( ! empty( $state['webpush_message'] ) ) {
+			return array(
+				'type' => 'warning',
+				/* translators: %s: message of Yespo. */
+				'text' => sprintf( __( 'Web push is unavailable: %s', 'yespo-cdp' ), $state['webpush_message'] ),
+			);
+		}
+
+		if ( ! empty( $state['webpush_registered'] ) ) {
+			return array(
+				'type' => 'info',
+				'text' => __( 'Web push is registered.', 'yespo-cdp' ),
+			);
+		}
+
+		return array();
 	}
 }

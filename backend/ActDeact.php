@@ -19,25 +19,11 @@ use Yespo\Engine\Base;
  */
 class ActDeact extends Base {
 
-	/**
-	 * Initialize the class.
-	 *
-	 * @return void|bool
-	 */
-
 	private static $wpdb;
 
 	public function __construct() {
 		global $wpdb;
 		self::$wpdb = $wpdb;
-	}
-
-	public function initialize() {
-		if ( !parent::initialize() ) {
-			return;
-		}
-
-		\add_action( 'admin_init', array( $this, 'upgrade_procedure' ) );
 	}
 
 	/**
@@ -52,8 +38,15 @@ class ActDeact extends Base {
 	 */
 	public static function activate( $network_wide ) {
 		if ( \is_multisite() && $network_wide ) {
+			$message = \esc_html__( 'Yespo cannot be activated for the whole network. Every site of a network has its own Yespo account: activate the plugin on each site that needs it (Plugins page of that site).', 'yespo-cdp' );
+
+			// WP-CLI deactivates the plugin on the current site before it runs the activation hook of a network activation.
+			if ( \defined( 'WP_CLI' ) && \WP_CLI ) {
+				$message .= ' ' . \esc_html__( 'If the plugin was active on this site, activate it there again.', 'yespo-cdp' );
+			}
+
 			\wp_die(
-				\esc_html__( 'Yespo cannot be activated for the whole network. Every site of a network has its own Yespo account: activate the plugin on each site that needs it (Plugins page of that site).', 'yespo-cdp' ),
+				$message, // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped above.
 				\esc_html__( 'Network activation is not supported', 'yespo-cdp' ),
 				array(
 					'response'  => 403,
@@ -142,15 +135,12 @@ class ActDeact extends Base {
 	}
 
 	/**
-	 * Upgrade procedure
+	 * Upgrade procedure: stores the plugin version once it is newer than the stored one. Hooked on init from the main file, so
+	 * every load compares them (a site that is updated and never opened in the admin gets the version too).
 	 *
 	 * @return void
 	 */
 	public static function upgrade_procedure() {
-		if ( !\is_admin() ) {
-			return;
-		}
-
 		$version = \strval( \get_option( 'yespo-version' ) );
 
 		if ( !\version_compare( YESPO_VERSION, $version, '>' ) ) {

@@ -300,7 +300,7 @@ function yespo_check_api_authorization_function(){
 
 		if ($can_send) (new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->add_tenant_id_to_options(); // tenant
 
-		wp_send_json_success(['auth' => 'success', 'tracker' => $is_webtracking, 'webpush' => $is_webpush]);
+		wp_send_json_success(['auth' => 'success', 'tracker' => $is_webtracking, 'webpush' => $is_webpush, 'webpush_line' => yespo_get_webpush_status_line()]);
 	}
 	wp_die();
 }
@@ -457,7 +457,8 @@ function yespo_save_settings_via_form_function() {
 			'total' => esc_html__("Completed successfully!", 'yespo-cdp'),
 			'username' => $organisationName,
 			'tracker' => $is_webtracking, // webtracking
-			'webpush' => $is_webpush //webpush
+			'webpush' => $is_webpush, //webpush
+			'webpush_line' => yespo_get_webpush_status_line()
 		));
 	}
 }
@@ -477,6 +478,16 @@ function yespo_get_account_taken_message() {
 
 function yespo_get_security_check_message() {
 	return __( 'The security check failed. Reload the page and try again.', 'yespo-cdp' );
+}
+
+/**
+ * The web push line of the status panel for the answers of the page requests: read from the stored state, so the page shows
+ * what its status line shows.
+ *
+ * @return array type and text, empty when there is nothing to tell.
+ */
+function yespo_get_webpush_status_line() {
+	return \Yespo\Integrations\Esputnik\Yespo_Admin_State::get_webpush_line( \Yespo\Integrations\Esputnik\Yespo_Admin_State::get( true ) );
 }
 
 
@@ -586,7 +597,8 @@ function yespo_get_yespo_webpush_code_function() {
 					$response_data = array(
 						'status' => 'success',
 						'message' => wp_kses_post('<div class="notice notice-success is-dismissible"><p>' . __("Web script installed successfully", 'yespo-cdp') . '</p></div>'),
-						'webpush' => $is_webpush
+						'webpush' => $is_webpush,
+						'webpush_line' => yespo_get_webpush_status_line()
 					);
 
 
@@ -597,6 +609,7 @@ function yespo_get_yespo_webpush_code_function() {
 						'total' => esc_html__("Completed unsuccessfully!", 'yespo-cdp'),
 						'webpush400' => $webpush400,
 						'webpush500' => $webpush500,
+						'webpush_line' => yespo_get_webpush_status_line()
 					);
 				}
 				wp_send_json($response_data);
@@ -643,7 +656,9 @@ function yespo_get_current_status_500_function(){
 			'webtracking_code' => $webtracking_code,
 			'webpush_code' => $webpush_code,
 			'tracker' => $get_webtracking_500, // webtracking
-			'webpush' => $get_webpush_500 //webpush
+			'webpush' => $get_webpush_500, //webpush
+			'webpush_installed' => (new \Yespo\Integrations\Webpush\Yespo_Web_Push())->check_webpush_installation(),
+			'webpush_line' => yespo_get_webpush_status_line()
 		);
 
 		wp_send_json($response_data);
@@ -724,21 +739,19 @@ function yespo_get_process_export_users_function(){
 }
 add_action('wp_ajax_yespo_get_process_export_users_data_to_esputnik', 'yespo_get_process_export_users_function');
 
-/** remove woocommerce user (single site) **/
+/*** Remove a user (single site): a restorable delete is recorded for the site and sent by its export cron ***/
 function yespo_delete_woocommerce_user_function( $user_id ) {
 	// In a network this hook only removes the user from one site (Remove, or wp_delete_user()): nothing is sent. The deletion
 	// of the user from the network is handled by yespo_network_delete_user_function().
 	if ( is_multisite() ) {
 		return;
 	}
-	$user = get_userdata($user_id);
-	if($user && $user->user_email){
-		(new Yespo\Integrations\Esputnik\Yespo_Contact())->add_entry_removed_user($user->user_email);
-	}
-	if (!\Yespo\Integrations\Esputnik\Yespo_Site_State::gate('delete user')) {
-		return;
-	}
-	(new Yespo\Integrations\Esputnik\Yespo_Contact())->delete_from_yespo($user_id, true);
+	// Every deleted user of a site that has a key, as 1.2.2 reached them: the delete is recorded as a pending row of the site (also
+	// while the site is idle or Yespo is unavailable) with the guard row of the order window, and the export cron sends it.
+	$user  = get_userdata( $user_id );
+	$email = ( $user && $user->user_email ) ? $user->user_email : '';
+
+	\Yespo\Integrations\Esputnik\Yespo_Contact::add_pending_delete( $user_id, get_current_blog_id(), \Yespo\Integrations\Esputnik\Yespo_Contact::DELETE_ACTION, $email );
 }
 add_action( 'delete_user', 'yespo_delete_woocommerce_user_function');
 

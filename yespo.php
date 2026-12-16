@@ -17,6 +17,8 @@
  * Requires PHP:    7.4
  * Requires at least: 6.5.5
  * Requires Plugins: woocommerce
+ * WC requires at least: 8.2
+ * WC tested up to: 11.3
  */
 
 // If this file is called directly, abort.
@@ -107,6 +109,9 @@ if ( ! wp_installing() ) {
 
 	// The data of the site is brought to the current version on every load, after Action Scheduler started (init, priority 1).
 	add_action( 'init', array( '\Yespo\Integrations\Esputnik\Yespo_Migration', 'check' ), 5 );
+
+	// The plugin version of the site is stored on every load, also when no admin page is opened.
+	add_action( 'init', array( '\Yespo\Backend\ActDeact', 'upgrade_procedure' ), 5 );
 
 	// The cron events exist only while the site has a key. Done on init, so never while the plugin is being activated.
 	add_action( 'init', array( '\Yespo\Integrations\Esputnik\Yespo_Act_Deact_Export', 'reconcile_cron' ) );

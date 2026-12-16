@@ -14,11 +14,11 @@ use Yespo\Integrations\Webtracking\Yespo_Logger;
  * - A site is registered by an explicit event (the plugin is activated on it; the key save and the update of the plugin
  *   register it with the same method; a key save registers the new account before it stores the key and releases only the
  *   account the site gave up). Nothing registers a site on its own while it runs, so a clone of a site that is
- *   deactivated or deleted does not take the account over by being copied.
+ *   deactivated or removed does not take the account over by being copied.
  * - A site that sends checks that the row of its account points to it: a site whose account is held by another site is idle
  *   (see Yespo_Site_State). No row, or a site without an orgId, is not "taken".
- * - Registering does not rely on release hooks: the current holder keeps the account only while its site exists, is not
- *   deleted (archived and spam sites keep it), has the plugin active and still has the same orgId; otherwise the
+ * - Registering does not rely on release hooks: the current holder keeps the account only while its site exists
+ *   (archived, spam and deactivated sites keep it), has the plugin active and still has the same orgId; otherwise the
  *   registering site takes the row over. The deletion of a site only tidies its rows.
  * - The sitemeta table has no unique key, so a row is added only when absent, then read again from the database (never from
  *   the cache): the first row wins and duplicates are removed.
@@ -90,8 +90,8 @@ class Yespo_Account_Registry
 	}
 
 	/**
-	 * Register the site as the holder of its account. The site that holds it already keeps it; a holder that is gone,
-	 * deleted, without the plugin or with another orgId is replaced.
+	 * Register the site as the holder of its account. The site that holds it already keeps it; a holder whose site is gone,
+	 * without the plugin or with another orgId is replaced.
 	 *
 	 * @param int         $blog_id Blog id, 0 for the current site.
 	 * @param string|null $org_id  orgId to register the site for: a key that is being saved is not stored yet, so the site's
@@ -230,8 +230,8 @@ class Yespo_Account_Registry
 	}
 
 	/**
-	 * Does the holder still occupy the account: its site exists and is not deleted (archived and spam sites keep the
-	 * account), the plugin is active there and the site has the same orgId.
+	 * Does the holder still occupy the account: its site exists (an archived, spam or deactivated site keeps the account: those
+	 * flags can be taken back), the plugin is active there and the site has the same orgId.
 	 *
 	 * @param int    $holder Blog id of the holder.
 	 * @param string $org_id orgId of the account.
@@ -240,7 +240,7 @@ class Yespo_Account_Registry
 	private static function is_valid_holder( $holder, $org_id ) {
 		$site = get_site( $holder );
 
-		if ( ! $site || ! empty( (int) $site->deleted ) ) {
+		if ( ! $site ) {
 			return false;
 		}
 

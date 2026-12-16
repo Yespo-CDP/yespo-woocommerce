@@ -452,7 +452,7 @@ class Yespo_Export_Users
 
 	/**
 	 * The other sites of the network the selection looks at, read once per request: accounts - blog id => orgId of every site
-	 * that exists, is not deleted and has an orgId (their marks count); connected - blog ids of the sites that hold their
+	 * that exists and has an orgId (their marks count); connected - blog ids of the sites that hold their
 	 * account in the registry and have the plugin active (membership of them decides the owner). The current site is in neither.
 	 *
 	 * @return array
@@ -465,7 +465,7 @@ class Yespo_Export_Users
 		$this->network_sites = ['accounts' => [], 'connected' => []];
 		$current = (int) get_current_blog_id();
 
-		$site_ids = get_sites(['fields' => 'ids', 'number' => 0, 'deleted' => 0, 'network_id' => get_current_network_id()]);
+		$site_ids = get_sites(['fields' => 'ids', 'number' => 0, 'network_id' => get_current_network_id()]);
 
 		foreach ((array) $site_ids as $blog_id) {
 			$blog_id = (int) $blog_id;

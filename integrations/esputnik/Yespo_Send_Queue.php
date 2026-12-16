@@ -316,6 +316,13 @@ class Yespo_Send_Queue
 		$attempt = $state['attempt'];
 		$failure = $state['failure'];
 
+		// The site the job is aimed at no longer exists (it was deleted after the job was queued, or the job is a copy that a
+		// cloned site carries): there is nothing to send to and no options of that site to read, so the job is dropped quietly.
+		if ( is_multisite() && $blog_id !== (int) get_current_blog_id() && ! get_site( $blog_id ) ) {
+			$this->forget_attempt( $blog_id, $type, $item_id );
+			return;
+		}
+
 		// A job that runs on a site whose account is held by another site sends nothing from here: it is a copy that a cloned
 		// site carries, or a job the clone queued itself for another site (its own requests queue jobs in its store for any
 		// site). The item is flagged at its site when that is another site and the job is not stale, so that site sends it

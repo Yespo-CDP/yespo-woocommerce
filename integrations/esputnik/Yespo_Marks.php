@@ -74,6 +74,11 @@ class Yespo_Marks
 		$blog_id = self::resolve_blog_id( $blog_id );
 
 		if ( self::is_other_site( $blog_id ) ) {
+			// A site that no longer exists has no options table to read.
+			if ( ! get_site( $blog_id ) ) {
+				return '';
+			}
+
 			$options = get_blog_option( $blog_id, self::OPTIONS_NAME, array() );
 		} else {
 			$options = get_option( self::OPTIONS_NAME, array() );
@@ -136,8 +141,8 @@ class Yespo_Marks
 	/**
 	 * Does the customer have a valid contact mark on the current site or on any other site of the network.
 	 *
-	 * A mark is valid when its site exists and is not deleted and the mark equals the orgId the site has now. The idle
-	 * state of the site (archived, key rejected, plugin deactivated...) is not looked at. One query reads all marks of
+	 * A mark is valid when its site exists (an archived, spam or deactivated site still counts) and the mark equals the orgId
+	 * the site has now. The idle state of the site (archived, key rejected, plugin deactivated...) is not looked at. One query reads all marks of
 	 * the customer; the current site is checked first and the check stops at the first valid mark. A single site checks
 	 * its own mark only.
 	 *
@@ -786,8 +791,8 @@ class Yespo_Marks
 	}
 
 	/**
-	 * Sites where the customer has a valid contact mark: the site exists, is not deleted and the mark equals the orgId the
-	 * site has now. The idle state of the site (archived, key rejected, plugin deactivated...) is not looked at. One query
+	 * Sites where the customer has a valid contact mark: the site exists and the mark equals the orgId the
+	 * site has now. The idle state of the site (archived, deactivated in Network Admin, key rejected, plugin deactivated...) is not looked at. One query
 	 * reads all marks of the customer; the current site comes first. A single site answers with its own mark only.
 	 *
 	 * @param int  $user_id    User id.
@@ -852,7 +857,7 @@ class Yespo_Marks
 		foreach ( $marks as $blog_id => $values ) {
 			$site = get_site( $blog_id );
 
-			if ( ! $site || ! empty( (int) $site->deleted ) ) {
+			if ( ! $site ) {
 				continue;
 			}
 

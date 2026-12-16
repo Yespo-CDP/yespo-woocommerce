@@ -91,6 +91,15 @@ class Yespo_Migration
 	const PHASE_MARKS   = 'marks';
 	const PHASE_CLEANUP = 'cleanup';
 
+	// Network option: progress of the network step (last handled blog id, sites for the Network Admin notice so far, data
+	// version, start time); it lives while the step is under way.
+	const NETWORK_PROGRESS_OPTION = 'yespo_network_step_progress';
+
+	// Sites one request handles in the network step (the filter yespo_network_step_sites changes it), and the seconds after
+	// which the request stops taking sites (the site it is on is finished).
+	const NETWORK_STEP_SITES   = 100;
+	const NETWORK_STEP_SECONDS = 15;
+
 	/**
 	 * Lock tokens held by this request: option name => value.
 	 *
@@ -691,8 +700,11 @@ class Yespo_Migration
 				return true;
 			}
 
-			self::remove_unused_user_meta();
-			self::register_accounts();
+			// A portion of the sites per request: while sites are left, the next request goes on (the site waits for the network
+			// version, as before) and the network version is stored by the request that handled the last site.
+			if ( ! self::register_accounts() ) {
+				return false;
+			}
 
 			update_network_option( get_current_network_id(), self::NETWORK_VERSION_OPTION, self::DATA_VERSION );
 
@@ -703,55 +715,81 @@ class Yespo_Migration
 	}
 
 	/**
-	 * Register the accounts of all sites that run the plugin (ascending blog id: of two sites on one account the lower id
-	 * keeps it) and store the sites that have WooCommerce and a key for the Network Admin notice.
+	 * Register the accounts of the sites that run the plugin (ascending blog id: of two sites on one account the lower id
+	 * keeps it) and store the sites that have WooCommerce and a key for the Network Admin notice. One call handles a portion
+	 * of the sites (their number and the time are limited) after the last one stored in the progress option; the notice list
+	 * is written when the last site is done. The unused user meta is deleted once, in the first portion.
 	 *
-	 * @return void
+	 * @return bool True when the last site is done, false when sites are left for the next request.
 	 */
 	private static function register_accounts() {
+		global $wpdb;
+
+		$network_id     = (int) get_current_network_id();
 		$plugin         = plugin_basename( YESPO_PLUGIN_ABSOLUTE );
 		$network_active = get_site_option( 'active_sitewide_plugins', array() );
 		$network_active = is_array( $network_active ) && isset( $network_active[ $plugin ] );
-		$notice_sites   = array();
-		$offset         = 0;
+		$progress       = self::read_network_progress();
 
-		do {
-			$site_ids = get_sites(
-				array(
-					'number'     => 100,
-					'offset'     => $offset,
-					'fields'     => 'ids',
-					'orderby'    => 'id',
-					'order'      => 'ASC',
-					'network_id' => get_current_network_id(),
-				)
+		if ( empty( $progress ) ) {
+			self::remove_unused_user_meta();
+
+			$progress = array(
+				'version' => self::DATA_VERSION,
+				'last'    => 0,
+				'notice'  => array(),
+				'started' => time(),
 			);
 
-			foreach ( $site_ids as $site_id ) {
-				$site_id = (int) $site_id;
-				$site    = get_site( $site_id );
+			update_network_option( $network_id, self::NETWORK_PROGRESS_OPTION, $progress );
+		}
 
-				if ( ! $site || ! empty( (int) $site->deleted ) || ! Yespo_Site_State::is_active_on_site( $site_id ) ) {
-					continue;
-				}
+		$limit   = max( 1, (int) apply_filters( 'yespo_network_step_sites', self::NETWORK_STEP_SITES ) );
+		$started = microtime( true );
 
-				if ( '' !== Yespo_Marks::get_org_id( $site_id ) ) {
-					Yespo_Account_Registry::register( $site_id );
-				}
+		// One site more than the portion tells whether sites are left.
+		// phpcs:ignore WordPress.DB
+		$site_ids = $wpdb->get_col( $wpdb->prepare( "SELECT blog_id FROM {$wpdb->blogs} WHERE site_id = %d AND blog_id > %d ORDER BY blog_id ASC LIMIT %d", $network_id, $progress['last'], $limit + 1 ) );
+		$more     = count( $site_ids ) > $limit;
 
-				if ( $network_active && Yespo_Site_State::has_key( $site_id ) && Yespo_Site_State::is_plugin_active_on_site( 'woocommerce/woocommerce.php', $site_id ) ) {
-					$notice_sites[] = $site_id;
-				}
+		foreach ( array_slice( $site_ids, 0, $limit ) as $position => $site_id ) {
+			if ( $position > 0 && microtime( true ) - $started >= self::NETWORK_STEP_SECONDS ) {
+				$more = true;
+				break;
 			}
 
-			$offset += 100;
-		} while ( count( $site_ids ) === 100 );
+			$site_id          = (int) $site_id;
+			$progress['last'] = $site_id;
+			$site             = get_site( $site_id );
 
-		if ( empty( $notice_sites ) ) {
-			delete_network_option( get_current_network_id(), self::NETWORK_SITES_OPTION );
-		} else {
-			update_network_option( get_current_network_id(), self::NETWORK_SITES_OPTION, $notice_sites );
+			if ( ! $site || ! Yespo_Site_State::is_active_on_site( $site_id ) ) {
+				continue;
+			}
+
+			if ( '' !== Yespo_Marks::get_org_id( $site_id ) ) {
+				Yespo_Account_Registry::register( $site_id );
+			}
+
+			if ( $network_active && Yespo_Site_State::has_key( $site_id ) && Yespo_Site_State::is_plugin_active_on_site( 'woocommerce/woocommerce.php', $site_id ) ) {
+				$progress['notice'][] = $site_id;
+			}
 		}
+
+		if ( $more ) {
+			update_network_option( $network_id, self::NETWORK_PROGRESS_OPTION, $progress );
+
+			return false;
+		}
+
+		if ( empty( $progress['notice'] ) ) {
+			delete_network_option( $network_id, self::NETWORK_SITES_OPTION );
+		} else {
+			update_network_option( $network_id, self::NETWORK_SITES_OPTION, $progress['notice'] );
+		}
+
+		delete_network_option( $network_id, self::NETWORK_PROGRESS_OPTION );
+
+		return true;
 	}
 
 	/**
@@ -966,5 +1004,28 @@ class Yespo_Migration
 	 */
 	private static function log_error( $message ) {
 		( new Yespo_Logger() )->write_to_file( 'MIGRATION', array( 'blog' => (int) get_current_blog_id() ), $message );
+	}
+
+	/**
+	 * Stored progress of the network step, read from the database (the lock holder is the only writer).
+	 *
+	 * @return array Version, last handled blog id, sites for the notice and start time; empty when the step has not started or
+	 *               the progress belongs to another data version.
+	 */
+	private static function read_network_progress() {
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB
+		$value    = $wpdb->get_var( $wpdb->prepare( "SELECT meta_value FROM {$wpdb->sitemeta} WHERE site_id = %d AND meta_key = %s ORDER BY meta_id ASC LIMIT 1", get_current_network_id(), self::NETWORK_PROGRESS_OPTION ) );
+		$progress = is_string( $value ) ? maybe_unserialize( $value ) : array();
+
+		if ( ! is_array( $progress ) || ! isset( $progress['version'], $progress['last'] ) || self::DATA_VERSION !== $progress['version'] ) {
+			return array();
+		}
+
+		$progress['last']   = (int) $progress['last'];
+		$progress['notice'] = isset( $progress['notice'] ) && is_array( $progress['notice'] ) ? array_map( 'intval', $progress['notice'] ) : array();
+
+		return $progress;
 	}
 }

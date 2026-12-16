@@ -23,7 +23,7 @@ if ( get_option( 'yespo_options' ) !== false ){
 			<h1><?php echo esc_html__('Data synchronization', 'yespo-cdp'); ?></h1>
 			<p><?php echo esc_html__('Synchronize contacts and orders for subsequent analysis and efficient data utilization using Yespo marketing automation tools','yespo-cdp') ?></p>
 			<?php foreach ( $this->get_status_lines() as $yespo_status_index => $yespo_status_line ) : ?>
-				<div class="notice notice-<?php echo esc_attr( $yespo_status_line['type'] ); ?> inline yespoStatusLine<?php echo 0 === $yespo_status_index ? ' yespoStatusMain' : ''; ?>"><p><span class="yespoStatusText"><?php echo esc_html( $yespo_status_line['text'] ); ?></span>
+				<div class="notice notice-<?php echo esc_attr( $yespo_status_line['type'] ); ?> inline yespoStatusLine<?php echo 0 === $yespo_status_index ? ' yespoStatusMain' : ''; ?><?php echo ! empty( $yespo_status_line['class'] ) ? ' ' . esc_attr( $yespo_status_line['class'] ) : ''; ?>"><p><span class="yespoStatusText"><?php echo esc_html( $yespo_status_line['text'] ); ?></span>
 					<?php if ( ! empty( $yespo_status_line['link_url'] ) ) : ?>
 						<a href="<?php echo esc_url( $yespo_status_line['link_url'] ); ?>"><?php echo esc_html( $yespo_status_line['link_text'] ); ?></a>
 					<?php endif; ?>

@@ -167,17 +167,11 @@ class Settings_Page extends Base {
 			);
 		}
 
-		if ( '' !== $state['webpush_message'] ) {
-			$lines[] = array(
-				'type' => 'warning',
-				/* translators: %s: message of Yespo. */
-				'text' => \sprintf( \__( 'Web push is unavailable: %s', 'yespo-cdp' ), $state['webpush_message'] ),
-			);
-		} elseif ( $state['webpush_registered'] ) {
-			$lines[] = array(
-				'type' => 'info',
-				'text' => \__( 'Web push is registered.', 'yespo-cdp' ),
-			);
+		$webpush_line = Yespo_Admin_State::get_webpush_line( $state );
+
+		if ( ! empty( $webpush_line ) ) {
+			// The page script replaces this line after its own requests (class yespoStatusWebpush).
+			$lines[] = array_merge( $webpush_line, array( 'class' => 'yespoStatusWebpush' ) );
 		}
 
 		if ( ! empty( $state['address_changed'] ) ) {

@@ -14,7 +14,7 @@ class Yespo_Site_State
 {
 	const OPTION_NAME = 'yespo_site_state';
 
-	// The site is archived, marked as spam or deleted (Multisite only).
+	// The site is archived, marked as spam or deactivated (Multisite only).
 	const REASON_SITE_FLAG = 'site_flag';
 	// Yespo rejected the stored key (401).
 	const REASON_UNAUTHORIZED = 'unauthorized';

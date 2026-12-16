@@ -247,11 +247,12 @@ function yespo_uninstall_network() {
 	// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	$keys = $wpdb->get_col(
 		$wpdb->prepare(
-			"SELECT meta_key FROM {$wpdb->sitemeta} WHERE site_id = %d AND ( meta_key LIKE %s OR meta_key IN (%s, %s) )",
+			"SELECT meta_key FROM {$wpdb->sitemeta} WHERE site_id = %d AND ( meta_key LIKE %s OR meta_key IN (%s, %s, %s) )",
 			get_current_network_id(),
 			$wpdb->esc_like( 'yespo_account_' ) . '%',
 			'yespo_network_version',
-			'yespo_network_active_sites'
+			'yespo_network_active_sites',
+			'yespo_network_step_progress'
 		)
 	);
 

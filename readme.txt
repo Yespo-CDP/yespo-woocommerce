@@ -1,6 +1,6 @@
 === Yespo CDP for WooCommerce: Email Marketing, Automation & Web Tracking ===
-Contributors: Yespo Marketing Automation & Customer Data Platform
-Tags: marketing automation, personalization, customer segmentation, omnichannel, CDP, woocommerce, ecommerce, omnichannel marketing, web tracking, email marketing, sms, push notifications
+Contributors: yespo
+Tags: marketing automation, personalization, customer segmentation, omnichannel, CDP
 Requires at least: 6.5.5
 Tested up to: 7.2
 Stable tag: 1.3.0

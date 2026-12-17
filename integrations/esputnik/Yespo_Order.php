@@ -235,7 +235,7 @@ class Yespo_Order
 			// phpcs:ignore WordPress.DB
 			$prepared_sql = $wpdb->prepare($sql, ...$query_values);
 
-			// phpcs:ignore WordPress.DB
+			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the statement is prepared above, the table name is built from the site prefix
 			return $wpdb->query($prepared_sql);
 		}
 
@@ -248,6 +248,7 @@ class Yespo_Order
 
 		$current_gmt_time = current_time( 'mysql', true );
 
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- the modified time of an order is written straight to the posts table
 		return $wpdb->update(
 			$wpdb->posts,
 			[ 'post_modified_gmt' => $current_gmt_time ],

@@ -188,7 +188,7 @@ class Yespo_Export_Users
 	public function get_users_export_count(){
 		global $wpdb;
 
-		// phpcs:ignore WordPress.DB
+		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- selection condition is built from escaped meta keys, ids are prepared
 		return intval($wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$wpdb->users} u WHERE u.ID > %d AND " . $this->get_selection_condition(), 0)));
 	}
 
@@ -202,7 +202,7 @@ class Yespo_Export_Users
 		$number_for_export = absint($this->number_for_export);
 		$id_more_then = absint($this->id_more_then);
 
-		// phpcs:ignore WordPress.DB
+		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- selection condition is built from escaped meta keys, ids are prepared
 		return $wpdb->get_col($wpdb->prepare("SELECT u.ID FROM {$wpdb->users} u WHERE u.ID > %d AND " . $this->get_selection_condition() . " ORDER BY u.ID ASC LIMIT %d",
 				$id_more_then, $number_for_export)
 		);
@@ -272,7 +272,7 @@ class Yespo_Export_Users
 	public function has_unexported(){
 		global $wpdb;
 
-		// phpcs:ignore WordPress.DB
+		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- selection condition is built from escaped meta keys, ids are prepared
 		$found = $wpdb->get_var($wpdb->prepare("SELECT u.ID FROM {$wpdb->users} u WHERE u.ID > %d AND " . $this->get_selection_condition() . " LIMIT 1", 0));
 
 		return $found !== null;
@@ -288,7 +288,7 @@ class Yespo_Export_Users
 	public function is_selected($user_id){
 		global $wpdb;
 
-		// phpcs:ignore WordPress.DB
+		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- selection condition is built from escaped meta keys, ids are prepared
 		$found = $wpdb->get_var($wpdb->prepare("SELECT u.ID FROM {$wpdb->users} u WHERE u.ID = %d AND ", absint($user_id)) . $this->get_selection_condition() . ' LIMIT 1');
 
 		return $found !== null;

@@ -514,7 +514,7 @@ class Yespo_Contact
 	 * @return array Rows (id, user_id, action) of the pending deletes of the current site, the oldest first.
 	 */
 	private function get_pending_deletes(){
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared -- prepared with %i placeholders, the sniff does not follow $this->wpdb
 		$rows = $this->wpdb->get_results(
 			$this->wpdb->prepare(
 				"SELECT id, user_id, action FROM %i WHERE action IN (%s, %s) AND yespo = %d ORDER BY id ASC LIMIT %d",
@@ -525,6 +525,7 @@ class Yespo_Contact
 				self::PENDING_DELETE_BATCH
 			)
 		);
+		// phpcs:enable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared
 
 		return is_array($rows) ? $rows : [];
 	}
@@ -537,7 +538,7 @@ class Yespo_Contact
 	 * @return void
 	 */
 	private function finish_pending_delete($id, $code){
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared -- prepared with %i placeholders, the sniff does not follow $this->wpdb
 		$this->wpdb->query(
 			$this->wpdb->prepare(
 				"UPDATE %i SET yespo = %d, log_date = %s WHERE id = %d AND yespo = %d",
@@ -548,13 +549,14 @@ class Yespo_Contact
 				0
 			)
 		);
+		// phpcs:enable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared
 	}
 
 	/**
 	 * @return void
 	 */
 	private function remove_old_final_deletes(){
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared -- prepared with %i placeholders, the sniff does not follow $this->wpdb
 		$this->wpdb->query(
 			$this->wpdb->prepare(
 				"DELETE FROM %i WHERE action IN (%s, %s) AND yespo <> %d AND log_date < %s",
@@ -565,6 +567,7 @@ class Yespo_Contact
 				gmdate('Y-m-d H:i:s', time() - self::FINAL_DELETE_DAYS * DAY_IN_SECONDS)
 			)
 		);
+		// phpcs:enable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared
 	}
 
 	/**

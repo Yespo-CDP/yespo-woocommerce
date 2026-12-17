@@ -341,7 +341,7 @@ function yespo_uninstall_delete_order_meta( $table, $keys ) {
 	$list = implode( ', ', array_fill( 0, count( $keys ), '%s' ) );
 
 	do {
-		// phpcs:ignore WordPress.DB
+		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table is built from the site prefix, the keys use fixed %s placeholders
 		$deleted = $wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE meta_key IN ({$list}) LIMIT 5000", $keys ) );
 	} while ( is_int( $deleted ) && $deleted >= 5000 );
 }

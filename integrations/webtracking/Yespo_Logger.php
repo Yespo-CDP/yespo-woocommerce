@@ -13,8 +13,8 @@ class Yespo_Logger
 	private $year;
 
 	public function __construct() {
-		$this->month = date('m');
-		$this->year = date('Y');
+		$this->month = gmdate('m');
+		$this->year = gmdate('Y');
 	}
 
 	public function write_to_file($property, $data, $response) {
@@ -32,10 +32,10 @@ class Yespo_Logger
 				file_put_contents( $htaccess, "Deny from all\n" );
 			}
 		}
-		if (!is_writable($log_dir)) return;
+		if (!wp_is_writable($log_dir)) return;
 
 		$log_file = $log_dir . self::YESPO_FILE_NAME . '.' . $this->month . $this->year . '.txt';
-		$time = date('d-m-Y H:i:s');
+		$time = gmdate('d-m-Y H:i:s');
 		$is_new_file = !file_exists($log_file) || filesize($log_file) === 0;
 
 		$log_entry = '';
@@ -57,8 +57,9 @@ class Yespo_Logger
 		if (!file_exists($log_dir)) return;
 
 		$log_file = $log_dir . self::YESPO_FILE_NAME . '.' . $this->month . $this->year . '.txt';
-		if (!file_exists($log_file) || !is_writable($log_file)) return;
+		if (!file_exists($log_file) || !wp_is_writable($log_file)) return;
 
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- streamed line-by-line read of the plugin's log file
 		$handle = fopen($log_file, 'r');
 		if (!$handle) return;
 
@@ -89,6 +90,7 @@ class Yespo_Logger
 			}
 		}
 
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- closes the handle of the line-by-line read above
 		fclose($handle);
 
 		$new_content = implode(PHP_EOL, $new_blocks) . PHP_EOL;

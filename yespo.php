@@ -39,6 +39,7 @@ define( 'YESPO_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 add_action(
 	'init',
 	static function () {
+		// phpcs:ignore PluginCheck.CodeAnalysis.DiscouragedFunctions.load_plugin_textdomainFound -- loads the translations bundled in languages/
 		load_plugin_textdomain( YESPO_TEXTDOMAIN, false, dirname( plugin_basename( __FILE__ ) ) . '/languages' );
 	}
 );
@@ -81,7 +82,7 @@ $yespo_libraries = require YESPO_PLUGIN_ROOT . 'vendor/autoload.php'; //phpcs:ig
 require_once YESPO_PLUGIN_ROOT . 'functions/functions.php';
 require_once YESPO_PLUGIN_ROOT . 'functions/debug.php';
 
-$requirements = new \Micropackage\Requirements\Requirements(
+$yespo_requirements = new \Micropackage\Requirements\Requirements(
 	'Yespo',
 	array(
 		'php'            => YESPO_MIN_PHP_VERSION,
@@ -90,8 +91,8 @@ $requirements = new \Micropackage\Requirements\Requirements(
 	)
 );
 
-if ( ! $requirements->satisfied() ) {
-	$requirements->print_notice();
+if ( ! $yespo_requirements->satisfied() ) {
+	$yespo_requirements->print_notice();
 
 	return;
 }

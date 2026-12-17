@@ -2,9 +2,9 @@
 if ( ! defined( 'ABSPATH' ) ) exit;
 
 if ( get_option( 'yespo_options' ) !== false ){
-	$options = get_option('yespo_options', array());
-	if(isset($options['yespo_username'])) $yespo_username = $options['yespo_username'];
-	if(isset($options['yespo_api_key'])) $yespo_api_key = $options['yespo_api_key'];
+	$yespo_options = get_option('yespo_options', array());
+	if(isset($yespo_options['yespo_username'])) $yespo_username = $yespo_options['yespo_username'];
+	if(isset($yespo_options['yespo_api_key'])) $yespo_api_key = $yespo_options['yespo_api_key'];
 }
 ?>
 <div class="yespo-settings-page">

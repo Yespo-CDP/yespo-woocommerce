@@ -14,6 +14,31 @@ The plugin implements:
 
 Below is detailed information about the technical solutions used in the development of the Yespo for WooCommerce plugin
 
+# Multisite
+
+The plugin works on a WordPress Multisite network and on a single site. In a network every site is a separate shop with its own Yespo account: it has its own API key, its own export, marks, flags and tables, and sends only to its own account. This section is an overview; the details are in the sections it links to.
+
+**Activation.** The plugin is activated on each site that needs it (Plugins page of the site). Network Activate, the direct URL and WP-CLI with --network are refused with a message and create nothing; under WP-CLI the plugin that was active on the current site is deactivated first, so activate it there again. See [Plugin installation](#plugin-installation).
+
+**One account per site.** The API key is entered on the plugin page of each site. The key form is shown only when the key is missing, rejected or the account is held by another site; a working key is changed in Yespo (revoke the key, then enter a new one). The registry of accounts keeps one site per account: a second site that uses the same account sends nothing and shows the text "The Yespo account of this site may already be in use on another site…" on its plugin page. A copy of a site made by a duplicator is detected this way and connected with its own key. Not detected: a whole network copied, a site moved to another network, a single site copied to a staging site. See [Multisite: one account per site](#multisite-one-account-per-site) and [Site state](#site-state).
+
+**Initial export and the owner rule.** Each connected site exports its contacts, then its orders, to its own account (see [Historical data export](#historical-data-export)). A user of the network is a member of several sites, so a contact goes to the site that owns it: the site where the user is a customer, or the only connected site the user belongs to, or the site with the user's cart; a user who is not a customer of the site and has a mark on another site is left out. A customer of a site is always exported by that site. Orders always go to the account of the site they were made on. See [Sent marks](#sent-marks).
+
+**Runtime events.** Contact events are sent once, at the end of the request. A profile change goes to the account of every site where the user has a mark (a failure of one account does not affect the others). A new user goes to the site where the user registered, or, when the user is created in the admin, by the CLI or the REST API, to the site that owns the user. A first activity (login, add to cart, saving the account details) goes to the site where it happened. An order goes to the account of the site it was made on. A deletion is recorded and sent by the export cron: deleting a user from the network records it on each site where the user has a mark. A change made where the plugin is not running (a site without the plugin, a request that does not load it) is not caught. See [Real-time data export](#real-time-data-export) and [User deletion](#user-deletion).
+
+**Tracking and web push.** The tracking script is set up per site and per account. Web push works for one Yespo account per host: sites of a subdirectory network share a host, so the first account that registers it gets web push and the others show "Web push is unavailable" with the message of Yespo on the plugin page; a separate web push needs its own domain or subdomain. A web push registered through the API is switched on in the settings of the organization in Yespo. Delivery of tracking events to two accounts on one host is not verified. See [Tracking domain](#tracking-domain), [Site address check](#site-address-check) and [Web push functionality](#web-push-functionality).
+
+**Errors and retries.** A temporary error (no response, 429, 5xx) pauses the account of the site with a growing delay and queues a retry job; a data error (400, failed items) is logged and not retried; a rejected key (401) puts only that site idle. What could not be sent is remembered as a "change not sent" flag of the site and goes out when the site can send again. The per-minute export and the retry jobs run on WordPress cron and Action Scheduler, which start when the site is visited, so a site that nobody visits sends later. See [Pause and retries](#pause-and-retries), ["Change not sent" flags](#change-not-sent-flags) and [Admin notices and status line](#admin-notices-and-status-line).
+
+**Deactivation, archive and deletion.** Deactivating the plugin on a site clears its cron jobs, turns its pending retry jobs into flags and stores the time; the changes made meanwhile are flagged when the plugin is activated again. A site that is archived, marked as spam or deactivated in Network Admin is idle: nothing is sent, the data stays, and a delete recorded meanwhile is sent after the site is restored. Deleting a site drops its tables and sends nothing to Yespo. See [Data update after plugin reactivation](#data-update-after-plugin-reactivation) and [Site deletion (Multisite)](#site-deletion-multisite).
+
+**Update from version 1.2.2.** Every site brings its own data to the current layout on its first load, also when nobody opens its admin; the first site to load starts the network step (it registers the accounts of the sites), and the exports of the sites wait until it is done. A network-activated installation of 1.2.2 shows the super admin a notice that lists the sites to activate one by one. See [Plugin update and data migration](#plugin-update-and-data-migration).
+
+**Uninstall.** The uninstallation goes through every site of the network, also archived ones and sites where the plugin was not active, and removes the plugin tables, marks, flags, options, jobs and the uploads folder of each site and the network options. It sends nothing to Yespo; the data stays in the accounts. See [Plugin uninstallation](#plugin-uninstallation).
+
+**Limits.** The network step of the update handles the sites in portions and resumes after an interrupted request; it was not tested on networks of more than 107 sites. Switching the order storage keeps the marks and flags in both storages. Users with the manage\_woocommerce capability and super admins are handled like any customer; a super admin who is not a member of a connected site is not exported until their first activity there makes that site their owner. The plugin does not move a web push host from one account to another.
+
+
 # Plugin installation
 
 During plugin installation, the following tables are created in the database:
@@ -24,14 +49,16 @@ During plugin installation, the following tables are created in the database:
    * api\_key – the API key entered by the user for authorization  
    * response – response code received (usually 200 when authorization is successful)  
    * time
+   
+   The key save and the key check of the plugin page no longer write to it.
 
 2. **Prefix \+ yespo\_contact\_log** — this table logs actions related to users (adding, updating, or deleting).  
     **Structure:**  
    * id  
    * user\_id  
-   * action – the type of action performed on the user  
-   * yespo – the response code from Yespo for the action  
-   * log\_date
+   * action – the type of action performed on the user. delete (restorable deletion, erase=false) and erase (GDPR erasure, erase=true) rows are deletes that are sent later, see [User deletion](#user-deletion)  
+   * yespo – the response code from Yespo for the action; 0 for a delete or erase that is not sent yet  
+   * log\_date – the time the row was written (for a delete or erase, the time of the answer once it has one)
 
 3. **Prefix \+ yespo\_curl\_json** — this table logs all exported data sent to Yespo (users and orders).  
     **Structure:**  
@@ -78,20 +105,22 @@ During plugin installation, the following tables are created in the database:
    * session\_id  
    * contact\_id – email address of the user whose data was exported to Yespo
 
-9. **Prefix \+ yespo\_queue\_orders** — this table stores data for the current order export session to Yespo.  
+9. **Prefix \+ yespo\_queue\_orders** — this table is not written any more (it held a row for the order batch being sent). Rows that version 1.2.2 left open are closed when the orders phase of a run starts.  
     **Structure:**  
    * id  
    * yespo\_status – start and end of the export session (STARTED and FINISHED)
 
-10. **Prefix \+ yespo\_removed\_users** — this table stores information about users deleted via GDPR.  
+10. **Prefix \+ yespo\_removed\_users** — this table stores information about users that were deleted.  
      **Structure:**  
     * id  
-    * email – email addresses of users whose data was removed via GDPR. It is done not to send orders update after user deletion.  
+    * email – email addresses of users that were deleted (from the network or from a single site). It is done not to send orders update after user deletion.  
     * time
 
-**Cron jobs created:**  
+**Activation:** the tables above are created on the site the plugin is activated on. In a network the plugin is activated one site at a time (see [Multisite: one account per site](#multisite-one-account-per-site)); activating it for the whole network (Network Activate, the direct URL or WP-CLI with --network) is refused with a message and creates nothing. Under WP-CLI the message adds that a plugin that was active on the current site has to be activated there again: WP-CLI deactivates it on that site before it runs the activation hook of a network activation. The plugin does not set anything up when a new site is created.
+
+**Cron jobs** exist only while the site has an API key. They are scheduled (if missing) or cleared (when there is no key) on every load of the site (hook init), never during the activation itself, and are cleared on deactivation:  
      yespo\_export\_data\_cron – every minute (custom interval every\_minute): data export, see [Cron export tasks](#cron-export-tasks)  
-     yespo\_script\_cron\_event – hourly: removes yespo\_curl\_json entries older than 30 days  
+     yespo\_script\_cron\_event – hourly: removes yespo\_curl\_json entries older than 30 days and checks the site address against the one the tracking domain and web push were registered for (see [Site address check](#site-address-check))  
      yespo\_remove\_old\_logs – daily: removes old entries from the log file, see [Local log file](#local-log-file)
 
 # Plugin authorization
@@ -100,9 +129,25 @@ Authorization in the plugin is performed using the Yespo API Key.
 
 When the plugin page is opened for the first time, an API key input form is displayed. It is generated via JavaScript using the method showApiKeyForm() from the class YespoExportData.
 
-The entered key is sent using the method checkSynchronization() via XMLHttpRequest to the backend. There, it is processed by the hook wp\_ajax\_yespo\_check\_api\_authorization\_yespo, which calls the function yespo\_check\_api\_authorization\_function().
+The entered key is sent using the method checkSynchronization() via XMLHttpRequest to the backend, where the hook wp\_ajax\_yespo\_check\_api\_key\_esputnik processes it (key save, below). When the page opens, the method checkAuthorization() asks the hook wp\_ajax\_yespo\_check\_api\_authorization\_yespo about the stored key (key check, below).
 
-This function passes the key to the method send\_keys() of the class Yespo\_Account to [https://yespo.io/api/v1/account/info](https://yespo.io/api/v1/account/info). If the response from Yespo returns status 200, the API key is saved in the yespo\_options under the property yespo\_api\_key. The plugin then uses this value for further data transfers to Yespo.
+**Key save** (hook wp\_ajax\_yespo\_check\_api\_key\_esputnik, function yespo\_save\_settings\_via\_form\_function()). One GET [https://yespo.io/api/v1/account/info](https://yespo.io/api/v1/account/info) with the entered key (method get\_account\_info() of the class Yespo\_Account); the account name and the orgId are read from its answer. A request with a wrong security nonce is answered with a JSON error and the status 403.
+
+* 401 and any other answer that is not 200: "Invalid API key", the key is not saved, the form stays  
+* No response (network error, timeout), 429 or 5xx: the answer status is unavailable ("Yespo is unavailable. Please try again later."), the key is not saved and the stored key stays  
+* 200: in a network the site first takes the account in the account registry with the orgId of the answer (see [Multisite: one account per site](#multisite-one-account-per-site)); when another site holds it the answer status is account\_taken and the key is refused with nothing saved (in the rare case that another site takes the account between this registration and the save, the key and the orgId stay saved, the answer is account\_taken as well, the site is idle as account\_taken through the registry and the steps below do not run). Otherwise yespo\_options is replaced completely with yespo\_api\_key, yespo\_username and yespo\_orgId; an answer without an orgId stores no yespo\_orgId (never an empty value), registers and releases nothing and closes no export run (the key is saved, the tracking script and web push are set up as usual); the export cron asks for the orgId until it gets one and then registers the site. When the orgId is the same as before, the stored deactivation time (see [Data update after plugin reactivation](#data-update-after-plugin-reactivation)) and the marks are kept and nothing is reset (also when a key of the same account is entered again on a single site, or by the site that holds the account in a network: the pending deletes, the orders window, the flags and the pause stay); with another orgId the marks no longer count (see [Sent marks](#sent-marks)), the account row of the old orgId is released if it points to this site, and the state of the site is reset (method reset\_run\_state() of the class Yespo\_Account: every row of yespo\_export\_status\_log that is not completed, of the types users and orders, becomes completed with the code reset; the run lock, the lock of the cron step and the pending state are removed; the real-time orders export starts again from now, see [Real-time orders data export](#real-time-orders-data-export); the pause of the account is removed, see [Pause and retries](#pause-and-retries); the pending retry jobs of the site are cancelled: a job aimed at this site just ends, a job aimed at another site of the network flags its item there). The same reset runs when the site enters the key of an account whose registry row another site held and the site takes it over (for example a copy of a site that connects with the account of its source after the source has stopped using it, see [Multisite: one account per site](#multisite-one-account-per-site)). A key saved from a 200 without an orgId runs none of this reset. Every key save also deletes the option yespo\_export\_last\_run, so the next daily check does not wait for a time that belongs to another account or another site. The stored states unauthorized and account\_taken are cleared, the cron events are scheduled, the option yespo\_reexport\_pending is set (the initial export starts again and sends what has no valid mark), the tracking script and web push are set up  
+
+**Key check** (hook wp\_ajax\_yespo\_check\_api\_authorization\_yespo, function yespo\_check\_api\_authorization\_function(), called when the page opens; a wrong security nonce is answered with a JSON error and the status 403). In this order: no key – auth no\_key; Multisite and the account of the site is held by another site – auth account\_taken, no request to Yespo, the stored states are not touched; otherwise GET account/info with the stored key: 200 clears the stored state unauthorized and answers auth success; 401 stores the state unauthorized (see [Site state](#site-state)) and answers auth incorrect; any other answer (no response, 429, 5xx, another status) answers auth unavailable and stores nothing. The page shows the key form (with the reason) for no\_key, incorrect and account\_taken, only a message without the form for unavailable, so a stored key is not lost while Yespo is down.
+
+The plugin then uses the saved value for further data transfers to Yespo.
+
+All requests to the Yespo API (https://yespo.io/api/v1/...: account, contacts, orders, site domains and script, web push, contact token) are sent by the method request() of the class Yespo\_Api\_Client with wp\_remote\_request(). The tracker (class Yespo\_Web\_Tracking\_Curl\_Request, https://tracker.yespo.io/api/v2) and remote logging (class Yespo\_Logging\_Remote, https://events.yespo.io) keep their own transports. The class has no constructor arguments and keeps no state:
+
+* **Authorization:** Basic with the API key, read from yespo\_options of the current site on every call unless the caller passes the options: only get\_account\_info() of Yespo\_Account called with a key (the key save) and send\_keys() pass the entered key (the key is never kept in an object, so a call inside another site of a network uses that site's key)  
+* **Timeout:** 60 seconds by default; 30 seconds for the key check and the key save (get\_account\_info()) and the site script and domains requests; a caller can set its own value with the timeout argument; the runtime contact and order sends and the retry jobs use 10 seconds (see [Cron export tasks](#cron-export-tasks))  
+* **Result:** an array with code (HTTP status, 0 when there is no response, for example a network error or timeout), body (decoded JSON as an array, otherwise the response string), raw\_body (the response as received), headers (names in lower case), error (message of the network error, empty otherwise) and retry\_after (seconds from the Retry-After header, given in seconds or as an HTTP date in the form Wed, 09 Dec 2026 15:00:00 GMT; null when absent or not readable)  
+* **Helpers:** is\_unauthorized() (401), is\_unavailable() (no response or 5xx), is\_rate\_limited() (429), failed\_contacts() and failed\_orders() (the sent contacts or orders that Yespo rejected in failedContacts / failedOrders: contacts are matched by email, then by phone; orders by externalOrderId). The callers still turn the result into what they handled before: contacts and orders get the status code for orders, DELETE, 400, 429 and 500 (otherwise the response body), and "Error: ..." when there is no response; the key check, the site script and domains, web push and the token callers get the JSON string with message, response\_body and code (the token one without message); when there is no response, the key check and the site script and domains callers get "Error: ..." and the web push and token callers get that JSON with an empty code  
+* **Logging:** requests for contacts, orders and the account of the stored key (method get\_account\_info() without a key) are logged as before and only when a response was received: the response is passed to [remote logging](#remote-logging) by export\_data\_dealing() and the request body is written to the table yespo\_curl\_json (see [Exported data log](#exported-data-log)), only for requests that have a body: POST contacts and orders write a row, DELETE contact and the account name GET do not. The client itself logs nothing for a network error or timeout: for contacts and orders the method after\_request() of the class Yespo\_Send\_Queue passes the answer to export\_data\_dealing() (with remote\_log off in the client) and writes a failed attempt without a response as described in [Remote logging](#remote-logging). The other requests (key check, site script and domains, web push, token) are not logged by the client; the events listed in [Remote logging](#remote-logging) are sent by their callers
 
 ## Tracking script retrieval
 
@@ -114,22 +159,42 @@ After successfully retrieving the script code, it is stored in the yespo\_tracki
 
 After this, a request is made to retrieve the Yespo account name. The method getAccountYespoName() of the YespoExportData class is used, which sends a GET request to the backend.
 
-On the server, the request is intercepted by the hook wp\_ajax\_yespo\_get\_account\_yespo\_name. First, the presence of the yespo\_username property in the options is checked. If it is absent, the plugin makes a GET request to  [https://yespo.io/api/v1/account/info](https://yespo.io/api/v1/account/info) using the method get\_profile\_name() of the Yespo\_Account class.
+On the server, the request is intercepted by the hook wp\_ajax\_yespo\_get\_account\_yespo\_name. The name is read from the yespo\_username property of the options, which the key save stores from the account/info answer; the handler makes no request to Yespo.
 
 ## Initialization of export data count
 
-After receiving a positive response (status code 200), the plugin proceeds to initialize the data count for export. On the frontend, the method getNumberDataExport() of the YespoExportData class sequentially calls:
+After receiving a positive response (status code 200), the plugin shows the progress of the initial export. On the frontend, the method getNumberDataExport() of the YespoExportData class sends one GET request to the hook wp\_ajax\_yespo\_get\_users\_total\_export. The handler asks the class Yespo\_Export\_Run to start a run when one is pending or something is left to export (see [Historical data export](#historical-data-export)) and answers with the progress of the run. The number of contacts of a run is counted once, at its start, by get\_users\_export\_count() of the class Yespo\_Export\_Users (the selection described there); the hooks wp\_ajax\_yespo\_get\_users\_total and wp\_ajax\_yespo\_get\_orders\_total give the numbers of the lists.
 
-1. The method getRequest(), which sends a GET request to the backend to check for users available for export.  
-   * The request is processed by the hook wp\_ajax\_yespo\_get\_users\_total\_export  
-   * The response with the number of users is generated by the method get\_users\_export\_count() of the Yespo\_Export\_Users class  
-   * The result is passed to the frontend  
-2. Similarly, a request is sent to retrieve the number of orders for export.  
-   * It is processed by the hook wp\_ajax\_yespo\_get\_orders\_total\_export  
-   * The response with the number of orders is formed by the method get\_export\_orders\_count() of the Yespo\_Export\_Orders class  
-   * The result is passed to the frontend
+## Site state
+
+A site sends nothing to Yespo while the class Yespo\_Site\_State (method get\_idle\_reason()) names a reason. Some reasons are stored states in the site option yespo\_site\_state (not in yespo\_options), the others are read from the site itself. The state unauthorized is stored by the plugin: any 401 answer to a request made with the key of the site (contacts, orders, the key check, account, site script, web push and token requests; method set\_unauthorized\_from() of Yespo\_Site\_State, called by after\_request() of Yespo\_Send\_Queue for contacts and orders) puts that site idle. The other stored states are only read:
+
+* the site is archived, marked as spam or deactivated in Network Admin (Multisite; such a site keeps its account and the marks of its customers, it only sends nothing)  
+* the plugin is not active on the site (Multisite; checked only for a site other than the one the request started on, so a send to another site waits as a flag while the plugin is off there)  
+* the Yespo account of the site is held by another site of the network (Multisite, see [Multisite: one account per site](#multisite-one-account-per-site)); this is the first of the account checks, before the stored states, so a copy of a site shows this reason and not the stored state it copied from its source  
+* stored states: the key was rejected (401: stored by the plugin, cleared by a key save and by a 200 of the key check) and the Yespo account is used by another site  
+* a runtime 401 does not pause the historical export: the item in flight gets a "change not sent" flag when it has a valid mark (a contact or an order sent before), the flags in a bulk send stay as they are, and the run of a historical export that gets a 401 ends with the status error and the code 401  
+* there is no API key  
+
+While a reason applies, the export cron does nothing except the local cleanup, no runtime event (profile, login, deletion, cart, purchase, orders) is sent, the tracking script and web push scripts are not printed, the storefront AJAX actions (cart, web ID, App Inbox token) answer empty, and the admin actions that start or resume an export or install a script answer with the reason. The key form and the key check keep working. Saving a valid key clears the rejected-key and account-used-by-another-site reasons. Every send class also checks the state before sending (the methods gate() and run\_for\_site() of Yespo\_Site\_State), so an entry point that forgot to check still sends nothing.
+
+When WooCommerce is not active (or not loaded in the current process) the site is not idle: only what needs WooCommerce is skipped, checked with class\_exists('WooCommerce') right before that code. Orders (cron export, historical export, runtime order) are not selected and their marks and cursors stay as they are; the tracker events for category, product, cart and purchase are not collected (the tracker script, login events and web push stay); a contact with a billing or shipping state is not sent, because the state name comes from WooCommerce (a contact without a state is sent). In the historical contacts export such contacts are counted as processed and the cursor passes them. No retry job is queued without WooCommerce.
+
+While the data of a site is migrated after a plugin update, only the export waits and the site is not idle, see [Plugin update and data migration](#plugin-update-and-data-migration).
+
+Every refusal is written to the [local log file](#local-log-file) with the entry NOT SENT, the place and the reason, at most once an hour per place and reason.
+
+## Admin notices and status line
+
+No admin page load calls Yespo. The notice that asked the account/info endpoint on every admin page and wrote a row to yespo\_auth\_log is removed (the table is no longer written; it stays until the plugin is deleted), and plugin-admin.js, which checks the stored key through the key check, is enqueued on the plugin page only (hook suffix toplevel\_page\_yespo-cdp, version by the modification time of the file, together with its yespoVars localization). The key check of the plugin page is the only call that is made when a page opens.
+
+* **Notices** (hook admin\_notices, function yespo\_admin\_notices\_function(); texts from yespo\_get\_admin\_notices()): shown on every admin page of the site except the plugin page, only to users with manage\_options (a shop manager sees none), and built from stored state only (the class Yespo\_Admin\_State): the key was rejected (points to the key form), the account may be used by another site (the text does not say that another site holds it, a copy of a site included), Yespo is unavailable while the pause of the account lasts (option yespo\_send\_pause, see [Pause and retries](#pause-and-retries)), web push is unavailable (the message of Yespo as stored), the tracking domain is not registered (the message of Yespo), and the site address changed (it only asks to contact Yespo support to check the events from the new address). A site without a key has no notice, as before; an idle site shows its reason only. The address notice has a link with a nonce (admin\_init, function yespo\_dismiss\_address\_changed\_function()) that marks the stored change as dismissed in yespo\_address\_changed (the hourly address check does not store it again), and a key save clears it  
+* **Status line** (method get\_status\_lines() of the class Settings\_Page, printed by backend/views/settings.php in PHP above the area drawn by JavaScript): connected, or why the site is idle; the pause of the account until a time of the site; the data update after a plugin update (class Yespo\_Migration); changes waiting as "change not sent" flags (method has\_flags() of Yespo\_Change\_Flags, one EXISTS query per storage); the tracking domain Yespo holds (or that it is not registered) and web push (unavailable with the message of Yespo, or registered: the script is stored and the service worker file exists, the same check as the one of the plugin page; method get\_webpush\_line() of Yespo\_Admin\_State). The answers of the page requests (key check, key save, "Try again", the poll of the 500 labels) carry the same web push line (webpush\_line), and the page script shows it in the status line and shows one web push message at a time: a success message, the "Try again" form, or the unavailable line, never two of them. Only local reads, no request to Yespo; the state of web push and tracking is not shown for an idle site  
+* **Page requests:** Pause answers the full progress of the run and the page shows it with route() as the progress poll does; a refused Resume (the site is idle, the data is being updated) shows the message of the answer and leaves the run paused  
 
 # Data export to Yespo
+
+Contacts (POST and DELETE https://yespo.io/api/v1/contact, POST https://yespo.io/api/v1/contacts) and orders (POST https://yespo.io/api/v1/orders) are sent by the class Yespo\_Api\_Client. The body of a POST request is written to the table yespo\_curl\_json (DELETE has no body, so no row) and the response is passed to remote logging. Runtime sends and retry jobs use a 10 second timeout, a temporary error starts the pause and the retries described in [Pause and retries](#pause-and-retries), and network errors and timeouts are written to the remote log by the job or the export batch, see [Remote logging](#remote-logging). Details of the client — see [Plugin authorization](#plugin-authorization).
 
 ## Fields mapping
 
@@ -148,34 +213,38 @@ User mapping is performed in the Yespo\_Contact\_Mapping class. The following fi
 * **postcode** – received from billing\_postcode, fallback shipping\_postcode, empty if absent  
 * **languageCode** – received from locale meta field, fallback blog language, empty if absent
 
+First and last names are checked by the class Yespo\_Contact\_Validation with the same rules as Yespo: 1 to 40 characters (leading and trailing spaces ignored), letters of any script, at most 3 digits in total and a letter in every word, an underscore, an apostrophe or hyphen only inside a word, a dot only at the end of a short word (Jr.); digits only, emoji, other special characters, tabs and no-break spaces are refused. A name that fails the check is sent as a space for a contact (Yespo would reject the whole contact request with it) and is left out of an order.
+
 The **email** and **sms** are passed to Yespo using the **channels** array, where **type** specifies the data type (email, sms) and **value** contains the value.
 
 ### Order Mapping
 
 Order mapping is performed in the Yespo\_Order\_Mapping class. The following fields are prepared for sending to Yespo:
 
-* **externalOrderId** (required) – order ID  
-* **externalCustomerId** – user ID, empty if absent  
-* **totalCost** (required) – received from total property  
-* **status** (required) – received from status property. WooCommerce to Yespo statuses mapping:  
+* **externalOrderId** (required) – order ID, received via get\_id() method  
+* **externalCustomerId** – user ID, received via get\_user\_id() method, empty if absent  
+* **totalCost** (required) – received via get\_total() method  
+* **status** (required) – received via get\_status() method. WooCommerce to Yespo statuses mapping:  
   * 'processing' and 'on-hold'- IN\_PROGRESS  
   * 'failed', 'cancelled', 'trash', and 'refunded'- CANCELLED  
   * 'completed' \- DELIVERED  
   * By default (if none of the listed statuses apply), INITIALIZED is sent  
-* **date** (required) – received from yespo\_order\_time, fallback get\_date\_created() method  
-* **currency** (required) – received from currency property  
+* **date** (required) – received from yespo\_order\_time, fallback get\_date\_created() method, then get\_date\_modified() (WooCommerce API, both order storages)  
+* **currency** (required) – received via get\_currency() method  
 * **email** – received via get\_billing\_email() method, empty if absent  
 * **phone** – received via get\_phone\_number() method, empty if absent  
 * **firstName** – received via get\_billing\_first\_name() method, fallback get\_shipping\_first\_name(), empty if absent  
 * **lastName** – received via get\_billing\_last\_name() method, fallback get\_shipping\_last\_name(), empty if absent  
-* **shipping** – received from shipping\_total property, empty if absent  
-* **discount** – received from discount property, empty if absent  
-* **taxes** – received from  total\_tax property, fallback discount\_tax, fallback cart\_tax, fallback shipping\_tax, empty if absent  
-* **source** – received from created\_via property, empty if absent  
-* **paymentMethod** – received from payment\_method property, empty if absent  
+* **shipping** – received via get\_shipping\_total() method, empty if absent  
+* **discount** – the discount total of the order (get\_discount\_total()), empty when it is 0 (version 1.2.2 never sent it)  
+* **taxes** – the total tax of the order (get\_total\_tax()), empty when it is 0  
+* **source** – received via get\_created\_via() method, empty if absent  
+* **paymentMethod** – received via get\_payment\_method() method, empty if absent  
 * **deliveryAddress** – received via get\_delivery\_address() method, empty if absent  
 * **deliveryMethod** – the name of the first shipping item of the order, empty if absent  
 * **additionalInfo** – received via get\_customer\_note() method, empty if absent
+
+One function builds the order entry for every send: order\_bulk\_woo\_to\_yes() of the class Yespo\_Order\_Mapping (the single send order\_woo\_to\_yes() wraps its result into "orders"), so the single send, the bulk export and the "change not sent" flags send the same data. An order that has no customer (a guest), no email and no phone is not sent (the single send and the retry mark it as sent, the flags drop its flag); an order of a registered customer is sent even without email and phone. An order that cannot be read is skipped.
 
 #### Order Items
 
@@ -188,151 +257,208 @@ Order mapping is performed in the Yespo\_Order\_Mapping class. The following fie
 * **imageUrl** – received via wp\_get\_attachment\_image\_src() function  
 * **description** – received via get\_short\_description() method, empty if absent
 
+## Sent marks
+
+A mark tells the export that a contact or an order has already been sent to the Yespo account of the site:
+
+* Contact mark: the user meta key {blog prefix}yespo\_contact (wp\_yespo\_contact on the main site, wp\_2\_yespo\_contact on site 2). A user of a network has one such key per site.
+* Order mark: the order meta sent\_order\_to\_yespo, in the order storage of the site.
+* The value of both is the orgId of the Yespo account (yespo\_orgId in yespo\_options). A mark counts only when its value equals the current orgId of the site, so a site connected to another account is exported again in full. Marks of version 1.2.2 (the value true, the Yespo contact id) are not counted: the contact marks are not converted, so every connected site exports its contacts again after the update; the order marks true are converted to the orgId by the data migration of the update (see [Plugin update and data migration](#plugin-update-and-data-migration)), so those orders are not sent again. The contact id is no longer written and is not read anywhere.
+* A site without an orgId marks nothing, and its historical export does not run until the orgId is saved (see [Cron export tasks](#cron-export-tasks)).
+* The marks are read and written by the class Yespo\_Marks with SQL: an existing row is updated, a missing one is inserted, and only for users and orders that exist (the meta tables have no unique key). Orders are marked in the order storage in use: wc\_orders and wc\_orders\_meta with the high-performance order storage, posts and postmeta otherwise. The plugin writes the authoritative storage first and the other one only after that write succeeded, and there only for the orders that already have a row in it (also when WooCommerce does not keep the storages in sync, because it does not copy meta written by SQL later), so a later switch between the storages finds the marks (and the "change not sent" flags) in the new one. Refunds and checkout drafts are not orders for the export and get no mark.
+* The plugin declares itself compatible with the WooCommerce feature custom\_order\_tables (hook before\_woocommerce\_init in yespo.php).
+* The meta yespo\_bad\_request of version 1.2.2 (a 400 answer) is no longer written or read; the update removes it.
+
 ## Historical data export
 
-After the cron is triggered, the method start\_active\_bulk\_export\_users() of the Yespo\_Export\_Users class is activated, and the export of historical data begins.
+The initial export of a site is one run: the contacts first, then the orders. A run is the pair of rows (type users, then type orders) in the table yespo\_export\_status\_log. The class Yespo\_Export\_Run starts, continues and finishes it on the server, so it needs no open admin page. The cron job (see [Cron export tasks](#cron-export-tasks)) calls tick() of that class every minute.
+
+### Run start and lock
+
+try\_start() of the class Yespo\_Export\_Run starts a run. It is called by the cron job and by the plugin page when it is opened, and it refuses when:
+
+* the data of the site is migrated after a plugin update, the site does not send (see [Site state](#site-state)), the site has no orgId yet  
+* a run is open: the latest users row is active, stopped, or ended with an error that can be continued (no response, 401, 429, 5xx); an orders row counts only when it is newer than that users row  
+* nothing is pending and the last run was less than a day ago (see below; the cron job and the page follow the same rule), or nothing is left to export  
+* another process took the run lock
+
+A run starts when the option yespo\_reexport\_pending is set (key save, a key replaced by a key of another account, the data migration of an update, a reactivation of a site with a key), or, when the last run ended more than a day ago, when something is left to export: a contact without a valid mark that the selection finds (below) or an order without a valid mark (see [Sent marks](#sent-marks)). The cron job and the page open follow this rule alike, so a page open does not start a run that the cron job would not start. The page also puts a run that waits in an error that goes on by itself (for example the rejected key, after a valid key is saved) back to work. The time of the last run is stored in the site option yespo\_export\_last\_run (also when the check found nothing). The start sets the cursors back to the beginning, closes the rows of an older run (status completed, code reset), counts the contacts of the run once (COUNT of the selection), writes the users row (status active) and removes yespo\_reexport\_pending. Every other check (page open, daily check, "contacts remain") is an EXISTS with LIMIT 1, never a count.
+
+Two processes cannot start or continue the same run: the run lock is the site option yespo\_export\_lock (the time it expires), written with INSERT IGNORE. It lasts two hours and every step of the run extends it; a lock whose time has passed is taken over by a compare-and-set UPDATE. A second option yespo\_export\_tick (five minutes) keeps two cron processes from working on the run at the same time; it is removed after every tick and by the reset of a new account. finish() removes the run lock and stores the time of the last run.
 
 ### Historical users data export
 
-1. **Start conditions:**  
-   * There is an entry with active status for user export in the table yespo\_export\_status\_log  
-   * No errors 0, 429, or 500 from the previous session  
-   * The previous cron export iteration is completed  
-2. **Initialization:**  
-   * Start time  
-   * Total number of users  
-   * Number of already exported contacts  
-   * Current status  
-   * API response code  
-3. **do-while loop:**  
-   * Used to limit the sending time of contact batches to 7.5 seconds or a maximum of three iterations per minute  
-4. **User retrieval:**  
-   * 2000 user ids (or fewer if less remain) are selected among users of all roles (every user with the Prefix \+ capabilities meta), without the mark yespo\_contact\_id and with ids greater than yespo\_highest\_exported\_user, ordered by registration date.  
-5. **Batch formation and sending:**  
-   * Data is mapped using the method create\_bulk\_export\_array() of the class Yespo\_Contact\_Mapping  
-   * Sending is performed using the method export\_bulk\_users() of the class Yespo\_Contact to POST [https://yespo.io/api/v1/contacts](https://yespo.io/api/v1/contacts)  
-6. **API response handling:**  
-   * 200: yespo\_contact\_id is added, yespo\_highest\_exported\_user in the yespo\_options is updated  
-   * 400: the mark yespo\_bad\_request is added to contacts, and the process continues as in the 200 case  
-   * 429, 500: the batch is marked as FINISHED. The error is written to yespo\_errors. The next attempt will occur only after 5 minutes  
-   * 401, 0: export is paused, a message is displayed. The batch is marked as FINISHED.  
-7. **Indicator update:**  
-   * The ID of the last exported contact in the batch is stored in the property yespo\_highest\_exported\_user of yespo\_options.  
-8. **Export status update:**  
-   * If all contacts are exported, the status in yespo\_export\_status\_log is changed to completed using the method update\_table\_data() of the class Yespo\_Export\_Users.
+1. **Selection** (method get\_bulk\_users\_object() of the class Yespo\_Export\_Users): the ids of up to 2000 users with an id greater than the cursor yespo\_highest\_exported\_user (read from the database at the start of every step, not from the options cache of the request), in the order of the id:  
+   * the user is a member of this site (the meta {blog prefix}capabilities exists, any role)  
+   * and has no valid mark {blog prefix}yespo\_contact of this site  
+   * in a network, and only for a user who is not a customer of this site (a customer is a user with an order of this site, that is not a refund, a draft or a child order), a contact goes to the site that owns it: the site where the user is the only member among the connected sites, or the site whose persistent cart (\_woocommerce\_persistent\_cart\_{blog id}) the user has; a user who is a member of several connected sites and has no cart on this one is left to the others. A user who already has a valid mark on another site of the network that has an orgId is left out as well. A customer of a site is always exported by that site  
+   * a site is connected when it holds its account in the registry and the plugin is active on it  
+   * every test is a lookup of one meta key (a subquery with LIMIT 1 for the user id, joined by AND and OR), so the query uses the index of the meta table on the key and the user id and not a scan of the key for all users  
+2. **Batch formation and sending:**  
+   * Data is mapped using the method create\_bulk\_export\_array() of the class Yespo\_Contact\_Mapping; a contact with a state is left out without WooCommerce (not sent, not marked, the cursor passes it)  
+   * Sending is performed by the method export\_bulk\_users() of the class Yespo\_Contact to POST [https://yespo.io/api/v1/contacts](https://yespo.io/api/v1/contacts)  
+   * A tick sends at most three batches or for 7.5 seconds, as before  
+3. **API response handling** (the answer is a result code of export\_bulk\_users(): RESULT\_SENT, RESULT\_DATA, RESULT\_REFUSED, RESULT\_TEMPORARY, RESULT\_UNAUTHORIZED):  
+   * 200 with asyncSessionId: the contacts get the mark {blog prefix}yespo\_contact (value orgId) except those named in failedContacts (matched by email, then by phone, the method failed\_contact\_ids() of the class Yespo\_Api\_Client, shared with the flag sender); a "change not sent" flag is removed only from the marked ones; a row with the status FINISHED is written to yespo\_queue (no import status request); the cursor moves to the last id of the batch  
+   * 400, any other answer that is not a success, a 200 without asyncSessionId, or a failed write of the marks: a data error, nothing is marked, the cursor moves on, the next batch follows (the contacts are not sent again every minute)  
+   * No response, 429, 5xx: the batch is not marked, the cursor and the counters stay, the pause of the account is set (see [Cron export tasks](#cron-export-tasks)) and the batch is written to the remote log. The next attempt occurs after the pause  
+   * 401: the run ends with the status error and the code 401, the cursor stays and the site is idle (see [Site state](#site-state)); after a valid key is saved the run goes on from the cursor  
+4. **Progress:** the row stores the status, the code, the total and the exported count. A Pause pressed during a step is kept (the status is written only while it is active), and Pause changes only a row that is still active, so a row that a step has just completed is not turned back  
+5. **End:** an empty batch or a batch of less than 2000 contacts ends the phase, the cursor goes back to 0 and the row becomes completed
 
 ### Historical orders data export
 
+When the users row is completed, the orders phase starts in the same run: the method add\_orders\_export\_task() of the class Yespo\_Export\_Orders adds a row of type orders whose total is the number of orders the selection finds at that moment (count\_unexported()); when it is 0, or WooCommerce is not loaded, a completed row with the total 0 is added (the progress shows 100) and the run is finished. Rows of yespo\_queue\_orders that version 1.2.2 left open are closed at the same moment. The cron job continues the active row every minute, with up to 3 batches or 7.5 seconds per step; a run paused by the administrator is not continued and a Pause pressed during a step is kept (the step writes its counters but not its status). A key of another account saved while a step runs stops that step before its next batch.
+
 1. **Start conditions:**  
-   * There are orders without the mark sent\_order\_to\_yespo, whose last update was more than 5 minutes ago  
-   * No active export process is running  
-   * A record with status active exists for order export in the table yespo\_export\_status\_log  
-   * No errors 0, 429, or 500 from the previous session  
-   * The previous cron export iteration is completed  
-2. **Initialization:**  
-   * Start time  
-   * Total number of orders  
-   * Number of exported orders  
-   * Current status  
-   * API response code  
-3. **do-while loop:**  
-   * Used to limit the sending time of order batches to 7.5 seconds or a maximum of three iterations per minute  
-4. **Order retrieval:**  
-   * From the orders table, 1000 order ids are selected without the mark sent\_order\_to\_yespo (or fewer if less remain) and with ids greater than yespo\_highest\_exported\_order  
-5. **Batch formation and sending:**  
-   * Data is mapped using the method create\_bulk\_order\_export\_array() of the class Yespo\_Order\_Mapping  
-   * Sending is performed using the method create\_bulk\_orders\_on\_yespo() of the class Yespo\_Order to POST  [https://yespo.io/api/v1/orders](https://yespo.io/api/v1/orders)  
-6. **API response handling:**  
-   * 200: the mark sent\_order\_to\_yespo is added, the batch is logged in yespo\_curl\_json  
-   * 400: the mark yespo\_bad\_request is added to the orders, and the process continues as in the 200 case  
-   * 429, 500: the batch is marked as FINISHED. The error is recorded in yespo\_errors. The next attempt will occur only after 5 minutes  
-   * 401, 0: export is paused, a message is displayed. The batch is marked as FINISHED  
-7. **Indicator update:**  
-   * The ID of the last exported order in the batch is stored in the property yespo\_highest\_exported\_order of yespo\_options  
-8. **Export status update:**  
-   * If all orders are exported, the status in yespo\_export\_status\_log is changed to completed
+   * There are orders to send (see the selection below); the daily check is the method has\_unexported\_orders(), an EXISTS on the same condition  
+   * The site has an orgId, the account is not paused after a temporary error and the run is not stopped  
+2. **Order retrieval (selection):** 1000 order ids per batch are selected from the order storage in use (parent shop orders only: no refunds or checkout drafts, any status) with ids greater than the cursor yespo\_highest\_exported\_order, created more than 5 minutes ago, without a valid mark sent\_order\_to\_yespo (see [Sent marks](#sent-marks)) and with someone to attach them to: a registered customer, a billing email or a billing or shipping phone (the piece reachable of Yespo\_Marks::get\_order\_sql()). A guest order with none of them is not selected, it goes with a later run once the data is added. The cursor is reset to 0 when a run starts and is set to the last id of every batch  
+3. **Sending:** data is mapped by create\_bulk\_order\_export\_array() of the class Yespo\_Order\_Mapping and sent by create\_bulk\_orders\_on\_yespo() of the class Yespo\_Order to POST [https://yespo.io/api/v1/orders](https://yespo.io/api/v1/orders). An order the builder leaves out (no customer, no email and no valid phone, or an order that cannot be read) is not sent and not marked; it is written to the local log (throttled), counted as processed in the progress and selected again by every run  
+4. **API response handling:**  
+   * 200: the sent orders are marked (value orgId) except those listed in failedOrders (matched by externalOrderId), which are not marked, are written to the local log and are sent again by the next run; the "change not sent" flags of the marked orders are cleared; the batch is logged in yespo\_curl\_json and yespo\_order\_log; the cursor moves on  
+   * 400 and other 4xx (a data error), or a batch with nothing to send: nothing is marked, the answer is written to the local log (the mark yespo\_bad\_request is no longer written), the cursor moves on and the next run sends the orders again  
+   * No response, 429, 5xx: nothing is marked, the cursor and the counters stay, the pause of the account is set and the batch is written to the remote log. The next attempt occurs after the pause  
+   * 401: the run ends with the status error and the code 401, the cursor and the counters stay, the site is idle (see [Site state](#site-state)); a working key continues the run  
+5. **End:** when the selection has nothing after the cursor, the row becomes completed, the cursor goes back to 0 and the run is finished (finish()). The orders phase does not start a new contacts phase; the next run is started by the page, the pending state or the daily check. Orders that are left out by the builder or rejected by Yespo stay unmarked, so the daily check finds them and starts a run that may send nothing  
+
+The orders that Yespo did not take are not re-sent by a separate task (version 1.2.2 re-sent the unmarked orders changed since the last export): the next run or the daily check sends them again.
 
 ### Progress bar operation
 
-The progress bar displays the overall export progress across all data — both contacts and orders. Visually, it is updated in real time based on the number of entities already exported.
+The progress bar shows the phase that is running (contacts, then orders); the percent is of that phase, and a phase with a total of 0 is shown as 100. The browser does not start or continue anything:
 
-1. **User export initiation:**  
-   * If the number of users is greater than zero, the method route initiates a request to create an export task  
-   * The method startExportUsers() sends a POST request  
-   * The method add\_users\_export\_task() of the class Yespo\_Export\_Users creates a record (if none exists with status active for users) in the table yespo\_export\_status\_log, specifying the number of users to export, the number already exported, the status active, and the users export type.  
-2. **User export progress update:**  
-   * The method checkExportStatus() of the class YespoExportData sends a request to the backend every 5 seconds to retrieve the current data  
-   * The method get\_process\_users\_exported() of the class Yespo\_Export\_Users retrieves the actual data from the yespo\_export\_status\_log database table and returns it to the frontend  
-   * The received data is passed to the method updateProgress() of the class YespoExportData, which updates the progress bar  
-3. **Pause / resume user export:**  
-   * If the site administrator clicks PAUSE, the method stopExportData() of the class YespoExportData sends a GET request to the backend, which activates the method stop\_export\_users() of the class Yespo\_Export\_Users and changes the export event status to stopped in the yespo\_export\_status\_log table  
-   * If the administrator clicks RESUME, the method resumeExportData() of the class YespoExportData sends a GET request to the backend, which activates the method resume\_export\_users() of the class Yespo\_Export\_Users and changes the export status to active in the yespo\_export\_status\_log table.  
-4. **Order export initiation:**  
-   * If users have been exported or there are no users to export, and orders are present, the method startExportOrders() sends a POST request  
-   * The method add\_orders\_export\_task() of the class Yespo\_Export\_Orders creates a record (if none exists with status active for orders) in the table yespo\_export\_status\_log, indicating the number of orders to export, the number exported, the status active, and the export type orders.  
-5. **Order export progress update:**  
-   * The method processExportOrders() triggers checkExportStatus() every 5 seconds and sends a request to the backend to retrieve the current data  
-   * The received data is passed to the method updateProgress() of the class YespoExportData, which updates the progress bar  
-   * If all orders are exported, the method startExportUsers() checks for remaining contacts to export  
-6. **Pause / resume order export:**  
-   * If the site administrator clicks PAUSE, the method stopExportData() of the class YespoExportData sends a GET request to the backend, which activates the method stop\_export\_orders() of the class Yespo\_Export\_Orders and changes the export status to stopped in the yespo\_export\_status\_log database table  
-   * If the administrator clicks RESUME, the method resumeExportData() of the class YespoExportData sends a GET request to the backend, which activates the method resume\_export\_orders() of the class Yespo\_Export\_Orders and changes the export status to active in the yespo\_export\_status\_log database table  
-7. **Historical export completion:**  
-   * If data export is finished or there is no data to export, a message is displayed using the method addSuccessMessage() of the class YespoExportData.  
-8. **Error handling:**  
-   * The method showErrorPage() displays a message in case of status 401 or blocked activity.
+1. **Page open:** getNumberDataExport() of the class YespoExportData sends one request (hook wp\_ajax\_yespo\_get\_users\_total\_export). The handler calls try\_start() and answers with get\_progress() of the class Yespo\_Export\_Run: status (none, active, stopped, error, completed), phase (contacts, orders), code, total, exported and percent  
+2. **Progress update:** the method route() shows the answer: stopped shows the resume button, active shows the bar and starts processExport(), which asks the hook wp\_ajax\_yespo\_get\_process\_export\_users\_data\_to\_esputnik every 5 seconds, error calls showErrorPage(), anything else shows the success message addSuccessMessage()  
+3. **Pause / resume:** stopExportData() and resumeExportData() call the hooks that run stop() and resume() of the class Yespo\_Export\_Run (the rows of the run are set to stopped and active); the Pause hook answers the progress as in step 1 and the page routes it, a refused Resume shows its message (see [Admin notices and status line](#admin-notices-and-status-line)). A stopped run is not continued by the cron job and no new run starts while it is stopped. Pause also applies to a run that is waiting after an error that goes on by itself (no response, 429, 5xx) and to the moment between the contacts and the orders (the row of the orders is then created paused); Resume continues it  
 
 ## Real-time data export
 
 ### Real-time users data export
 
-1. When a new user is registered or an existing user is updated, the event is captured by the hook profile\_update. In the function yespo\_update\_user\_profile\_function, user data is retrieved  
-2. The method update\_woo\_profile\_yespo() of the class Yespo\_Contact maps the data using update\_woo\_to\_yes() of the class Yespo\_Contact\_Mapping and sends POST [https://yespo.io/api/v1/contact](https://yespo.io/api/v1/contact) to Yespo
+The class Yespo\_Contact\_Events (registered in functions.php) records contact events and sends them once, at the end of the request. The hooks send nothing themselves:
+
+1. **Events recorded:** a profile change (the hooks profile\_update, woocommerce\_update\_customer, woocommerce\_save\_account\_details, woocommerce\_customer\_save\_address); a new user (user\_register, wpmu\_new\_user, and add\_user\_to\_blog when an administrator adds a user to a site); a first activity (wp\_login, after\_password\_reset, woocommerce\_add\_to\_cart, "Account details" and the address form of the account pages). Each event records the user and the site it happened on. Nothing is recorded while WordPress is installed or while the personal data eraser runs: the eraser saves the customer, which must not send the customer to other accounts. The check is made by the admin AJAX action of the eraser; besides, the filter woocommerce\_privacy\_erase\_personal\_data\_customer (WooCommerce's customer eraser, fired after it saved the customer) records the user, and the sender of the request drops a recorded user for every account before it counts or sends anything. An eraser of another plugin that saves the user outside WooCommerce's customer eraser, and outside the admin AJAX request, is not recognized  
+2. **The sender:** one function on the action shutdown (priority 30: after WooCommerce saves its session at 20 and the async runner of Action Scheduler at 10). For every recorded user it reads the customer as it is saved by then (WooCommerce fires profile\_update several times per save, before the billing fields are written) and sends POST [https://yespo.io/api/v1/contact](https://yespo.io/api/v1/contact) once per account (method send\_at\_request\_end() of the class Yespo\_Contact; the contact is rebuilt from the user when the call is retried). A user that was sent before and has no phone now gets its phone cleared after the update of the contact (POST https://yespo.io/api/v1/contacts by e-mail with contactFields sms, because the contact update does not clear a phone); the order matters: a bulk request by e-mail that reaches Yespo before the update of a contact whose e-mail changed creates an empty contact with the new e-mail. A contact that is sent for the first time needs no clearing. Fields that are empty are not changed in Yespo. One request sends at most 20 users; the others that have a valid mark are flagged (see ["Change not sent" flags](#change-not-sent-flags)), the others are left to the historical export. Changes made where the plugin is not loaded are not caught  
+3. **Where a customer goes:**  
+   * a user with a valid mark (see [Sent marks](#sent-marks)) on one or more sites: a profile change updates the contact in every account that has it (method get\_valid\_mark\_sites() of the class Yespo\_Marks), each account separately: a failure of one does not affect the others. A site that cannot send (see [Site state](#site-state)) gets the "change not sent" flag; a site without a key gets nothing  
+   * a single site: any event of a user without a mark (a new user, a login, a profile change, also by an administrator) sends the contact to the one account and marks it  
+   * a network, registration on the front of a site: the contact goes to that site and the user is marked there. A user created or added in the admin area, by WP-CLI, by the REST API (a user who may create users) or by the network sign-up is sent to the site that owns it: the selection of the historical export for one user (method is\_selected() of the class Yespo\_Export\_Users), so a member of one connected site goes to that site; a member of several without a trace waits for the first activity. The memberships are read at the end of the request, after WordPress has finished them. A user activated from the e-mail link (wp-activate.php) is recorded like any other new user; WordPress does not load the plugins that are active on a single site on that page, so the plugin sees the activation only when it is network-active, otherwise the user is sent at its first activity or by the historical export  
+   * a network, first activity on a site of a user without a valid mark anywhere: the contact goes to that site and the user is marked there. A login on a site while the user has a mark on another one sends nothing; a profile change of such a user by an administrator is not a first activity and sends nothing  
+4. **Sending:** 2xx and 409 (a repeated contact) count as sent and the user is marked. A temporary error (no response, timeout, 429, 5xx) sets the pause of the account and queues a retry job (see [Cron export tasks](#cron-export-tasks)); while the account is paused the change is queued at once without a request. 400 and other data errors are not retried and are written to the remote log. A send to the account of another site goes through the method run\_for\_site() of Yespo\_Site\_State: it switches to that site, checks that site's state, uses that site's API key, language (switch\_to\_locale() with the site's WPLANG, used for languageCode) and log tables, and switches back. Objects that send (Yespo\_Contact, Yespo\_Order) remember the site they were created on and refuse to send from another one. The retry job of such a send is stored on the site the request came from and carries the target site id  
+5. **Waiting for Yespo, by the server:** where the server can end the response (PHP-FPM with fastcgi\_finish\_request(), LiteSpeed with litespeed\_finish\_request()) the response is ended first, right before the first request to Yespo (a request that sends nothing, for example a login of a customer that is already marked, does not end it), and the sends run after it with a 10 second timeout, so nobody waits. On a web request that cannot be ended early (Apache with mod\_php, CGI) the visitor waits for the end of the script: every request to Yespo has a 5 second timeout and the budget of 3 seconds is checked before each request, so no new request starts after 3 seconds from the first request of the sender (a request that started before that can still run up to 5 seconds); what does not fit gets the "change not sent" flag (a user with a valid mark, on a site that has a key) or is left to the historical export. The error entry that a refused request (for example a 400) adds to the log kept at Yespo is sent within the same time too: it takes only what is left of the 3 seconds and is not written when nothing is left. A contact that has to have its phone cleared takes two requests, the update first and the clearing second: if the update fails for a temporary reason the clearing is not sent and the retry job does both; if the clearing fails for a temporary reason, or the budget is used up between the two requests, the retry job repeats both (a flag would not clear the phone). While an account is paused after a temporary error nothing is sent to it and the change is queued at once, so during an outage the visitor waits for the failed request once per account: a save that concerns several accounts can wait for each account that was not tried yet, and a later save waits again for such an account. WP-CLI, cron and Action Scheduler requests have no visitor and use the 10 second timeout without a budget. The script goes on when the visitor leaves (ignore\_user\_abort)
 
 #### User deletion
 
 ##### Soft delete
 
-1. User deletion is captured by the hook delete\_user, and the user's email is saved to the table yespo\_removed\_users using the method add\_entry\_removed\_user of the class Yespo\_Contact. The DELETE [https://yespo.io/api/v1/contact?externalCustomerId={ID}\&erase=false](https://yespo.io/api/v1/contact?externalCustomerId={ID}&erase=false) request is sent to Yespo  
-2. Deletion in Yespo is performed via the method delete\_from\_yespo() of the class Yespo\_Contact using the user id
+1. On a single site (not a network) the deletion is captured by the hook delete\_user: for every deleted user, whether or not the user has a mark, a delete is recorded as a row with the action delete and the status 0 in the table yespo\_contact\_log of the site (method add\_pending\_delete() of the class Yespo\_Contact), and the user's email in the table yespo\_removed\_users, once. The row is recorded also when the site cannot send now (it is idle, for example after a rejected key, or Yespo is unavailable); a site without an API key records nothing. No request is made during the deletion: the export cron sends the row as DELETE [https://yespo.io/api/v1/contact?externalCustomerId={ID}\&erase=false](https://yespo.io/api/v1/contact?externalCustomerId={ID}&erase=false) (see below). The contact can be restored in Yespo  
+2. In a network the hook delete\_user sends nothing: it only means that the user is removed from one site (Remove on the Users screen, or WP-CLI wp user delete without --network), and the user stays in the network. Nor does remove\_user\_from\_blog send anything  
+3. When a user is deleted from the network (Network Admin, or wp user delete --network; the hook wpmu\_delete\_user, which fires before anything is removed), a delete is recorded for every site where the customer has a valid contact mark (see [Sent marks](#sent-marks)): a row with the action delete and the status 0 in the table yespo\_contact\_log of that site, and the user's email in the table yespo\_removed\_users of that site. The rows are written by SQL with the prefix of the target site, without switching to it, and also when the target site cannot send now (it is idle, deactivated or archived). A site without an API key gets no row. The export cron of each site sends its own rows (see below), so the deletion in Network Admin does not wait for Yespo
 
 ##### GDPR deletion
 
-1. The GDPR deletion request is captured by the hook wp\_privacy\_personal\_data\_erased. The hook triggers the function yespo\_clean\_user\_data\_after\_data\_erased\_function, which retrieves the user by email  
-2. The event is logged into the table yespo\_contact\_log using the method create() of the class Yespo\_Logging\_Data  
-3.  After being processed by the cron job, the user is deleted using delete\_from\_yespo() of the class Yespo\_Contact via DELETE [https://yespo.io/api/v1/contact?externalCustomerId={ID}\&erase=true](https://yespo.io/api/v1/contact?externalCustomerId={ID}&erase=true). This occurs within 15–20 minutes
+1. The GDPR erasure request is captured by the hook wp\_privacy\_personal\_data\_erased of the site where the erasure is made. The function yespo\_clean\_user\_data\_after\_data\_erased\_function finds the user by the email (or login) of the request and records an erase row (status 0) in the table yespo\_contact\_log of that site. Only the account of that site gets DELETE [https://yespo.io/api/v1/contact?externalCustomerId={ID}\&erase=true](https://yespo.io/api/v1/contact?externalCustomerId={ID}&erase=true). The row is written also when the site cannot send now (it is idle, for example after a rejected key), and is sent when it can. A site without an API key records no row  
+2. The method send\_pending\_deletes() of the class Yespo\_Contact, called by the export cron of the site, sends the delete and erase rows with the status 0, the oldest first, at most 100 rows per run, with a 10 second timeout. No request starts when less than 15 seconds are left before the 60 second time limit of the cron run. The user does not have to exist any more. While the account is paused (see [Pause and retries](#pause-and-retries)) nothing is sent. A temporary error (no response, 429, 5xx) sets or lengthens the pause, stops the run and leaves the row pending; a 401 makes the site idle and also leaves the row pending. Any other answer is final and becomes the status of the row, including 400 for an id that Yespo does not know and 404. There is no limit of attempts and no expiry: a row stays pending until it gets an answer, so a delete recorded while a site is deactivated or archived is sent after the site is reactivated or restored, as long as the plugin was loaded when the deletion happened. Rows with a final answer are removed after 30 days. Pending rows of a site are dropped when a key of another account is saved there  
+3. Yespo lets only about 12 erase=true requests in a row through, then answers 429 for over 20 minutes; that pauses the account of the site like any other temporary error, and the remaining rows are sent later  
+4. A customer that was deleted or erased can come back with a later order or profile change: nothing prevents a contact from being created again
 
 ### Real-time orders data export
 
-1. The method schedule\_export\_orders() of the class Yespo\_Export\_Orders selects the IDs of orders that were modified more than 5 minutes ago  
-2. If there are errors — the export is stopped  
-3. If the number of orders is greater than 0:  
-   * In a loop, the order IDs are processed, and each order is mapped using the method order\_woo\_to\_yes() of the class Yespo\_Order\_Mapping  
-   * The data is sent using the method create\_order\_on\_yespo() of the class Yespo\_Order via POST [https://yespo.io/api/v1/orders](https://yespo.io/api/v1/orders).
+Orders are sent by the cron, not by a hook: the method schedule\_export\_orders() of the class Yespo\_Export\_Orders sends every order change once.
 
-The order modification time is kept up to date by the hook woocommerce\_update\_order: when the WooCommerce option woocommerce\_db\_sync\_enabled is not yes, the method update\_last\_modified\_time() of the class Yespo\_Order writes the current time to post\_modified\_gmt of the order in the posts table.
+1. The site option yespo\_orders\_window\_since keeps the place the export has reached: the modification time (GMT) and the id of the last order handled, written as 2026-01-31 12:00:00|123. A new site, a reactivation of the plugin and every key save that starts the account over (the first key of the site, or a key of another account) start it 5 minutes back; older changes are sent by the "change not sent" flags and by the historical export  
+2. Each minute the orders after that place are selected: shop orders (no refunds or checkout drafts) of the order storage in use that were modified at least 30 seconds ago, by wc\_orders.date\_updated\_gmt with the high-performance order storage and posts.post\_modified\_gmt otherwise, the oldest change first, the order id deciding between equal times. A guest order without a billing email and without a billing or shipping phone is not selected. At most 50 orders are sent per run. The run works until 40 seconds of the 60 second cron run have passed and starts no order that could end after that, so that the deletes that follow in the cron (see [GDPR deletion](#gdpr-deletion)) have time. An order is also not selected twice: the place moves after every order, so a change is sent once however long the cron was late, and a late cron run sends everything changed meanwhile (50 per run)  
+3. For each order: an order of a customer whose email was removed in the last 6 minutes (see yespo\_removed\_users) is passed by. The order is mapped using the method order\_woo\_to\_yes() of the class Yespo\_Order\_Mapping (the one order builder of the bulk export and the flags) and sent using create\_order\_on\_yespo() of the class Yespo\_Order via POST [https://yespo.io/api/v1/orders](https://yespo.io/api/v1/orders) with a timeout of 10 seconds  
+4. A registered customer whose contact has no valid mark of the site (see [Sent marks](#sent-marks)), for example a customer of another site of the network who orders here for the first time, is sent first: POST [https://yespo.io/api/v1/contact](https://yespo.io/api/v1/contact), and the contact is marked after a 200. If the contact gets a temporary error, the order and the contact go to a retry job together (the job sends the contact, then the order). If Yespo rejects the contact with a data error, the order is sent all the same and the contact stays unmarked (a later change of the customer sends it again). A site without an API key sends nothing  
+5. The answer: 2xx marks the order, except a 200 that lists the order in failedOrders: that is a data error, the order is not marked, its flag is cleared, it is written to the [local log file](#local-log-file) and it is not retried. 400 marks the order (as in 1.2.2). 401 puts the site idle: the run stops with the place left before that order, and a marked order is flagged. A temporary error sets the pause of the account and queues a retry job, which sends the order as it is when the job runs; the place moves past that order and the run stops (the orders after it are not queued one by one): while the pause lasts the next runs send nothing, and when the pause has ended but no request has succeeded yet, the first order is queued as a retry job that acts as the probe, and the run stops after it. A site that stops being able to send during the run stops it too, with the place left after the last order handled  
+6. An order that has nothing to send (no customer, email or phone) is not sent and not marked, and its flag is cleared; it is sent when it is changed with the data added  
+
+A change made while the site cannot send (it is idle), or an order flagged after a 401, may be sent twice: once by the "change not sent" flag (see below) and once by this selection. Both send the order as it is when they run, so the second request carries the same current data and Yespo takes it as an update of the same order (externalOrderId)
+
+The same can happen right after a new key (the first key of the site or a key of another account): an order changed in the last 5 minutes is sent by the historical export run and by this selection (the place starts 5 minutes back). Both send the current order, so Yespo gets an update of the same order  
+
+The order modification time is kept up to date by the hook woocommerce\_update\_order. The orders table keeps wc\_orders.date\_updated\_gmt itself (it changes with every save). When the posts table is the authoritative storage (the high-performance order storage is not in use), WooCommerce changes post\_modified\_gmt only when the date or the status of the order changes, so the method update\_last\_modified\_time() of the class Yespo\_Order writes the current time to post\_modified\_gmt of the order; without it the change of an email or phone alone would not be sent.
+
+### "Change not sent" flags
+
+A change of a customer or an order that could not be sent is remembered by a flag, so it is sent when the site can send again:
+
+* Keys: the user meta {blog prefix}yespo\_change\_pending and the order meta yespo\_change\_pending (in the order storage in use). The value is the Unix time the item is to be tried at.
+* A flag is set to now when a profile change or an order update arrives for an idle site (see [Site state](#site-state)), and when a contact send does not fit into the request (see [Real-time users data export](#real-time-users-data-export)); a site without an API key sets none. A flag is also set when the retries of an item run out or when its retry job is refused or dropped; in these cases an existing flag keeps its time.
+* Flags are always sent in bulk, never one by one. Once a minute the export cron (method hand\_over() of the class Yespo\_Change\_Flags) sends the due flags, the oldest first: customers in one POST https://yespo.io/api/v1/contacts request (at most 500), then orders in one POST https://yespo.io/api/v1/orders request (at most 250), with a 30 second timeout each. The payload is built like the one of the single send. The batch is not an export: no export status row and no export queue table row is written. Nothing is sent while the site has no orgId or while the account is paused (see [Pause and retries](#pause-and-retries)).
+* A flag whose item has no valid mark of the site (it was never sent, or was sent to another account) is dropped, because the historical export sends such items. Orders that still carry the mark of version 1.2.2 (the value true, also read from the post meta of the placeholder post when the orders table is in use) and no valid mark are left out of the selection and keep their flag until the mark is converted. A customer or order that no longer exists, or an order with nothing to send, loses its flag.
+* Answer 200 deletes the flags of the sent items, but only if a flag still has the value read before the send, so a change made during the send keeps its flag; the items listed in failedContacts (matched by the echoed email, then phone, in the request order) or failedOrders (by externalOrderId) are a data error: their flag is deleted as well, without a mark, and a line with their ids is written to the local log (as the single send does), so they are not tried every hour. A 401 leaves the flags as they are (the site is idle until a key works). Any other answer except a temporary one (a 400 for the whole batch...) moves all flags of the batch one hour ahead. A temporary error (network error, timeout, 429, 5xx) leaves the flags as they are: it sets the pause of the account, which delays the next try. A customer that cannot be mapped now (no WooCommerce and a billing or shipping state) waits an hour.
+* Reactivating the plugin sets the flags of the changes made while it was off, see [Data update after plugin reactivation](#data-update-after-plugin-reactivation). The pending retry jobs of a site are turned into flags when the plugin is deactivated there.
 
 ## Cron export tasks
 
 The cron job yespo\_export\_data\_cron runs every minute and calls, in this order:
 
-1. set\_orgId() of the class Yespo\_Account – if yespo\_orgId is absent in yespo\_options, takes orgId from GET [https://yespo.io/api/v1/account/info](https://yespo.io/api/v1/account/info) and saves it. orgId is used by remote logging and web tracking  
-2. start\_unexported\_orders\_because\_errors() of the class Yespo\_Export\_Orders – if the historical orders export is completed and no export is active, re-sends orders created after its completion (and more than 5 minutes ago) that have no mark sent\_order\_to\_yespo  
-3. start\_active\_bulk\_export\_users() of the class Yespo\_Export\_Users – historical users export  
-4. start\_bulk\_export\_orders() of the class Yespo\_Export\_Orders – historical orders export  
-5. schedule\_export\_orders() of the class Yespo\_Export\_Orders – real-time orders export  
-6. remove\_user\_after\_erase() of the class Yespo\_Contact – GDPR deletion of users  
-7. check\_exist\_label\_500() of the classes Yespo\_Web\_Tracking\_Script and Yespo\_Web\_Push – if a script request returned 500, retries it every minute for 5 minutes, then shows the error form
+1. set\_orgId() of the class Yespo\_Account – if yespo\_orgId is absent or empty in yespo\_options, takes orgId from GET [https://yespo.io/api/v1/account/info](https://yespo.io/api/v1/account/info) and saves it (skipped when a key was saved meanwhile, see below); in a network the site then takes its account in the account registry, and when another site holds it the site is idle from this run on. orgId is used by remote logging and web tracking  
+2. catch\_up() of the class Yespo\_Act\_Deact\_Export – only while a deactivation time is stored (see [Data update after plugin reactivation](#data-update-after-plugin-reactivation)): once the site has an orgId it flags the changes made while the plugin was off. Then hand\_over() of the class Yespo\_Change\_Flags – sends the due "change not sent" flags in bulk (see ["Change not sent" flags](#change-not-sent-flags))  
+3. tick() of the class Yespo\_Export\_Run – the initial export: starts a run when one is due and continues the open run, the contacts and then the orders (see [Historical data export](#historical-data-export))  
+4. schedule\_export\_orders() of the class Yespo\_Export\_Orders – real-time orders export  
+5. send\_pending\_deletes() of the class Yespo\_Contact – sends the recorded deletes and GDPR erasures of users (see [GDPR deletion](#gdpr-deletion))  
+6. check\_exist\_label\_500() of the classes Yespo\_Web\_Tracking\_Script and Yespo\_Web\_Push – if a script request returned 500, retries it every minute for 5 minutes, then shows the error form
+
+Step 3 also waits while the data of the site is migrated after a plugin update (see [Plugin update and data migration](#plugin-update-and-data-migration)) and while the account of the site is paused (see below); step 4 sends no orders while the account is paused (its place stays); step 2 waits for the pause only for the flags (they are sent only when the account is not paused); steps 1 and 6 do not wait, step 5 waits for the pause; a site that does not send (see [Site state](#site-state)) skips the whole task.
+
+### Pause and retries
+
+A temporary error is no response (network error, timeout), 429 or any 5xx. Any request to Yespo for contacts or orders that ends so sets or lengthens the pause of the account of the site (site option yespo\_send\_pause: until timestamp and step). The pause grows with every such failure: 1, 3, 5, 10 and 15 minutes, then stays at 15 minutes. With 429 the pause is at least Retry-After (at most 1 hour; a longer value is cut and logged). The first answer that is not a temporary error (including 400 and 409; a 401 neither sets nor removes it) removes the pause.
+
+* While the pause lasts, the historical export waits (the batches send nothing) and the runtime sends are queued instead of sent. An export stopped by a temporary error resumes after the pause  
+* A retry is an Action Scheduler job: hook yespo\_send\_retry, group yespo, arguments: the site id of the account, the type (contact or order) and the user or order id. It is listed in WooCommerce → Status → Scheduled Actions of the site that started the send. The attempt number is kept in a site option yespo\_send\_attempt\_{hash}, not in the arguments, so a pending job of the same item is not duplicated. The payload is built from the current data when the job runs  
+* The job runs when the pause ends: retries after 1, 3, 5, 10, 15 and 15 minutes (the delay is the current step of the account). When the pause is not over the job moves itself without a request; only the first job after the pause sends (one probe per account) and the others wait for the new pause end if it fails  
+* A retry job and a runtime send use a 10 second timeout (a runtime contact send on a web request that cannot be ended early uses 5 seconds, see [Real-time users data export](#real-time-users-data-export))  
+* A retry job keeps the orgId of the account it was scheduled for (in the option yespo\_send\_attempt\_{hash}). When a key of another account is saved (or the site takes over an account, see [Plugin authorization](#plugin-authorization)), the pause is removed and the pending jobs of the site are cancelled: a job aimed at this site with its attempt option, a job aimed at another site of the network with a "change not sent" flag at that site. A job that still runs later for a site whose orgId changed, also one stored on another site of the network, ends without a request and without a flag. A job that runs on a site whose account is held by another site (a copy of a site that carries the jobs of its source, or a job the copy queued itself for another site) sends nothing from that site and is dropped (RETRY DROPPED); when it is aimed at another site and is not stale, its item gets a "change not sent" flag at that site, so that site sends it (for a copied job of the source an extra send of an item it already sent, which Yespo accepts). A job scheduled by an earlier version has no orgId and runs as before  
+* After the 6th failed retry the item is given up and RETRIES EXHAUSTED is written to the [local log file](#local-log-file); the pause stays until a success. RETRIES EXHAUSTED is also written when no job can be queued: Action Scheduler is not available or not started, WooCommerce is not loaded, or the job could not be scheduled. Retries need Action Scheduler 3.5.5 or newer (bundled with WooCommerce), started (the action action\_scheduler\_init has run); with an older one no retry job is queued  
+* Data errors (400, failedContacts, failedOrders) are not retried; 401 is not retried either: the site is put idle and the item gets a "change not sent" flag when it has a valid mark. 409 on POST contact counts as sent  
+* The table yespo\_errors is no longer written or read (it stays until the plugin is deleted); the pause replaces it  
 
 ## Data update after plugin reactivation
 
-Changes made while the plugin was deactivated are sent to Yespo when it is activated again (class Yespo\_Act\_Deact\_Export):
+Changes made while the plugin was deactivated are not sent during the activation: the activation only sets "change not sent" flags (see ["Change not sent" flags](#change-not-sent-flags)), which the export cron sends in bulk (class Yespo\_Act\_Deact\_Export):
 
-1. On deactivation, the time is saved to yespo\_options: yespo\_plugin\_deactivated\_unix and yespo\_plugin\_deactivated\_datetime  
-2. On activation:  
-   * Contacts already sent to Yespo (with yespo\_contact\_id) whose last\_update meta is within the deactivation period (up to 2000) are mapped with create\_bulk\_export\_array() of the class Yespo\_Contact\_Mapping and sent with export\_bulk\_users() of the class Yespo\_Contact  
-   * Orders already sent to Yespo (with sent\_order\_to\_yespo) whose post\_modified\_gmt is after the deactivation time are mapped with create\_bulk\_order\_export\_array() of the class Yespo\_Order\_Mapping and sent with create\_bulk\_orders\_on\_yespo() of the class Yespo\_Order  
-   * Both keys are removed from yespo\_options. The results are written to the [local log file](#local-log-file)
+1. On deactivation of a site that has an API key, the time is saved to yespo\_options: yespo\_plugin\_deactivated\_unix and yespo\_plugin\_deactivated\_datetime (a time that is still stored from an earlier deactivation is kept). A site without a key stores nothing, and its yespo\_options is not created. The cron jobs are cleared. The pending retry jobs of the site (Action Scheduler, hook yespo\_send\_retry; only on a site with WooCommerce) are cancelled and their customers and orders get a flag on the sites they were meant for  
+2. On activation the site is registered as the holder of its account in a network (see [Multisite: one account per site](#multisite-one-account-per-site)); when another site holds the account nothing is flagged and the stored time is removed. Otherwise, when the site has an API key and an orgId, in a few SQL queries (no WordPress or WooCommerce objects, no Yespo request):  
+   * Contacts already sent to Yespo (with a valid mark yespo\_contact of the site, see [Sent marks](#sent-marks)) whose last\_update meta is not before the deactivation time get the flag {blog prefix}yespo\_change\_pending = now (an existing flag is overwritten)  
+   * Orders of the site (shop orders only: no refunds, no drafts, no child orders) with a valid mark sent\_order\_to\_yespo, or the mark true of version 1.2.2 (with the orders table in use, version 1.2.2 wrote it to the post meta of the placeholder post of the order, so that place is read too), whose modification date in the order storage in use (wc\_orders.date\_updated\_gmt or posts.post\_modified\_gmt) is after the deactivation time get the order flag yespo\_change\_pending = now, also in the other order storage where the order has a row there  
+   * Both keys are removed from yespo\_options. Without a limit on the number of items, nothing is lost when the account is paused or Yespo is unavailable: the flags wait  
+3. A site that has a key but no orgId yet (an installation of version 1.2.2) keeps the stored time: the export cron flags the changes after it has saved the orgId. If the site is idle by then the cron run ends and nothing is flagged. The stored time is removed only when the account is held by another site; for any other idle reason it is kept and the changes are flagged once the site can send again  
+4. Users and orders created while the plugin was off have no mark and are left to the historical export: the activation of a site with an API key sets yespo\_reexport\_pending, so the next run of the export sends them  
+
+## Plugin update and data migration
+
+The class Yespo\_Migration brings the data of a site from version 1.2.2 to the current layout. It does not depend on the WordPress upgrader, so it also works for a plugin updated by copying files and for a site nobody opens in the admin:
+
+* **When:** the data version of the site (site option yespo\_db\_version) is compared with the constant Yespo\_Migration::DATA\_VERSION on every load of the site (front, admin, AJAX, cron; hook init, priority 5, after Action Scheduler started) and when the plugin is activated. The constant is the version that introduced the current data layout, not the plugin version: a later release changes it only when it needs a migration, so an ordinary update does not migrate again. A site of version 1.2.2 has no yespo\_db\_version; a new site gets it at once  
+* **Quick steps** (at once, under a lock): the missing plugin tables are created (a network-activated installation, a site created after the update); the capabilities that 1.2.2 added to the roles (create\_plugins and the demo ones, such as edit\_demoes) are removed from every role; the columns of 1.2.2 (contact\_id, yespo\_id) are dropped; on a single site the user meta yespo\_bad\_request and user\_auth\_label are deleted  
+* **Order steps** (Action Scheduler jobs of the hook yespo\_migration\_batch, group yespo, in batches of 1000 orders; the filter yespo\_migration\_batch\_size changes the size). The progress is kept in the site option yespo\_migration\_state. A batch that fails (an error or an exception, retried after 5 minutes) is counted; 5 failed batches in a row give the phase up, a successful batch resets the count. A site without WooCommerce or Action Scheduler, or with no order meta to convert, is migrated at once. The phases:  
+  1. With the orders table in use: the marks sent\_order\_to\_yespo and yespo\_bad\_request that 1.2.2 wrote to the post meta of the placeholder posts are copied to wc\_orders\_meta (a row that exists there stays); the post meta rows stay, so that a later switch back to the posts storage finds the marks  
+  2. The marks true become the orgId of the site, with the orgId of the site read when the migration starts (when the site has none yet, when the conversion starts); while the site has a key but its orgId is empty, the conversion waits until the cron has saved it and no mark is deleted. An order whose meta yespo\_bad\_request says Yespo rejected it is not converted: its mark and its "change not sent" flag are deleted, so the export sends it once. The orgId is read from the database before every batch; when the orgId of the site changed (a key of another account was saved) or is gone together with the key (the settings were removed), the remaining marks true and their flags are deleted instead. The new value is written to the other order storage too, where the order has a row (the existing mark row is changed, a missing one is added, a value that is there stays), so no mark true is left in either storage. Converted orders keep their flags, which become valid  
+  3. The order meta yespo\_bad\_request is deleted from both storages  
+* **While a site is migrated** only the export waits: the cron does not start or continue the initial export, and the admin actions that start or resume an export answer with the reason migrating. Runtime sends, "change not sent" flags, the real-time orders window and GDPR deletion go on as usual  
+* **Re-export:** when the migration of a site that has a key ends, the site option yespo\_reexport\_pending is stored (the time). It is only a marker: the export that starts from it (contacts, then orders, because the contact marks of 1.2.2 are not converted) is not part of this migration  
+* **Multisite, network step:** before the first site migrates, the network step runs once, marked by the network option yespo\_network\_version. A request that runs it holds a lock kept in an option of the main site (yespo\_network\_migration\_lock) and handles a portion of the sites: at most 100 (the filter yespo\_network\_step\_sites changes the number) and for at most 15 seconds, the site it is on being finished. The progress (the last site id handled, the sites for the notice so far) is kept in the network option yespo\_network\_step\_progress; while sites are left, the sites wait (the export of a site waits for the network version, as for its own migration) and the next load of any site goes on from the stored site id. A request that is killed holds the lock for 10 minutes, then the step resumes from the stored point. The network version is stored by the request that handles the last site, and the progress is removed. The step deletes the user meta yespo\_bad\_request and user\_auth\_label of the network (once, in the first portion), registers the account of every site that has the plugin active and an orgId in the account registry in ascending site id (of two sites on one account the lower id keeps it, see [Multisite: one account per site](#multisite-one-account-per-site)) and stores the sites that have WooCommerce and a key in the network option yespo\_network\_active\_sites (written when the last portion is done). The step is started by the first site that loads, so it does not depend on the main site  
+* **Network Admin notice:** while the plugin is network-activated (an installation made with version 1.2.2), a notice in the Network Admin lists the stored sites and asks the super admin to network-deactivate the plugin and activate it on each of them (every site needs its own activation, and the changes made while the plugin is off are sent after the activation, see [Data update after plugin reactivation](#data-update-after-plugin-reactivation)). Nothing is switched automatically  
+* A lock is an option that holds the time it expires (10 minutes): yespo\_migration\_lock of the site keeps two requests from migrating the same site. A request that does not get a lock leaves the work to the one that has it; the next load of the site continues when a batch is lost  
+* The version of the plugin (YESPO\_VERSION and the Version header of yespo.php) is also used as the version of the scripts and styles  
+
+## Multisite: one account per site
+
+* The plugin is activated per site. The activation hook refuses a network activation with wp\_die() before anything is created (under WP-CLI the message adds that the plugin has to be activated again on the current site, where WP-CLI deactivated it); the Network Deactivate of an installation that was network-activated before deactivates every site of the network (in one loop over all sites, without a limit of 100)  
+* Every site has its own Yespo account. Orders of the sites of a network share their numbers and Yespo replaces an order with the same number, so one account must not be used by two sites. The class Yespo\_Account\_Registry keeps one row per account in the network options table (sitemeta): the key yespo\_account\_{orgId}, the value the id of the site that holds the account  
+* A site is registered when the plugin is activated on it, by the network step of the update, when its orgId is first known to the migration, by a key save whose answer has an orgId (before the key is stored) and by set\_orgId() of the cron when it saves an orgId the site did not have. The current holder keeps the account while its site exists (a site that is archived, marked as spam or deactivated in Network Admin keeps it, because those flags can be taken back; only a site that no longer exists gives it up), has the plugin active (in its active\_plugins or the network-activated ones) and has the same orgId; otherwise the registering site takes the row over. A row is added only when absent and then read again from the database; the first row wins and duplicates are removed  
+* A site whose account row points to another site is idle with the reason account\_taken (see [Site state](#site-state)): nothing is sent, the changes made there are flagged, and its activation sets no flags. A site without an orgId, or an account without a row, is not taken  
+* A key save registers the new account before it stores the key (method register() with the orgId of the account/info answer): a refused key changes nothing. After a save with another orgId the row of the old account is deleted by release\_account() only when it points to this site. A site that gets its orgId later (a key saved without one, or an installation of version 1.2.2) is registered by set\_orgId(). The site deletion removes all rows that point to the site  
+* A cloned site (a copy of a site made by a duplicator, which copies the options, the plugin tables, the order data and the scheduled actions of the source): its stored account, its stored states, its cron events, its retry jobs and its flags are the ones of the source. The registry check is the first account check of the site, so the copy is idle as account\_taken whatever it carries: it sends nothing and prints no tracking or web push script, and a retry job that runs on it sends nothing: it is dropped (RETRY DROPPED) and its item is flagged at the site it is aimed at when that is another site (see [Pause and retries](#pause-and-retries)). The source keeps working and keeps its own jobs. The copy is connected with its own key: when the key is of another account, the state of the site is reset and its export starts from the beginning with its own cursors; when it is the account of the source, it is refused while the source is a valid holder (the source still exists, whether it is archived, marked as spam or deactivated in Network Admin, has the plugin active and has the same orgId) and takes the account over when it is not. A whole network copied, a site moved to another network and a single site copied to a staging site are not detected  
+* A single site (not a network) has no registry and no refusal  
+
+## Site deletion (Multisite)
+
+When a site is deleted, the filter wpmu\_drop\_tables adds the ten tables of the plugin of that site to the tables WordPress drops, and the action wp\_delete\_site deletes the user meta {blog prefix}yespo\_contact and {blog prefix}yespo\_change\_pending of that site in one query and the account rows the site held in the registry. Nothing is sent to Yespo: the data stays in the account. The handlers run only where the plugin is loaded in the request that deletes the site; the uninstallation removes what they would have removed (see [Plugin uninstallation](#plugin-uninstallation)).
 
 # Web tracking
 
@@ -343,27 +469,44 @@ Changes made while the plugin was deactivated are sent to Yespo when it is activ
 * **MainPage**: sends "MainPage" when the homepage is opened. The value is retrieved in the class Yespo\_Front\_Event and passed to Yespo via the method sendFront().  
 * **NotFound**: sends "NotFound" for 404 pages. The value is retrieved in the class Yespo\_NotFound\_Event and passed to Yespo via the method sendNotFound().  
 * **StatusCartPage**: sends "StatusCartPage" when the cart page is opened. The value is retrieved in the class Yespo\_Cart\_Event, where the method get\_cart\_page() checks whether the current page is the cart. Then, it is passed to Yespo via the method sendCart().  
-* **CustomerData**: sent via the method userData() after login or registration through the WooCommerce forms (including login on the checkout page) — once until logout — and on the order received page. The data (externalCustomerId, user\_email, user\_name, user\_phone) is passed to the page by the class Yespo\_Web\_Tracking\_Aggregator when the user has the user\_auth\_label meta, which the backend sets at login and profile update (see Backend events) and removes after passing.
+* **CustomerData**: sent from the browser via the method userData() for a logged-in customer (staff included) whose contact has a valid mark of this site (Yespo\_Marks::is\_contact\_marked()), at most once per browser tab and site: the sessionStorage key yespo\_customer\_data\_sent\_{blog id} holds the id of the customer it was sent for, and it is set only after the event was sent (a registration whose mark is written after the redirect gets CustomerData on the next page). The data (externalCustomerId, user\_email, user\_name, user\_phone) is read from the saved WooCommerce customer by the class Yespo\_User\_Event and passed to the page by the class Yespo\_Web\_Tracking\_Aggregator. A customer without a mark of this site (for example one who is marked only on another site of the network) is anonymous here until the first order is sent. There is no server-side CustomerData, no webcontact request and no user\_auth\_label user meta any more (the update and the uninstallation still delete the meta of 1.2.2)
 
 For the block-based cart and checkout, requests to the WooCommerce Store API (/wc/store/v1/batch) are intercepted by the method interceptFetch() to refresh the cart data.
 
 ## Backend events (via curl at https://tracker.yespo.io/api/v2)
 
-* **CustomerData:**  
-  * Tracked by the WordPress hooks wp\_login (login) and profile\_update (profile update). Data is formed using the method handle\_user\_event() of the class Yespo\_User\_Event and sent to Yespo; the user is marked with the user\_auth\_label meta for the frontend CustomerData event  
-  * Tracked by the WooCommerce hook woocommerce\_thankyou (after order placement) via the method after\_order\_complete() of the class Yespo\_User\_Event  
 * **StatusCart:**  
   * Product addition to cart is tracked by the WooCommerce hook woocommerce\_add\_to\_cart. The method add\_to\_cart\_event() of the class Yespo\_Cart\_Event forms and sends the data to Yespo  
   * Product quantity change is tracked by the WooCommerce hook woocommerce\_after\_cart\_item\_quantity\_update. The method after\_cart\_item\_quantity\_update() of the class Yespo\_Cart\_Event forms and sends the data to Yespo  
   * Product removal from the cart or clearing the cart is tracked by the WooCommerce hook woocommerce\_cart\_item\_removed. The method cart\_item\_removed() of the class Yespo\_Cart\_Event forms and sends the data to Yespo.  
 * **PurchasedItems**:  
-  * Tracked by the hook woocommerce\_thankyou when a user completes an order on the checkout page and is redirected to the thank you page. The method send\_order\_to\_yespo() of the class Yespo\_Purchased\_Event forms and sends the data to Yespo
+  * Tracked by the hook woocommerce\_thankyou when a user completes an order on the checkout page and is redirected to the thank you page. The method send\_order\_to\_yespo() of the class Yespo\_Purchased\_Event forms and sends the data to Yespo, once per order (the transient yespo\_purchase\_sent\_{order id}, one day, so a reload of the thank you page sends nothing). The purchase carries the cart GUID of this visitor; without one it gets a new GUID
 
-For these events, orgId and webId are intercepted by the method actionTenantIdWebId() of the class YespoTracker and stored in the session via the wp\_ajax\_nopriv\_save\_webid hook and the yespo\_save\_webid\_to\_session() function.
+The cart GUID is kept per visitor in the WooCommerce session (keys yespo\_cart\_guid and yespo\_cart\_events), not in yespo\_options; without a WooCommerce session (admin, cron, REST) nothing is written. The repeat protection of the cart events (the same event within 3 seconds) is kept in the same session, so visitors do not hide each other's events. An emptied cart sends an empty StatusCart with the stored GUID.
 
-The values are retrieved using the methods get\_webId() and get\_orgId() of the class Yespo\_User\_Event and appended to the events.
+The webId of the server events is the sc cookie the tracker sets in the browser (read from the request by the method get\_webId() of the class Yespo\_User\_Event); without the cookie no server event is sent. No PHP session is started, and the AJAX action save\_webid of 1.2.2 does not exist. The tenantId parameter is the siteId stored in the yespo\_tenant\_id key of the yespo\_options option, added to events via the method get\_tenant\_id\_from\_options() of the class Yespo\_Web\_Tracking\_Script.
 
-The tenantId parameter is the siteId from the response to POST [https://yespo.io/api/v1/site/domains](https://yespo.io/api/v1/site/domains) (domain registration after authorization). It is stored using the method add\_tenant\_id\_to\_options() of the class Yespo\_Web\_Tracking\_Script in the yespo\_tenant\_id property of the yespo\_options option. Then tenantId  is added to events via the method get\_tenant\_id\_from\_options() of the class Yespo\_Web\_Tracking\_Script.
+A site that cannot send (no key, key rejected, account taken, archived) prints no tracker and no web push script, sends no server events, and the tracking AJAX actions answer an error.
+
+## Tracking domain
+
+After authorization the class Yespo\_Web\_Tracking\_Script registers the host of the site (the stored home option, not home\_url(), which follows the scheme of the current request; normalized by the class Yespo\_Site\_Url: lower case, no trailing dot, internationalized names in punycode when the intl extension exists, www kept, no scheme, port or path) with POST [https://yespo.io/api/v1/site/domains](https://yespo.io/api/v1/site/domains) in the method register\_domain(). The answer decides:
+
+* **200 or 201 with siteId** – the siteId is stored in yespo\_tenant\_id (replacing the old one) and the state yespo\_tracking\_domain\_state is removed. Yespo answers "Already exists" with the siteId of the organization to any domain when the organization has one, so the answer does not prove that this host is registered
+* **A 2xx without siteId** (a stored siteId is kept) or **a failure that will not change by waiting** (400 and other 4xx except 401 and 429) – yespo\_tracking\_domain\_state = {code, message, time} ("tracking domain not registered")
+* **401** – the key is rejected, the site cannot send (see [Site state](#site-state)); the state and the stored host stay as they are
+* **No response, timeout, 429, 5xx** – no state is stored. At the key save, "Try again" and the key check of the plugin page (a missing siteId) the stored host becomes pending, and the hourly check below registers again; the hourly check itself keeps the old host and tries again at its next run
+
+After a 2xx the method refresh\_held\_domain() reads GET [https://yespo.io/api/v1/site/domains](https://yespo.io/api/v1/site/domains) (the domain Yespo holds: one object {domain, siteId}) and stores the domain in yespo\_held\_domain; a failed read keeps the old value. The tracking script itself (GET /v1/site/script) is fetched only at the key save and by "Try again": it is not tied to a domain, and fetching it again would turn App Inbox off.
+
+## Site address check
+
+yespo\_options holds the origin the web push was registered for (yespo\_webpush\_origin: scheme, host, port) and the host the tracking domain was registered for (yespo\_tracking\_host). Both are written after an answer that decides the call (2xx, or a failure that will not change); after a key save or "Try again" that got no such answer they are set to pending. The hourly cron job yespo\_script\_cron\_event calls Yespo\_Site\_Url::watch() after the log cleanup (only for a site that can send; an idle site does nothing):
+
+* a value that is absent (a site set up by 1.2.2) is only stored, without a call to Yespo
+* origin differs from the stored one (or pending) – web push is registered again, the stored script is replaced
+* host differs (or pending) – the tracking domain is registered again, the held domain is read, and yespo\_address\_changed = {old, new, time} is stored once per new host
+* a temporary error keeps the old value, so the next run tries again
 
 # Web push functionality
 
@@ -376,11 +519,12 @@ After the plugin is updated or user is authorized for the first time via API key
    * serviceWorkerName  
    * serviceWorkerPath  
    * serviceWorkerScope  
-2. If the response is 200, the plugin sends a GET request to [https://yespo.io/api/v1/site/webpush/script?domain=](https://yespo.io/api/v1/site/webpush/script?domain=)...  
+2. The answer body is read: HTTP 200 with a non-empty errors object ("Domain can't be reached", "Domain already in use") is a failure, like 400 (the host belongs to another organization). The site then has "web push unavailable": the label yespo\_webpush\_label\_400 and Yespo's message as is (yespo\_webpush\_message) are stored, the stored web push script is removed, and nothing retries until the key is saved again, "Try again" succeeds or the origin of the site changes (see [Site address check](#site-address-check)); a successful registration removes the label and the message. A temporary error (no response, 429, 5xx) or a 401 stores no such state; a 500 at the key save or "Try again" starts the short retry of the 500 labels (yespo\_webpush\_label\_500, a few minutes, by the export cron), and the stored origin becomes pending so that the hourly check registers again. Any other answer (for example 404) only stops the registration, without the label. After a decisive answer the origin of the site is stored in yespo\_webpush\_origin. The plugin page tells this state with the same text everywhere: the status line, the answers of its requests and the poll show Yespo's message as "Web push is unavailable: ...", and then neither a "configured" message nor the "Try again" form is shown (see [Admin notices and status line](#admin-notices-and-status-line))
+3. If the registration went through, the plugin sends a GET request to [https://yespo.io/api/v1/site/webpush/script?domain=](https://yespo.io/api/v1/site/webpush/script?domain=)...  
    * If the response is 200, the returned JSON object contains:  
      * Script is added to options via add\_script\_to\_options()  
      * serviceWorker is saved to the file push-yespo-sw.js at the path from the serviceWorkerPath property using the method write\_script\_to\_file()  
-3. After the data is saved, the plugin page displays the confirmation message
+4. After the data is saved, the plugin page displays the confirmation message
 
 ## Using web push scripts
 
@@ -413,11 +557,13 @@ Logged events (message):
 * Web tracking: WEB\_TRACKING\_STATUSCART\_\*, WEB\_TRACKING\_PURCHASED\_ITEMS\_\*, WEB\_TRACKING\_CUSTOMER\_DATA\_\*, WEB\_TRACKING\_FAILED  
 * App Inbox: APP\_INBOX\_ENABLED, APP\_INBOX\_DISABLED
 
+A failed attempt of a runtime or retry send (and of a bulk export batch) is sent with the same messages as before (DATA\_SYNC\_FAILED, SEND\_CONTACTS\_BULK\_FAILED, SEND\_ORDERS\_BULK\_FAILED); a network error or timeout is now sent too, with the errorMessage "Error no response: ..." (method export\_no\_response()). A temporary error of a send made in the request of a customer is not logged there: the retry job writes it (the first failure is kept with the job). Data errors (400) are logged in the request. Every remote log call has a 10 second timeout (60 before).
+
 Suffixes: \_SUCCESS for INFO; \_FAILED (web tracking events: \_ERROR) for ERROR.
 
 ## Local log file
 
-The class Yespo\_Logger writes to wp-content/uploads/yespo-cdp/yespo.logs.{MM}{YYYY}.txt (one file per month). The directory is created on the first write and protected with .htaccess (Deny from all). The file contains web tracking requests (StatusCart, PurchasedItems, CustomerData), tracking and web push script requests, data update after reactivation, bulk export results and errors.
+The class Yespo\_Logger writes to wp-content/uploads/yespo-cdp/yespo.logs.{MM}{YYYY}.txt (one file per month). The directory is created on the first write and protected with .htaccess (Deny from all). The file contains web tracking requests (StatusCart, PurchasedItems, CustomerData), tracking and web push script requests, bulk export results and errors. It also gets CHANGE FLAGS (a flag batch that Yespo refused or partly rejected, or whose flags could not be set), ACCOUNT REGISTRY (the account row could not be written), NOT SENT (a send refused by the site state, see [Site state](#site-state)), RETRIES EXHAUSTED, RETRY DROPPED (the site of a job does not send any more) and RETRY-AFTER CAPPED (see [Cron export tasks](#cron-export-tasks)).
 
 The daily cron job yespo\_remove\_old\_logs (method remove\_old\_logs()) removes entries older than 3 days from the current month's file.
 
@@ -431,28 +577,24 @@ Interface strings use the text domain yespo-cdp, loaded with load\_plugin\_textd
 
 # Plugin uninstallation
 
-When the user deletes the plugin, the following tables are removed:
+uninstall.php uses plain WordPress functions and $wpdb (the plugin classes are not loaded) and sends nothing to Yespo. On a network it goes through every site of the current network, archived, spam and deactivated sites, and sites that are not dropped yet, included (without the limit of 100 sites), whether or not the plugin was active there. For every site it removes:
 
-1. Prefix \+ yespo\_auth\_log  
-2. Prefix \+ yespo\_contact\_log  
-3. Prefix \+ yespo\_curl\_json  
-4. Prefix \+ yespo\_errors  
-5. Prefix \+ yespo\_export\_status\_log  
-6. Prefix \+ yespo\_order\_log  
-7. Prefix \+ yespo\_queue  
-8. Prefix \+ yespo\_queue\_items  
-9. Prefix \+ yespo\_queue\_orders  
-10. Prefix \+ yespo\_removed\_users
+1. The tables (prefix of the site \+):  
+   yespo\_auth\_log, yespo\_contact\_log, yespo\_curl\_json, yespo\_errors, yespo\_export\_status\_log, yespo\_order\_log, yespo\_queue, yespo\_queue\_items, yespo\_queue\_orders, yespo\_removed\_users  
+2. Order metadata in both order storages (postmeta and wc\_orders\_meta, in chunks): sent\_order\_to\_yespo, yespo\_order\_time, yespo\_customer\_removed, yespo\_bad\_request, yespo\_change\_pending  
+3. Options: yespo\_options, yespo-version (the plugin version, stored on every load of the site by ActDeact::upgrade\_procedure(), hook init), yespo\_db\_version, yespo\_site\_state, yespo\_send\_pause, yespo\_send\_attempt\_{hash}, yespo\_reexport\_pending, yespo\_export\_lock, yespo\_export\_tick, yespo\_export\_last\_run, yespo\_orders\_window\_since, yespo\_migration\_state, yespo\_migration\_lock, yespo\_network\_migration\_lock (an option of the main site), and the transients whose names start with yespo\_  
+4. Cron jobs yespo\_export\_data\_cron, yespo\_script\_cron\_event and yespo\_remove\_old\_logs  
+5. The jobs of the plugin (hooks whose names start with yespo\_: retries and migration batches) in the Action Scheduler tables of the site, with their log rows  
+6. The capabilities that version 1.2.2 added to the roles  
+7. The folder yespo-cdp of the uploads of the site (wp\_upload\_dir() after switching to the site, so wp-content/uploads/sites/N/yespo-cdp/ on a sub-site): log files, which hold customer data, and the web push service worker  
 
-Additionally, the following are deleted:
+Once, after the loop (a single site: the user meta part only):
 
-* User metadata: yespo\_contact\_id and yespo\_bad\_request  
-* Order metadata: sent\_order\_to\_yespo, yespo\_order\_time, yespo\_customer\_removed, and yespo\_bad\_request  
-* Options: yespo\_options and yespo-version  
-* Cron jobs: yespo\_export\_data\_cron, yespo\_script\_cron\_event and yespo\_remove\_old\_logs  
-* The log directory wp-content/uploads/yespo-cdp/
+* User metadata of the shared user tables: yespo\_contact\_id, yespo\_bad\_request, user\_auth\_label, and the per-site keys {base prefix}yespo\_contact and {base prefix}yespo\_change\_pending (main site) and {base prefix}N\_yespo\_contact and {base prefix}N\_yespo\_change\_pending (site N), also of sites that no longer exist  
+* Network options (sitemeta): the account registry rows yespo\_account\_{orgId}, yespo\_network\_version, yespo\_network\_active\_sites and yespo\_network\_step\_progress  
+* The plugin tables of sites that were deleted without the plugin cleaning them (the table names {base prefix}N\_yespo\_..., where no site N exists and the table {base prefix}N\_options does not exist either); the tables of existing sites, also of another network, are not touched  
 
-If the user reinstalls the plugin, the configuration process starts from scratch. No duplicates will occur.
+If the user reinstalls the plugin, the configuration process starts from scratch and every connected site exports its contacts and orders again.
 
 ### 
 
@@ -466,7 +608,8 @@ This project uses **Git Flow** workflow:
 **Release:**
 - The version is updated in `yespo.php` (the `Version` header and `YESPO_VERSION`)
 - A pull request from `develop` to `main` is merged
-- `readme.txt` for WordPress.org (`Stable tag`, `Tested up to`, changelog) is not stored in this repository; it is updated and published to WordPress.org together with the plugin package
+- `readme.txt` (WordPress.org) is in the repository root; the release updates its `Stable tag`, `Tested up to` and changelog
+- The package is published to WordPress.org (`trunk` and a version tag in SVN)
 - Git tags are not used
 
 ### 🚀 Quick Start
@@ -476,6 +619,7 @@ This project uses **Git Flow** workflow:
 Before you begin, you'll need the following:
 
 * Wordpress: version 6.5.5 Download it if you haven't already.  
+* WooCommerce: version 8.2 or newer (the header of yespo.php says WC requires at least: 8.2)  
 * Setup test store with PHP 7.4  
 * Download and install Yespo CDP plugin from Wordpress repository to your test store
 

@@ -4,474 +4,547 @@ namespace Yespo\Integrations\Esputnik;
 
 class Yespo_Export_Users
 {
-    const SUBSCRIBER = 'subscriber';
-    private $number_for_export = 2000;
-    private $export_time = 7.5;
-    private $table_name;
-    private $table_yespo_queue;
-    private $table_yespo_queue_items;
-    private $meta_key;
-    private $wpdb;
-    private $esputnikContact;
-    private $id_more_then;
+	const SUBSCRIBER = 'subscriber';
+	private $number_for_export = 2000;
+	private $export_time = 7.5;
+	private $table_name;
+	private $table_yespo_queue;
+	private $table_yespo_queue_items;
+	private $wpdb;
+	private $esputnikContact;
+	private $id_more_then;
+	// API key the cursor was read with: a key saved in the meantime keeps the cursor of the old account out.
+	private $started_with_key;
+	// Other sites of the network the selection looks at (read once, see get_network_sites()).
+	private $network_sites = null;
 
-    public function __construct(){
-        global $wpdb;
-        $this->esputnikContact = new Yespo_Contact();
-        $this->meta_key = $this->esputnikContact->get_meta_key();
-        $this->wpdb = $wpdb;
-        $this->table_name = $this->wpdb->prefix . 'yespo_export_status_log';
-        $this->table_yespo_queue = $this->wpdb->prefix . 'yespo_queue';
-        $this->table_yespo_queue_items = $this->wpdb->prefix . 'yespo_queue_items';
-        $this->id_more_then = $this->get_exported_user_id();
-    }
+	public function __construct(){
+		global $wpdb;
+		$this->esputnikContact = new Yespo_Contact();
+		$this->wpdb = $wpdb;
+		$this->table_name = $this->wpdb->prefix . 'yespo_export_status_log';
+		$this->table_yespo_queue = $this->wpdb->prefix . 'yespo_queue';
+		$this->table_yespo_queue_items = $this->wpdb->prefix . 'yespo_queue_items';
+		$this->id_more_then = $this->get_exported_user_id();
+		$options = get_option('yespo_options', array());
+		$this->started_with_key = (is_array($options) && isset($options['yespo_api_key'])) ? (string) $options['yespo_api_key'] : '';
+	}
 
-    public function add_users_export_task(){
-        $status = $this->get_user_export_status_processed('active');
-        if(empty($status)){
-            $data = [
-                'export_type' => 'users',
-                'total' => intval( $this->get_users_export_count() ),
-                'exported' => 0,
-                'status' => 'active'
-            ];
-            if($data['total'] > 0) {
-                $uncompleted_orders = $this->get_last_order_entry_not_completed();
-                if(!$uncompleted_orders) {
-                    $result = $this->insert_export_users_data($data);
+	/**
+	 * One cron step of the contacts pass of a run: up to 3 batches or 7.5 seconds. A batch the account took advances the
+	 * cursor; a batch Yespo answered with an error advances it too (the customers stay unmarked, the next run sends them again);
+	 * a temporary error leaves everything as it is for the next step; a rejected key ends the step with the code 401.
+	 * The pass is complete when the selection has nothing after the cursor.
+	 */
+	public function start_active_bulk_export_users() {
+		// Without the orgId of the account nothing can be marked as sent: the export waits for it.
+		if (Yespo_Marks::get_org_id() === '') {
+			Yespo_Site_State::log_not_sent('bulk contacts export', 'the site has no orgId yet');
+			return;
+		}
 
-                    if ($result !== false) return true;
-                    else return false;
-                }
-            }
-        }
-        else return false;
-    }
+		$status = $this->get_user_export_status_processed('active');
+		$queue = new Yespo_Send_Queue();
 
-    //after getting result bulk users export
-    public function start_active_bulk_export_users() {
-        $status = $this->get_user_export_status_processed('active');
-        $error = Yespo_Errors::get_error_entry();
+		// The account waits after a temporary error (see Yespo_Send_Queue): the export goes on when the pause ends.
+		if (empty($status) || $queue->is_waiting()) return;
 
-        if (
-            !empty($status) &&
-            $status->status == 'active' &&
-            $error == null &&
-            $this->check_sessios_importing() !== true
-        ){
-            $startTime = microtime(true);
-            $total = intval($status->total);
-            $exported = intval($status->exported);
-            $current_status = $status->status;
-            $live_exported = 0;
-            $export_quantity = 0;
+		// The cursor is read again from the database: another step that took the cron lock later must not start from a value
+		// the options cache of this request kept from before the step before it.
+		$this->id_more_then = intval($this->get_fresh_options_value('yespo_highest_exported_user', 0));
 
-            do {
-                $export_quantity++;
-                $endTime = microtime(true);
+		$startTime = microtime(true);
+		$total = intval($status->total);
+		$exported = intval($status->exported);
+		$current_status = 'active';
+		$code = (string) $status->code;
+		$processed = 0;
+		$export_quantity = 0;
 
-                $usersForExport = $this->get_bulk_users_object();
-                $last_element = end($usersForExport);
+		do {
+			$export_quantity++;
 
-                if($usersForExport && count($usersForExport) > 0) {
-                    $response = $this->esputnikContact->export_bulk_users(Yespo_Contact_Mapping::create_bulk_export_array($usersForExport), $last_element);
-                    $endTime = microtime(true);
+			// A key saved meanwhile: what this step has read belongs to the old account, nothing more is sent.
+			if ($this->is_key_replaced()) break;
 
-                    if ($response == 429 || $response == 500) {
-                        $this->update_entry_yespo_queue($response, "FINISHED", "FINISHED");
-                        Yespo_Errors::set_error_entry($response);
-                    } else if($response == 'blocked' || strpos($response, 'Connection refused') !== false){
-                        $this->update_entry_yespo_queue($response, "FINISHED", "FINISHED");
-                        $http_code = '0';
-                    } else if($response){
-                        //$last_element = end($usersForExport);
-                        $this->esputnikContact->add_bulk_esputnik_id_to_userprofile($usersForExport, 'true');
-                        if($response == 400){
-                            Yespo_Errors::error_400($usersForExport, 'users');
-                        }
-                        if(isset($response) && $this->check_queue_items_for_session($response)) $this->update_entry_yespo_queue($response, "FINISHED", "FINISHED");
-                        $live_exported += count($usersForExport);
-                        if(count($usersForExport) > 0 ) $this->set_exported_user_id($last_element);
-                        $http_code = 200;
-                    }
-                } else if(count($usersForExport) === 0){
-                    $current_status = 'completed';
-                    $exported = $total;
-                    $this->set_exported_user_id(0);
-                }
+			$usersForExport = $this->get_bulk_users_object();
 
-                $error = Yespo_Errors::get_error_entry();
+			if (empty($usersForExport)) {
+				$current_status = 'completed';
+				break;
+			}
 
-            } while ( ($endTime - $startTime) <= $this->export_time && $export_quantity < 3 && $error == null);
+			$last_element = intval(end($usersForExport));
+			$is_last_batch = count($usersForExport) < $this->number_for_export;
 
-            if(($total <= $exported + $live_exported) || $this->get_users_export_count() < 1){
-                $current_status = 'completed';
-                $exported = $total;
-                $this->set_exported_user_id(0);
-            } else $exported += $live_exported;
+			// Without WooCommerce a contact with a state is left out: not sent, not marked, the cursor moves on.
+			$skipped_users = Yespo_Contact_Mapping::get_unmappable_user_ids($usersForExport);
+			if(!empty($skipped_users)) {
+				Yespo_Site_State::log_not_sent('bulk contacts', 'WooCommerce is not loaded, contacts with a state left out', count($skipped_users) . ' contacts');
+			}
+			$send = array_values(array_diff($usersForExport, $skipped_users));
 
-            $this->update_table_data($status->id, $exported, $current_status, $http_code);
+			if (!empty($send)) {
+				$batch = $this->esputnikContact->export_bulk_users(Yespo_Contact_Mapping::create_bulk_export_array($send), $last_element);
 
-        } else {
-            $status = $this->get_user_export_status();
-            if(!empty($status) && $status->status === 'completed' && $status->code === null){
-                $this->update_table_data($status->id, intval($status->total), $status->status);
-                $this->set_exported_user_id(0);
-            }
-        }
-    }
+				// No response, 429 or 5xx (the pause of the account is set), or nothing was sent: the cursor and the counters stay.
+				if ($batch['result'] === Yespo_Contact::RESULT_TEMPORARY || $batch['result'] === Yespo_Contact::RESULT_REFUSED) break;
 
-    public function get_process_users_exported(){
-        return $this->get_user_export_status();
-    }
+				// The key is rejected: the run ends with the code 401 (a working key continues it), the cursor stays.
+				if ($batch['result'] === Yespo_Contact::RESULT_UNAUTHORIZED) {
+					$current_status = 'error';
+					$code = '401';
+					break;
+				}
+			}
 
-    public function stop_export_users(){
-        $status = $this->get_user_export_status_processed('active');
-        if(!empty($status) && $status->status == 'active'){
-            $this->update_table_data($status->id, intval($status->exported), 'stopped', '200');
-            return $status;
-        }
-    }
-    public function check_user_for_stopped(){
-        $status = $this->get_user_export_status_processed('stopped');
-        if($status) return true;
-        return false;
-    }
-    public function resume_export_users(){
-        $status = $this->get_user_export_status_processed('stopped');
-        if(!empty($status) && $status->status == 'stopped'){
-            $this->update_table_data($status->id, intval($status->exported), 'active', '200');
-            return $status;
-        }
-    }
+			// A taken batch, a batch Yespo answered with an error and a batch of left-out contacts: the cursor moves on.
+			$processed += count($usersForExport);
+			$this->set_exported_user_id($last_element);
+			$this->id_more_then = $last_element;
+			$code = '200';
 
-    public function error_export_users($code){
-        $status = $this->get_user_export_status_processed('active');
-        if(!empty($status) && $status->status == 'active'){
-            $this->update_table_data($status->id, intval($status->exported), 'error', $code);
-            return $status;
-        }
-    }
+			if ($is_last_batch) {
+				$current_status = 'completed';
+				break;
+			}
 
-    public function update_after_activation(){
-        $user = $this->get_user_export_status_processed('active');
-        if(empty($user)) $user = $this->get_user_export_status_processed('stopped');
-        if(!empty($user) && ($user->status == 'stopped' || $user->status == 'active') ){
-            $exportEntry = intval($user->total) - intval($user->exported);
-            $export = $this->get_users_export_count();
-            if($exportEntry != $export){
-                $newTotal = intval($user->total) + ($export - $exportEntry);
-                $this->update_table_total($user->id, $newTotal);
-            }
-        }
-    }
+		} while ( !$queue->is_waiting() && (microtime(true) - $startTime) <= $this->export_time && $export_quantity < 3);
 
-    private function get_user_export_status(){
-        global $wpdb;
-        $table_name = esc_sql($this->table_name);
+		$exported += $processed;
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-        return $wpdb->get_row(
-            $wpdb->prepare(
-                "SELECT * FROM %i WHERE export_type = %s ORDER BY id DESC LIMIT 1",
-                $table_name,
-                'users'
-            )
-        );
-    }
-    private function get_user_export_status_processed($action){
-        global $wpdb;
-        $table_name = esc_sql($this->table_name);
+		if ($current_status === 'completed') {
+			$exported = max($total, $exported);
+			$this->set_exported_user_id(0);
+		}
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-        return $wpdb->get_row(
-            $wpdb->prepare(
-                "SELECT * FROM %i WHERE export_type = %s AND status = %s ORDER BY id DESC LIMIT 1",
-                $table_name,
-                'users',
-                $action
-            )
-        );
-    }
+		$this->save_pass($status->id, $exported, $current_status, $code);
+	}
 
-    public function get_users_total_count(){
-        global $wpdb;
-        $capabilities_meta_key = esc_sql($wpdb->prefix . 'capabilities');
+	public function stop_export_users(){
+		global $wpdb;
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-        return $wpdb->get_var(
-            $wpdb->prepare(
-                "SELECT COUNT(*) FROM %i WHERE meta_key = %s",
-                $wpdb->usermeta,
-                $capabilities_meta_key
-            )
-        );
-    }
-    public function get_users_export_count(){
-        global $wpdb;
-        $capabilities_meta_key = esc_sql($wpdb->prefix . 'capabilities');
-        $user_meta = esc_sql($wpdb->usermeta);
-        $esputnikContact = esc_sql($this->esputnikContact->get_meta_key());
+		$status = $this->get_user_export_status_processed('active');
+		if(!empty($status) && $status->status == 'active'){
+			// Only a row that is still active is paused (a step that has just completed it is not turned back), and the counter
+			// the step writes is not touched.
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$paused = $wpdb->query(
+				$wpdb->prepare(
+					"UPDATE %i SET status = %s, code = %s, updated_at = %s WHERE id = %d AND status = %s AND (code IS NULL OR code <> %s)",
+					esc_sql($this->table_name),
+					'stopped',
+					'200',
+					gmdate('Y-m-d H:i:s', time()),
+					intval($status->id),
+					'active',
+					'reset'
+				)
+			);
+			if($paused > 0) return $status;
+		}
+	}
+	public function resume_export_users(){
+		$status = $this->get_user_export_status_processed('stopped');
+		if(!empty($status) && $status->status == 'stopped'){
+			$this->update_table_data($status->id, intval($status->exported), 'active', '200');
+			return $status;
+		}
+	}
 
-        // phpcs:ignore WordPress.DB
-        return $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$user_meta} um WHERE um.meta_key = %s AND NOT EXISTS ( SELECT 1 FROM {$user_meta} um2 WHERE um2.user_id = um.user_id AND um2.meta_key = %s)",
-                $capabilities_meta_key,
-                $esputnikContact
-            )
-        );
-    }
+	private function get_user_export_status_processed($action){
+		global $wpdb;
+		$table_name = esc_sql($this->table_name);
 
-    public function get_bulk_users_object(){
-        global $wpdb;
-        $prefix_postmeta_capabilities = esc_sql($wpdb->prefix . 'capabilities');
-        $table_users = esc_sql($wpdb->users);
-        $user_meta = esc_sql($wpdb->usermeta);
-        $meta_key = esc_sql($this->meta_key);
-        $number_for_export = absint($this->number_for_export);
-        $id_more_then = absint($this->id_more_then);
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		return $wpdb->get_row(
+			$wpdb->prepare(
+				"SELECT * FROM %i WHERE export_type = %s AND status = %s ORDER BY id DESC LIMIT 1",
+				$table_name,
+				'users',
+				$action
+			)
+		);
+	}
 
-        // phpcs:ignore WordPress.DB
-        return $wpdb->get_col($wpdb->prepare(" SELECT u.ID FROM {$table_users} u INNER JOIN {$user_meta} um ON u.ID = um.user_id WHERE um.meta_key = '{$prefix_postmeta_capabilities}' AND u.ID > %d AND u.ID NOT IN (SELECT user_id FROM {$user_meta} WHERE meta_key = %s AND meta_value != '') ORDER BY u.user_registered ASC LIMIT %d",
-                $id_more_then, $meta_key, $number_for_export)
-        );
-    }
+	public function get_users_total_count(){
+		global $wpdb;
+		$capabilities_meta_key = esc_sql($wpdb->prefix . 'capabilities');
 
-    /**
-     * entry to yespo queue
-     **/
-    public function add_entry_yespo_queue($session_id){
-        global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		return $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT COUNT(*) FROM %i WHERE meta_key = %s",
+				$wpdb->usermeta,
+				$capabilities_meta_key
+			)
+		);
+	}
+	/**
+	 * Customers the selection of the export finds now (the total of a run, counted once when the run starts).
+	 *
+	 * @return int
+	 */
+	public function get_users_export_count(){
+		global $wpdb;
 
-        $table_yespo_queue = esc_sql($this->table_yespo_queue);
-        $session_id = sanitize_text_field($session_id);
+		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- selection condition is built from escaped meta keys, ids are prepared
+		return intval($wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$wpdb->users} u WHERE u.ID > %d AND " . $this->get_selection_condition(), 0)));
+	}
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-        return $wpdb->query(
-            $wpdb->prepare(
-                "INSERT INTO %i (session_id, export_status, local_status) VALUES (%s, %s, %s)",
-                $table_yespo_queue,
-                $session_id,
-                'IMPORTING',
-                ''
-            )
-        );
-    }
+	/**
+	 * Next customers of the export after the cursor, in the order of the customer id (the cursor is an id).
+	 *
+	 * @return array Customer ids.
+	 */
+	public function get_bulk_users_object(){
+		global $wpdb;
+		$number_for_export = absint($this->number_for_export);
+		$id_more_then = absint($this->id_more_then);
 
-    public function update_entry_yespo_queue($session_id, $export_status = '', $local_status = '') {
-        global $wpdb;
+		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- selection condition is built from escaped meta keys, ids are prepared
+		return $wpdb->get_col($wpdb->prepare("SELECT u.ID FROM {$wpdb->users} u WHERE u.ID > %d AND " . $this->get_selection_condition() . " ORDER BY u.ID ASC LIMIT %d",
+				$id_more_then, $number_for_export)
+		);
+	}
 
-        $table_yespo_queue = esc_sql($this->table_yespo_queue);
-        $data = [];
-        $values = [];
+	/**
+	 * entry to yespo queue
+	 **/
+	public function add_entry_yespo_queue($session_id){
+		global $wpdb;
 
-        if (!empty($export_status)) {
-            $data[] = 'export_status = %s';
-            $values[] = sanitize_text_field($export_status);
-        }
+		$table_yespo_queue = esc_sql($this->table_yespo_queue);
+		$session_id = sanitize_text_field($session_id);
 
-        if (!empty($local_status)) {
-            $data[] = 'local_status = %s';
-            $values[] = sanitize_text_field($local_status);
-        }
+		// The status of the import is not read: the row only keeps the session id for support.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		return $wpdb->query(
+			$wpdb->prepare(
+				"INSERT INTO %i (session_id, export_status, local_status) VALUES (%s, %s, %s)",
+				$table_yespo_queue,
+				$session_id,
+				'FINISHED',
+				'FINISHED'
+			)
+		);
+	}
 
-        if (empty($data)) {
-            return false;
-        }
+	/**
+	 * entry to yespo queue items
+	 **/
 
-        $where_clause = 'session_id = %s';
-        $values[] = sanitize_text_field($session_id);
+	public function add_entry_queue_items($user_id){
+		global $wpdb;
+		$table_yespo_queue_items = esc_sql($this->table_yespo_queue_items);
+		$contact_id = sanitize_text_field($user_id);
 
-        $set_clause = implode(', ', $data);
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		return $wpdb->query(
+			$wpdb->prepare(
+				"INSERT INTO %i (session_id, contact_id) VALUES (%s, %s)",
+				$table_yespo_queue_items, '', $contact_id
+			)
+		);
+	}
 
-        $sql = "UPDATE {$table_yespo_queue} SET {$set_clause} WHERE {$where_clause}";
+	/**
+	 * Row of a new contacts pass in the status table (status active). Called by Yespo_Export_Run when a run starts, with the
+	 * number of customers the selection has at that moment.
+	 *
+	 * @param int $total Customers to export.
+	 * @return bool
+	 */
+	public function add_run_row($total){
+		return $this->insert_export_users_data([
+			'export_type' => 'users',
+			'total' => intval($total),
+			'exported' => 0,
+			'status' => 'active'
+		]) !== false;
+	}
 
-        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-        $prepared_sql = $wpdb->prepare($sql, ...$values);
+	/**
+	 * Does the selection of the export find a customer. One row is looked for, nothing is counted.
+	 *
+	 * @return bool
+	 */
+	public function has_unexported(){
+		global $wpdb;
 
-        // phpcs:ignore WordPress.DB
-        return $wpdb->query($prepared_sql);
+		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- selection condition is built from escaped meta keys, ids are prepared
+		$found = $wpdb->get_var($wpdb->prepare("SELECT u.ID FROM {$wpdb->users} u WHERE u.ID > %d AND " . $this->get_selection_condition() . " LIMIT 1", 0));
 
-    }
+		return $found !== null;
+	}
 
-    /**
-     * entry to yespo queue items
-     **/
+	/**
+	 * Would the selection of the export of the current site take this customer now: a member of the site without a valid mark of
+	 * the site who is the site's own by the owner rule. Used to find the site a new customer belongs to.
+	 *
+	 * @param int $user_id Customer id.
+	 * @return bool
+	 */
+	public function is_selected($user_id){
+		global $wpdb;
 
-    public function add_entry_queue_items($user_id){
-        global $wpdb;
-        $table_yespo_queue_items = esc_sql($this->table_yespo_queue_items);
-        $contact_id = sanitize_text_field($user_id);
+		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- selection condition is built from escaped meta keys, ids are prepared
+		$found = $wpdb->get_var($wpdb->prepare("SELECT u.ID FROM {$wpdb->users} u WHERE u.ID = %d AND ", absint($user_id)) . $this->get_selection_condition() . ' LIMIT 1');
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-        return $wpdb->query(
-            $wpdb->prepare(
-                "INSERT INTO %i (session_id, contact_id) VALUES (%s, %s)",
-                $table_yespo_queue_items, '', $contact_id
-            )
-        );
-    }
+		return $found !== null;
+	}
 
 /*
-    public function add_entry_queue_items($user_id){
-        global $wpdb;
-        $table_yespo_queue_items = esc_sql($this->table_yespo_queue_items);
-        $contact_id = sanitize_text_field($user_id);
+	public function add_entry_queue_items($user_id){
+		global $wpdb;
+		$table_yespo_queue_items = esc_sql($this->table_yespo_queue_items);
+		$contact_id = sanitize_text_field($user_id);
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-        return $wpdb->query(
-            $wpdb->prepare(
-                "INSERT INTO %i (session_id, contact_id, yespo_id) VALUES (%s, %s, %s)",
-                $table_yespo_queue_items, '', $contact_id, ''
-            )
-        );
-    }
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		return $wpdb->query(
+			$wpdb->prepare(
+				"INSERT INTO %i (session_id, contact_id, yespo_id) VALUES (%s, %s, %s)",
+				$table_yespo_queue_items, '', $contact_id, ''
+			)
+		);
+	}
 */
-    public function check_queue_items_for_session($session_id) {
-        global $wpdb;
-        $table_yespo_queue_items = esc_sql($this->table_yespo_queue_items);
+	private function update_table_data($id, $exported, $status, $code = null){
+		global $wpdb;
+		$table_name = esc_sql($this->table_name);
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-        $count = $wpdb->get_var(
-            $wpdb->prepare(
-                "SELECT COUNT(*) 
-             FROM %i
-             WHERE session_id = %s",
-                $table_yespo_queue_items,
-                $session_id
-            )
-        );
-        return $count == 0;
-    }
-/*
-    public function check_queue_items_for_session($session_id) {
-        global $wpdb;
-        $table_yespo_queue_items = esc_sql($this->table_yespo_queue_items);
+		$id = intval($id);
+		$exported = intval($exported);
+		$status = sanitize_text_field($status);
+		$code = sanitize_text_field($code);
+		$updated_at = gmdate('Y-m-d H:i:s', time());
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-        $count = $wpdb->get_var(
-            $wpdb->prepare(
-                "SELECT COUNT(*) 
-                FROM %i
-                WHERE session_id = %s 
-                AND (yespo_id IS NULL OR yespo_id = '')",
-                $table_yespo_queue_items,
-                $session_id
-            )
-        );
-        return $count == 0;
-    }
-*/
-    private function update_table_data($id, $exported, $status, $code = null){
-        global $wpdb;
-        $table_name = esc_sql($this->table_name);
+		// A row closed for a new account (code "reset", see Yespo_Account::reset_run_state()) is never written again: a batch that
+		// started before the key was saved ends with its old status.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		return $wpdb->query(
+			$wpdb->prepare(
+				"
+					UPDATE %i 
+					SET exported = %d, status = %s, code = %s, updated_at = %s 
+					WHERE id = %d AND (code IS NULL OR code <> %s)
+				",
+				$table_name,
+				$exported, $status, $code, $updated_at, $id, 'reset'
+			)
+		);
+	}
 
-        $id = intval($id);
-        $exported = intval($exported);
-        $status = sanitize_text_field($status);
-        $code = sanitize_text_field($code);
-        $updated_at = gmdate('Y-m-d H:i:s', time());
+	private function get_exported_user_id(){
+		if ( get_option( 'yespo_options' ) !== false ) {
+			$options = get_option('yespo_options', array());
+			$yespo_api_key = 0;
+			if (isset($options['yespo_highest_exported_user'])) $yespo_api_key = intval($options['yespo_highest_exported_user']);
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-        return $wpdb->query(
-            $wpdb->prepare(
-                "
-                    UPDATE %i 
-                    SET exported = %d, status = %s, code = %s, updated_at = %s 
-                    WHERE id = %d
-                ",
-                $table_name,
-                $exported, $status, $code, $updated_at, $id
-            )
-        );
-    }
+			return $yespo_api_key;
+		}
+		return 0;
+	}
 
-    private function update_table_total($id, $total){
-        global $wpdb;
-        $table_name = esc_sql($this->table_name);
+	private function set_exported_user_id($user){
+		yespo_update_options_key('yespo_highest_exported_user', intval($user), $this->started_with_key);
+	}
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-        return $wpdb->query(
-            $wpdb->prepare(
-                "UPDATE %i SET total = %d WHERE id = %d",
-                $table_name,
-                $total,
-                $id
-            )
-        );
-    }
+	private function insert_export_users_data($data) {
+		global $wpdb;
+		$table_name = esc_sql($this->table_name);
 
-    private function check_sessios_importing(){
-        global $wpdb;
-        $table_yespo_queue = esc_sql($this->table_yespo_queue);
+		$data['export_type'] = sanitize_text_field($data['export_type']);
+		$data['total'] = absint($data['total']);
+		$data['exported'] = absint($data['exported']);
+		$data['status'] = sanitize_text_field($data['status']);
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-        $count = $wpdb->get_var($wpdb->prepare(
-                "SELECT COUNT(*) FROM %i WHERE export_status = %s",
-            $table_yespo_queue,
-                'IMPORTING'
-            )
-        );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		return $wpdb->query(
+			$wpdb->prepare(
+				"INSERT INTO %i (export_type, total, exported, status)
+					VALUES (%s, %d, %d, %s)",
+				$table_name,
+				$data['export_type'],
+				$data['total'],
+				$data['exported'],
+				$data['status']
+			)
+		);
 
-        if ($count > 0) return true;
-        else return false;
-    }
+	}
 
-    private function get_exported_user_id(){
-        if ( get_option( 'yespo_options' ) !== false ) {
-            $options = get_option('yespo_options', array());
-            $yespo_api_key = 0;
-            if (isset($options['yespo_highest_exported_user'])) $yespo_api_key = intval($options['yespo_highest_exported_user']);
+	/**
+	 * Condition on the user table (alias u) that selects the customers the site exports: members of the site without a valid
+	 * mark of the site (a mark of the site's key that equals the orgId the site has now).
+	 *
+	 * In a network a member is exported when the customer has an order on the site, or has no valid mark of any other site and
+	 * the site is the customer's owner: the only connected site the customer is a member of, or the one with a trace of the
+	 * customer (an order, or the persistent cart row of the site). Only the sites of the connected accounts are looked at
+	 * for membership; every existing site that has an orgId counts for marks (as Yespo_Marks::has_valid_mark_anywhere()).
+	 * A single site exports every member without its own mark.
+	 *
+	 * Every test is a lookup of one meta key of the customer (a key at a time, so the index on the user id is used and not a
+	 * range of the key index over a huge table).
+	 *
+	 * @return string
+	 */
+	private function get_selection_condition(){
+		global $wpdb;
+		$org_id = Yespo_Marks::get_org_id();
 
-            return $yespo_api_key;
-        }
-        return 0;
-    }
+		$condition = $this->get_meta_exists('mc', $wpdb->get_blog_prefix() . 'capabilities');
 
-    private function set_exported_user_id($user){
-        if ( get_option( 'yespo_options' ) !== false ) {
-            $options = get_option('yespo_options', array());
-            $options['yespo_highest_exported_user'] = intval($user);
-            update_option('yespo_options', $options);
-        }
-    }
+		if ($org_id !== '') {
+			$condition .= ' AND ' . $this->get_meta_exists('mk', Yespo_Marks::get_contact_key(), $org_id, false);
+		}
 
-    private function get_last_order_entry_not_completed(){
-        global $wpdb;
-        $table_name = esc_sql($this->table_name);
+		if (!is_multisite()) return $condition;
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-        return $wpdb->get_row(
-            $wpdb->prepare(
-                "SELECT * FROM %i WHERE export_type = %s AND status != %s ORDER BY id DESC LIMIT 1",
-                $table_name,
-                'orders',
-                'completed'
-            )
-        );
-    }
+		$sites = $this->get_network_sites();
+		$owner = [];
 
-    private function insert_export_users_data($data) {
-        global $wpdb;
-        $table_name = esc_sql($this->table_name);
+		if (!empty($sites['connected'])) {
+			$others = [];
+			foreach ($sites['connected'] as $blog_id) {
+				$others[] = $this->get_meta_exists('mo', $wpdb->get_blog_prefix($blog_id) . 'capabilities');
+			}
+			$trace = $this->get_meta_exists('ct', '_woocommerce_persistent_cart_' . get_current_blog_id());
+			$owner[] = '(NOT (' . implode(' OR ', $others) . ') OR ' . $trace . ')';
+		}
 
-        $data['export_type'] = sanitize_text_field($data['export_type']);
-        $data['total'] = absint($data['total']);
-        $data['exported'] = absint($data['exported']);
-        $data['status'] = sanitize_text_field($data['status']);
+		if (!empty($sites['accounts'])) {
+			$marks = [];
+			foreach ($sites['accounts'] as $blog_id => $other_org_id) {
+				$marks[] = $this->get_meta_exists('mm', Yespo_Marks::get_contact_key($blog_id), $other_org_id);
+			}
+			$owner[] = 'NOT (' . implode(' OR ', $marks) . ')';
+		}
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-        return $wpdb->query(
-            $wpdb->prepare(
-                "INSERT INTO %i (export_type, total, exported, status)
-        VALUES (%s, %d, %d, %s)",
-                $table_name,
-                $data['export_type'],
-                $data['total'],
-                $data['exported'],
-                $data['status']
-            )
-        );
+		// Every member without a mark of the site is the site's own when no other site is in play.
+		if (empty($owner)) return $condition;
 
-    }
+		$order_sql = Yespo_Marks::get_order_sql();
+
+		return $condition . ' AND (u.ID IN (' . $order_sql['customer'] . ') OR (' . implode(' AND ', $owner) . '))';
+	}
+
+	/**
+	 * Test that the customer has one user meta row (alias u of the outer query), or has none. A scalar subquery with LIMIT 1 on
+	 * the user id: the database does not turn it into a materialization of every row of the key (an EXISTS is turned into
+	 * one, which reads every row of a key such as the capabilities of a site, a million rows at a large network).
+	 *
+	 * @param string      $alias    Alias of the meta table in the test.
+	 * @param string      $meta_key Meta key.
+	 * @param string|null $value    Meta value the row must have, null for any.
+	 * @param bool        $has      True: the row exists, false: it does not.
+	 * @return string
+	 */
+	private function get_meta_exists($alias, $meta_key, $value = null, $has = true){
+		global $wpdb;
+		$user_meta = esc_sql($wpdb->usermeta);
+
+		$test = "(SELECT 1 FROM {$user_meta} {$alias} WHERE {$alias}.user_id = u.ID AND {$alias}.meta_key = '" . esc_sql($meta_key) . "'";
+		if ($value !== null) $test .= " AND {$alias}.meta_value = '" . esc_sql($value) . "'";
+
+		return $test . ' LIMIT 1) IS ' . ($has ? 'NOT ' : '') . 'NULL';
+	}
+
+	/**
+	 * The other sites of the network the selection looks at, read once per request: accounts - blog id => orgId of every site
+	 * that exists and has an orgId (their marks count); connected - blog ids of the sites that hold their
+	 * account in the registry and have the plugin active (membership of them decides the owner). The current site is in neither.
+	 *
+	 * @return array
+	 */
+	private function get_network_sites(){
+		global $wpdb;
+
+		if ($this->network_sites !== null) return $this->network_sites;
+
+		$this->network_sites = ['accounts' => [], 'connected' => []];
+		$current = (int) get_current_blog_id();
+
+		$site_ids = get_sites(['fields' => 'ids', 'number' => 0, 'network_id' => get_current_network_id()]);
+
+		foreach ((array) $site_ids as $blog_id) {
+			$blog_id = (int) $blog_id;
+			if ($blog_id === $current) continue;
+
+			// Read straight from the options table of the site: the site is not switched to and its options are not loaded.
+			$suppress = $wpdb->suppress_errors(true);
+			// phpcs:ignore WordPress.DB
+			$raw = $wpdb->get_var($wpdb->prepare("SELECT option_value FROM {$wpdb->get_blog_prefix($blog_id)}options WHERE option_name = %s LIMIT 1", Yespo_Marks::OPTIONS_NAME));
+			$wpdb->suppress_errors($suppress);
+
+			$options = $raw === null ? false : maybe_unserialize($raw);
+			if (!is_array($options) || empty($options[Yespo_Marks::ORG_ID_KEY])) continue;
+
+			$org_id = (string) $options[Yespo_Marks::ORG_ID_KEY];
+			$this->network_sites['accounts'][$blog_id] = $org_id;
+
+			if (Yespo_Account_Registry::get_holder($org_id) === $blog_id && Yespo_Site_State::is_active_on_site($blog_id)) {
+				$this->network_sites['connected'][] = $blog_id;
+			}
+		}
+
+		return $this->network_sites;
+	}
+
+	/**
+	 * Result of a cron step: the counters always move; the status and the code only while the row is still active (a pause
+	 * pressed while the step was running is kept). Written code first: the status test of the next assignment sees the new status.
+	 */
+	private function save_pass($id, $exported, $status, $code){
+		global $wpdb;
+		$table_name = esc_sql($this->table_name);
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		return $wpdb->query(
+			$wpdb->prepare(
+				"UPDATE %i SET exported = %d, code = IF(status = 'active', %s, code), status = IF(status = 'active', %s, status), updated_at = %s WHERE id = %d AND (code IS NULL OR code <> %s)",
+				$table_name,
+				intval($exported),
+				sanitize_text_field($code),
+				sanitize_text_field($status),
+				gmdate('Y-m-d H:i:s', time()),
+				intval($id),
+				'reset'
+			)
+		);
+	}
+
+	/**
+	 * The key of the site was replaced after this step began (read from the table, not from the cache of the request).
+	 *
+	 * @return bool
+	 */
+	private function is_key_replaced(){
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$raw = $wpdb->get_var($wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1", 'yespo_options'));
+		$options = null === $raw ? array() : maybe_unserialize($raw);
+		$key = is_array($options) ? (string) ($options['yespo_api_key'] ?? '') : '';
+
+		return $key !== $this->started_with_key;
+	}
+
+	/**
+	 * One value of yespo_options read from the table, not from the cache of the request.
+	 *
+	 * @param string $name    Key of yespo_options.
+	 * @param mixed  $default Value when the key or the option is missing.
+	 * @return mixed
+	 */
+	private function get_fresh_options_value($name, $default){
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$raw = $wpdb->get_var($wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1", 'yespo_options'));
+		$options = null === $raw ? array() : maybe_unserialize($raw);
+
+		return is_array($options) && isset($options[$name]) ? $options[$name] : $default;
+	}
 
 }

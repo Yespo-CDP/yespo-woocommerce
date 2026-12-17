@@ -2,7 +2,7 @@
 
 		<div id="tabs-2" class="wrap">
 			<?php
-			$cmb = new_cmb2_box(
+			$yespo_cmb = new_cmb2_box(
 				array(
 					'id'         => 'yespo-cdp' . '_options-second',
 					'hookup'     => false,
@@ -10,7 +10,7 @@
 					'show_names' => true,
 					)
 			);
-			$cmb->add_field(
+			$yespo_cmb->add_field(
 				array(
 					'name'    => __( 'Text', 'yespo-cdp' ),
 					'desc'    => __( 'field description (optional)', 'yespo-cdp' ),
@@ -19,7 +19,7 @@
 					'default' => 'Default Text',
 			)
 			);
-			$cmb->add_field(
+			$yespo_cmb->add_field(
 				array(
 					'name'    => __( 'Color Picker', 'yespo-cdp' ),
 					'desc'    => __( 'field description (optional)', 'yespo-cdp' ),

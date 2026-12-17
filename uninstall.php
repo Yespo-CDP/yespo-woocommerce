@@ -27,148 +27,371 @@ if ( !defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 	exit;
 }
 
+/*
+ * The plugin classes are not loaded here: everything is done with WordPress functions and $wpdb, with literal names.
+ * Nothing is sent to Yespo.
+ */
+
 /**
- * Loop for uninstall
+ * Loop for uninstall: every site of the current network (archived, spam and deleted sites that are not dropped yet
+ * included), then the data that is shared by the network, once.
  *
  * @return void
  */
 function yespo_uninstall_multisite() {
-	if ( is_multisite() ) {
-		/** @var array<\WP_Site> $blogs */
-		$blogs = get_sites();
+	if ( function_exists( 'set_time_limit' ) ) {
+		set_time_limit( 0 ); // phpcs:ignore Squiz.PHP.DiscouragedFunctions
+	}
 
-		if ( !empty( $blogs ) ) {
-			foreach ( $blogs as $blog ) {
-				switch_to_blog( (int) $blog->blog_id );
-				y_uninstall();
+	if ( is_multisite() ) {
+		$site_ids = get_sites(
+			array(
+				'number'     => 0,
+				'fields'     => 'ids',
+				'network_id' => get_current_network_id(),
+			)
+		);
+
+		foreach ( $site_ids as $site_id ) {
+			switch_to_blog( (int) $site_id );
+
+			try {
+				yespo_uninstall();
+			} finally {
 				restore_current_blog();
 			}
-
-			return;
 		}
+
+		yespo_uninstall_users();
+		yespo_uninstall_network();
+
+		return;
 	}
 
 	yespo_uninstall();
+	yespo_uninstall_users();
 }
 
 /**
- * What happens on uninstallation?
+ * What happens on uninstallation of a site (the current one: on a network the loop has switched to it).
  *
- * @global WP_Roles $wp_roles
+ * @global wpdb $wpdb
  * @return void
  */
 function yespo_uninstall() { // phpcs:ignore
-    global $wpdb;
+	global $wpdb;
 
-    $contact_log = $wpdb->prefix . 'yespo_contact_log';
-    $export_status_log = $wpdb->prefix . 'yespo_export_status_log';
-    $order_log = $wpdb->prefix . 'yespo_order_log';
-    $table_yespo_queue = $wpdb->prefix . 'yespo_queue';
-    $table_yespo_queue_items = $wpdb->prefix . 'yespo_queue_items';
-    $table_yespo_queue_orders = $wpdb->prefix . 'yespo_queue_orders';
-    $table_yespo_curl_json = $wpdb->prefix . 'yespo_curl_json'; //logging jsons to yespo
-    $table_yespo_auth_log = $wpdb->prefix . 'yespo_auth_log'; //auth logging
-    $table_yespo_removed = $wpdb->prefix . 'yespo_removed_users';
-    $table_yespo_errors = $wpdb->prefix . 'yespo_errors';
+	$prefix = $wpdb->prefix;
 
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-    $wpdb->query($wpdb->prepare("DROP TABLE IF EXISTS %i",$contact_log));
+	$tables = array(
+		'yespo_contact_log',
+		'yespo_order_log',
+		'yespo_export_status_log',
+		'yespo_queue',
+		'yespo_queue_items',
+		'yespo_queue_orders',
+		'yespo_curl_json',
+		'yespo_auth_log',
+		'yespo_removed_users',
+		'yespo_errors',
+	);
 
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-    $wpdb->query($wpdb->prepare("DROP TABLE IF EXISTS %i",$export_status_log));
+	foreach ( $tables as $table ) {
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i', $prefix . $table ) );
+	}
 
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-    $wpdb->query($wpdb->prepare("DROP TABLE IF EXISTS %i",$order_log));
+	// Order meta of both order storages (the posts and the orders table), in chunks.
+	$order_meta_keys = array(
+		'sent_order_to_yespo',
+		'yespo_order_time',
+		'yespo_customer_removed',
+		'yespo_bad_request',
+		'yespo_change_pending',
+	);
 
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-    $wpdb->query($wpdb->prepare("DROP TABLE IF EXISTS %i",$table_yespo_queue));
+	foreach ( array( $prefix . 'postmeta', $prefix . 'wc_orders_meta' ) as $meta_table ) {
+		if ( yespo_uninstall_table_exists( $meta_table ) ) {
+			yespo_uninstall_delete_order_meta( $meta_table, $order_meta_keys );
+		}
+	}
 
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-    $wpdb->query($wpdb->prepare("DROP TABLE IF EXISTS %i",$table_yespo_queue_items));
+	// Pending and finished jobs of the plugin in the Action Scheduler tables of the site (they hold the retry and migration jobs).
+	yespo_uninstall_action_scheduler( $prefix );
 
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-    $wpdb->query($wpdb->prepare("DROP TABLE IF EXISTS %i",$table_yespo_queue_orders));
+	// Options of the site; the lock of the network step is an option of the main site.
+	$options = array(
+		'yespo_options',
+		'yespo-version',
+		'yespo_db_version',
+		'yespo_site_state',
+		'yespo_send_pause',
+		'yespo_reexport_pending',
+		'yespo_export_lock',
+		'yespo_export_tick',
+		'yespo_export_last_run',
+		'yespo_orders_window_since',
+		'yespo_migration_state',
+		'yespo_migration_lock',
+		'yespo_network_migration_lock',
+	);
 
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-    $wpdb->query($wpdb->prepare("DROP TABLE IF EXISTS %i",$table_yespo_curl_json));
+	foreach ( $options as $option ) {
+		delete_option( $option );
+	}
 
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-    $wpdb->query($wpdb->prepare("DROP TABLE IF EXISTS %i",$table_yespo_auth_log));
+	// Options with a variable part: the attempt counters of the retry jobs and the transients of the plugin.
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	$names = $wpdb->get_col(
+		$wpdb->prepare(
+			"SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s OR option_name LIKE %s OR option_name LIKE %s",
+			$wpdb->esc_like( 'yespo_send_attempt_' ) . '%',
+			$wpdb->esc_like( '_transient_yespo_' ) . '%',
+			$wpdb->esc_like( '_transient_timeout_yespo_' ) . '%'
+		)
+	);
 
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-    $wpdb->query($wpdb->prepare("DROP TABLE IF EXISTS %i",$table_yespo_removed));
+	foreach ( (array) $names as $name ) {
+		delete_option( $name );
+	}
 
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-    $wpdb->query($wpdb->prepare("DROP TABLE IF EXISTS %i",$table_yespo_errors));
+	foreach ( array( 'yespo_export_data_cron', 'yespo_script_cron_event', 'yespo_remove_old_logs' ) as $hook ) {
+		wp_clear_scheduled_hook( $hook );
+	}
 
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-    $wpdb->query(
-        $wpdb->prepare(
-            "DELETE FROM $wpdb->usermeta WHERE meta_key IN (%s, %s)",
-            'yespo_contact_id',
-            'yespo_bad_request'
-        )
-    );
+	// Capabilities that version 1.2.2 added to the roles.
+	$caps = array(
+		'create_plugins',
+		'read_demo',
+		'read_private_demoes',
+		'edit_demo',
+		'edit_demoes',
+		'edit_private_demoes',
+		'edit_published_demoes',
+		'edit_others_demoes',
+		'publish_demoes',
+		'delete_demo',
+		'delete_demoes',
+		'delete_private_demoes',
+		'delete_published_demoes',
+		'delete_others_demoes',
+		'manage_demoes',
+	);
 
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-    $wpdb->query(
-        $wpdb->prepare(
-            "DELETE FROM {$wpdb->postmeta} WHERE meta_key IN (%s, %s, %s, %s) AND post_id IN (
-            SELECT ID FROM {$wpdb->posts} WHERE post_type IN ('shop_order', 'shop_order_placehold')
-        )",
-            'sent_order_to_yespo',
-            'yespo_order_time',
-            'yespo_customer_removed',
-            'yespo_bad_request'
-        )
-    );
+	$roles = wp_roles();
 
-    delete_option('yespo_options');
-    delete_option('yespo-version');
+	foreach ( array_keys( $roles->roles ) as $role ) {
+		foreach ( $caps as $cap ) {
+			if ( isset( $roles->roles[ $role ]['capabilities'][ $cap ] ) ) {
+				$roles->remove_cap( $role, $cap );
+			}
+		}
+	}
 
-    
-    if (wp_next_scheduled('yespo_export_data_cron')) {
-        wp_clear_scheduled_hook('yespo_export_data_cron');
-    }
-	
-	if (wp_next_scheduled('yespo_script_cron_event')) {
-        wp_clear_scheduled_hook('yespo_script_cron_event');
-    }
+	// Log files, the web push service worker (the uploads folder of the site, which differs on a network).
+	$upload_dir = wp_upload_dir( null, false );
 
-    if (wp_next_scheduled('yespo_remove_old_logs')) {
-        wp_clear_scheduled_hook('yespo_remove_old_logs');
-    }
+	if ( ! empty( $upload_dir['basedir'] ) ) {
+		yespo_delete_directory_recursive( trailingslashit( $upload_dir['basedir'] ) . 'yespo-cdp' );
+	}
+}
 
-    delete_directory_recursive(); //remove webtracking log file
+/**
+ * User meta of the plugin. The user tables are shared by the network, so this runs once, after the loop over the sites:
+ * the 1.2.2 keys and the per-site keys "{prefix}yespo_contact" and "{prefix}yespo_change_pending" of every site, also of
+ * sites that no longer exist.
+ *
+ * @global wpdb $wpdb
+ * @return void
+ */
+function yespo_uninstall_users() {
+	global $wpdb;
 
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	$wpdb->query(
+		$wpdb->prepare(
+			"DELETE FROM {$wpdb->usermeta} WHERE meta_key IN (%s, %s, %s)",
+			'yespo_contact_id',
+			'yespo_bad_request',
+			'user_auth_label'
+		)
+	);
+
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	$wpdb->query(
+		$wpdb->prepare(
+			"DELETE FROM {$wpdb->usermeta} WHERE ( meta_key LIKE %s OR meta_key LIKE %s ) AND meta_key REGEXP %s",
+			'%' . $wpdb->esc_like( 'yespo_contact' ),
+			'%' . $wpdb->esc_like( 'yespo_change_pending' ),
+			'^' . preg_quote( $wpdb->base_prefix, '/' ) . '([0-9]+_)?yespo_(contact|change_pending)$'
+		)
+	);
+
+	if ( function_exists( 'wp_cache_supports' ) && wp_cache_supports( 'flush_group' ) ) {
+		wp_cache_flush_group( 'user_meta' );
+	} else {
+		wp_cache_flush();
+	}
+}
+
+/**
+ * Data of the network: the account registry and the update markers (network options), and the tables of sites that were
+ * deleted without the plugin cleaning them (the plugin was not active there, or the site was removed by hand).
+ *
+ * @global wpdb $wpdb
+ * @return void
+ */
+function yespo_uninstall_network() {
+	global $wpdb;
+
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	$keys = $wpdb->get_col(
+		$wpdb->prepare(
+			"SELECT meta_key FROM {$wpdb->sitemeta} WHERE site_id = %d AND ( meta_key LIKE %s OR meta_key IN (%s, %s, %s) )",
+			get_current_network_id(),
+			$wpdb->esc_like( 'yespo_account_' ) . '%',
+			'yespo_network_version',
+			'yespo_network_active_sites',
+			'yespo_network_step_progress'
+		)
+	);
+
+	foreach ( (array) $keys as $key ) {
+		delete_network_option( get_current_network_id(), $key );
+	}
+
+	$names = array(
+		'yespo_contact_log',
+		'yespo_order_log',
+		'yespo_export_status_log',
+		'yespo_queue',
+		'yespo_queue_items',
+		'yespo_queue_orders',
+		'yespo_curl_json',
+		'yespo_auth_log',
+		'yespo_removed_users',
+		'yespo_errors',
+	);
+
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	$tables = $wpdb->get_col( $wpdb->prepare( 'SHOW TABLES LIKE %s', '%' . $wpdb->esc_like( 'yespo_' ) . '%' ) );
+
+	$pattern = '/^' . preg_quote( $wpdb->base_prefix, '/' ) . '([0-9]+)_(' . implode( '|', $names ) . ')$/';
+
+	foreach ( (array) $tables as $table ) {
+		if ( ! preg_match( $pattern, $table, $found ) ) {
+			continue;
+		}
+
+		// A site that exists (also one of another network) keeps its tables, and so does a site whose own tables are still there.
+		if ( get_site( (int) $found[1] ) || yespo_uninstall_table_exists( $wpdb->base_prefix . (int) $found[1] . '_options' ) ) {
+			continue;
+		}
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i', $table ) );
+	}
+}
+
+/**
+ * Delete the jobs of the plugin (hooks "yespo_*") with their log rows from the Action Scheduler tables of a site.
+ * Plain SQL: the tables are those of the site the loop has switched to, whether or not Action Scheduler is loaded.
+ *
+ * @global wpdb $wpdb
+ * @param string $prefix Table prefix of the site.
+ * @return void
+ */
+function yespo_uninstall_action_scheduler( $prefix ) {
+	global $wpdb;
+
+	$actions = $prefix . 'actionscheduler_actions';
+
+	if ( ! yespo_uninstall_table_exists( $actions ) ) {
+		return;
+	}
+
+	$hook = $wpdb->esc_like( 'yespo_' ) . '%';
+
+	if ( yespo_uninstall_table_exists( $prefix . 'actionscheduler_logs' ) ) {
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$wpdb->query( $wpdb->prepare( 'DELETE l FROM %i l INNER JOIN %i a ON a.action_id = l.action_id WHERE a.hook LIKE %s', $prefix . 'actionscheduler_logs', $actions, $hook ) );
+	}
+
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	$wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE hook LIKE %s', $actions, $hook ) );
+
+	// The group of the plugin goes when no job uses it any more.
+	if ( yespo_uninstall_table_exists( $prefix . 'actionscheduler_groups' ) ) {
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE slug = %s AND group_id NOT IN ( SELECT group_id FROM %i )', $prefix . 'actionscheduler_groups', 'yespo', $actions ) );
+	}
+}
+
+/**
+ * Delete order meta rows by key from one meta table, in chunks (a shop can have millions of rows).
+ *
+ * @global wpdb $wpdb
+ * @param string   $table Meta table.
+ * @param string[] $keys  Meta keys.
+ * @return void
+ */
+function yespo_uninstall_delete_order_meta( $table, $keys ) {
+	global $wpdb;
+
+	$list = implode( ', ', array_fill( 0, count( $keys ), '%s' ) );
+
+	do {
+		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table is built from the site prefix, the keys use fixed %s placeholders
+		$deleted = $wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE meta_key IN ({$list}) LIMIT 5000", $keys ) );
+	} while ( is_int( $deleted ) && $deleted >= 5000 );
+}
+
+/**
+ * @global wpdb $wpdb
+ * @param string $table Table name with the prefix.
+ * @return bool
+ */
+function yespo_uninstall_table_exists( $table ) {
+	global $wpdb;
+
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	return $table === $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) );
+}
+
+/**
+ * Delete a folder with its content (a link is removed, not followed).
+ *
+ * @param string $dir Folder.
+ * @return void
+ */
+function yespo_delete_directory_recursive( $dir ) {
+	if ( is_link( $dir ) ) {
+		@unlink( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions
+		return;
+	}
+
+	if ( ! is_dir( $dir ) ) {
+		return;
+	}
+
+	$entries = @scandir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions
+
+	// An unreadable folder is left as it is.
+	if ( false === $entries ) {
+		return;
+	}
+
+	foreach ( array_diff( $entries, array( '.', '..' ) ) as $item ) {
+		$path = $dir . DIRECTORY_SEPARATOR . $item;
+
+		if ( is_dir( $path ) && ! is_link( $path ) ) {
+			yespo_delete_directory_recursive( $path );
+		} else {
+			@unlink( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions
+		}
+	}
+
+	@rmdir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors, WordPress.WP.AlternativeFunctions
 }
 
 yespo_uninstall_multisite();
-
-
-function delete_directory_recursive( $dir = '' ) {
-    if ( empty( $dir ) ) {
-        $dir = ABSPATH . 'wp-content/uploads/yespo-cdp/';
-    }
-
-    if ( ! file_exists( $dir ) ) {
-        return;
-    }
-
-    if ( ! is_dir( $dir ) ) {
-        return;
-    }
-
-    $items = array_diff( scandir( $dir ), [ '.', '..' ] );
-
-    foreach ( $items as $item ) {
-        $path = $dir . DIRECTORY_SEPARATOR . $item;
-        if ( is_dir( $path ) ) {
-            delete_directory_recursive( $path );
-        } else {
-            unlink( $path );
-        }
-    }
-
-    rmdir( $dir );
-}

@@ -236,6 +236,7 @@ If you've tried these steps and are still having trouble, please contact our Yes
 * Fixed: web tracking identifies a logged-in customer from the browser, once per session, instead of the login and profile-save hooks. A customer who registers in My account is identified, and an administrator editing a profile is no longer linked to the administrator's browser.
 * Fixed: no Yespo requests on admin page loads.
 * Fixed: uninstall removes the plugin data on every site of a network.
+* Verified compatibility with WordPress 7.2.
 
 = 1.2.2 (2026-09-25) = 
 * Improved plugin security and verified compatibility with WordPress 7.1.

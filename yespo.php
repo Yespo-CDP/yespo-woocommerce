@@ -18,7 +18,6 @@
  * Requires at least: 6.5.5
  * Requires Plugins: woocommerce
  * WC requires at least: 8.2
- * WC tested up to: 11.3
  */
 
 // If this file is called directly, abort.

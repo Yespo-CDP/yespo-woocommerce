@@ -448,14 +448,14 @@ class Yespo_Migration
 		list( $table ) = Yespo_Marks::get_meta_tables( Yespo_Send_Queue::TYPE_ORDER, 0 )[0];
 
 		if ( self::table_exists( $table ) ) {
-			// phpcs:ignore WordPress.DB
+			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table comes from get_meta_tables(), values are prepared
 			$found = $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM {$table} WHERE meta_key = %s AND meta_value = %s LIMIT 1", Yespo_Marks::ORDER_KEY, self::LEGACY_MARK ) );
 
 			if ( null !== $found ) {
 				return true;
 			}
 
-			// phpcs:ignore WordPress.DB
+			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table comes from get_meta_tables(), values are prepared
 			$found = $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM {$table} WHERE meta_key = %s LIMIT 1", Yespo_Errors::BAD_REQUEST ) );
 
 			if ( null !== $found ) {
@@ -527,7 +527,7 @@ class Yespo_Migration
 		$ids  = array_map( 'intval', $ids );
 		$list = implode( ',', $ids );
 
-		// phpcs:ignore WordPress.DB
+		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- names are built from the site prefix, ids are cast to int
 		$copied = $wpdb->query( "INSERT INTO {$prefix}wc_orders_meta (order_id, meta_key, meta_value) SELECT pm.post_id, pm.meta_key, pm.meta_value FROM {$prefix}postmeta pm INNER JOIN {$prefix}wc_orders o ON o.id = pm.post_id WHERE pm.meta_id IN ({$list}) AND NOT EXISTS (SELECT 1 FROM {$prefix}wc_orders_meta x WHERE x.order_id = pm.post_id AND x.meta_key = pm.meta_key)" );
 
 		if ( false === $copied ) {
@@ -576,7 +576,7 @@ class Yespo_Migration
 
 		list( $table, $column ) = Yespo_Marks::get_meta_tables( Yespo_Send_Queue::TYPE_ORDER, 0 )[0];
 
-		// phpcs:ignore WordPress.DB
+		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table and column come from get_meta_tables(), values are prepared
 		$ids = $wpdb->get_col( $wpdb->prepare( "SELECT {$column} FROM {$table} WHERE meta_key = %s AND meta_value = %s AND {$column} > %d ORDER BY {$column} ASC LIMIT %d", Yespo_Marks::ORDER_KEY, self::LEGACY_MARK, (int) $state['cursor'], $size ) );
 
 		if ( ! is_array( $ids ) || '' !== $wpdb->last_error ) {
@@ -594,7 +594,7 @@ class Yespo_Migration
 		if ( ! $changed ) {
 			$list = implode( ',', $ids );
 
-			// phpcs:ignore WordPress.DB
+			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- ids are cast to int, table and column come from get_meta_tables()
 			$rejected = $wpdb->get_col( $wpdb->prepare( "SELECT DISTINCT {$column} FROM {$table} WHERE meta_key = %s AND {$column} IN ({$list})", Yespo_Errors::BAD_REQUEST ) );
 
 			if ( ! is_array( $rejected ) || '' !== $wpdb->last_error ) {
@@ -650,7 +650,7 @@ class Yespo_Migration
 				continue;
 			}
 
-			// phpcs:ignore WordPress.DB
+			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table is built from the site prefix, values are prepared
 			$deleted = $wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE meta_key = %s LIMIT %d", Yespo_Errors::BAD_REQUEST, $size ) );
 
 			if ( false === $deleted ) {
@@ -928,18 +928,18 @@ class Yespo_Migration
 		$now    = time();
 		$expiry = (string) ( $now + self::LOCK_TTL );
 
-		// phpcs:ignore WordPress.DB
+		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table is the options table of the site or of the main site, values are prepared
 		$added = $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$table} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", $name, $expiry ) );
 
 		if ( 1 !== $added ) {
-			// phpcs:ignore WordPress.DB
+			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table is the options table of the site or of the main site, values are prepared
 			$current = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$table} WHERE option_name = %s", $name ) );
 
 			if ( null === $current || (int) $current >= $now ) {
 				return false;
 			}
 
-			// phpcs:ignore WordPress.DB
+			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table is the options table of the site or of the main site, values are prepared
 			$taken = $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET option_value = %s WHERE option_name = %s AND option_value = %s", $expiry, $name, $current ) );
 
 			if ( 1 !== $taken ) {
@@ -968,7 +968,7 @@ class Yespo_Migration
 
 		$table = self::get_lock_table( $network );
 
-		// phpcs:ignore WordPress.DB
+		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table is the options table of the site or of the main site, values are prepared
 		$wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE option_name = %s AND option_value = %s", $name, self::$locks[ $name ] ) );
 
 		unset( self::$locks[ $name ] );

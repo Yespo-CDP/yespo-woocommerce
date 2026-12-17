@@ -164,6 +164,7 @@ class Yespo_Web_Push
 		$file_path = $dir_path . '/' . self::SERVICE_WORKER_NAME;
 
 		if (!is_dir($dir_path)) {
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir -- keeps the folder mode 0755, wp_mkdir_p() would copy the parent's mode
 			if (!mkdir($dir_path, 0755, true)) {
 				return false;
 			}

@@ -12,6 +12,10 @@
 
 namespace Yespo\Cli;
 
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
 use Yespo\Engine\Base;
 
 if ( \defined( 'WP_CLI' ) && WP_CLI ) {

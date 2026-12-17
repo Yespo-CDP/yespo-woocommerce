@@ -187,7 +187,7 @@ class Yespo_Change_Flags
 		foreach ( array( Yespo_Send_Queue::TYPE_CONTACT, Yespo_Send_Queue::TYPE_ORDER ) as $type ) {
 			$tables = Yespo_Marks::get_meta_tables( $type, 0 );
 
-			// phpcs:ignore WordPress.DB
+			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table comes from get_meta_tables(), the value is prepared
 			$found = $wpdb->get_var( $wpdb->prepare( "SELECT EXISTS (SELECT 1 FROM {$tables[0][0]} WHERE meta_key = %s)", self::get_key( $type ) ) );
 
 			if ( '1' === (string) $found ) {
@@ -479,9 +479,9 @@ class Yespo_Change_Flags
 			$marked        = "({$marked} OR pm.post_id IS NOT NULL)";
 		}
 
-		// phpcs:ignore WordPress.DB
+		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- names are built from the site prefix and get_order_sql(), values are prepared
 		$updated = $wpdb->query( $wpdb->prepare( "UPDATE {$meta} f JOIN {$order['from']} ON f.{$column} = {$order['id']} {$joins} SET f.meta_value = %s WHERE f.meta_key = %s AND {$order['eligible']} AND {$order['modified']} > %s AND {$marked}", array_merge( $join_values, array( $now, self::KEY, $since ) ) ) );
-		// phpcs:ignore WordPress.DB
+		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- names are built from the site prefix and get_order_sql(), values are prepared
 		$inserted = $wpdb->query( $wpdb->prepare( "INSERT INTO {$meta} ({$column}, meta_key, meta_value) SELECT DISTINCT {$order['id']}, %s, %s FROM {$order['from']} {$joins} WHERE {$order['eligible']} AND {$order['modified']} > %s AND {$marked} AND NOT EXISTS (SELECT 1 FROM {$meta} f WHERE f.{$column} = {$order['id']} AND f.meta_key = %s)", array_merge( array( self::KEY, $now ), $join_values, array( $since, self::KEY ) ) ) );
 
 		if ( false === $updated || false === $inserted ) {
@@ -497,9 +497,9 @@ class Yespo_Change_Flags
 				? "{$prefix}posts x ON x.ID = a.{$column} AND x.post_type IN ('shop_order', 'shop_order_placehold')"
 				: "{$prefix}wc_orders x ON x.id = a.{$column} AND x.type = 'shop_order'";
 
-			// phpcs:ignore WordPress.DB
+			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- names are built from the site prefix, values are prepared
 			$updated = $wpdb->query( $wpdb->prepare( "UPDATE {$other} g JOIN {$meta} a ON a.{$column} = g.{$other_column} AND a.meta_key = %s AND a.meta_value = %s SET g.meta_value = a.meta_value WHERE g.meta_key = %s", self::KEY, $now, self::KEY ) );
-			// phpcs:ignore WordPress.DB
+			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- names are built from the site prefix, values are prepared
 			$inserted = $wpdb->query( $wpdb->prepare( "INSERT INTO {$other} ({$other_column}, meta_key, meta_value) SELECT DISTINCT a.{$column}, %s, %s FROM {$meta} a JOIN {$exists} WHERE a.meta_key = %s AND a.meta_value = %s AND NOT EXISTS (SELECT 1 FROM {$other} g WHERE g.{$other_column} = a.{$column} AND g.meta_key = %s)", self::KEY, $now, self::KEY, $now, self::KEY ) );
 
 			if ( false === $updated || false === $inserted ) {

@@ -608,7 +608,8 @@ This project uses **Git Flow** workflow:
 **Release:**
 - The version is updated in `yespo.php` (the `Version` header and `YESPO_VERSION`)
 - A pull request from `develop` to `main` is merged
-- `readme.txt` for WordPress.org (`Stable tag`, `Tested up to`, changelog) is not stored in this repository; it is updated and published to WordPress.org together with the plugin package
+- `readme.txt` (WordPress.org) is in the repository root; the release updates its `Stable tag`, `Tested up to` and changelog
+- The package is published to WordPress.org (`trunk` and a version tag in SVN)
 - Git tags are not used
 
 ### 🚀 Quick Start
@@ -618,7 +619,7 @@ This project uses **Git Flow** workflow:
 Before you begin, you'll need the following:
 
 * Wordpress: version 6.5.5 Download it if you haven't already.  
-* WooCommerce: version 8.2 or newer (the header of yespo.php says WC requires at least: 8.2 and WC tested up to: 11.3)  
+* WooCommerce: version 8.2 or newer (the header of yespo.php says WC requires at least: 8.2)  
 * Setup test store with PHP 7.4  
 * Download and install Yespo CDP plugin from Wordpress repository to your test store
 

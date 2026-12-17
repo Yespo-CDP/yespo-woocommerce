@@ -33,14 +33,18 @@ class Yespo_Logging_Data
 		global $wpdb;
 		$table_name_contact_id = esc_sql($this->get_table_name());
 
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- own log table, the name is built from the site prefix
 		$column_exists_contact_id = $wpdb->get_results("SHOW COLUMNS FROM $table_name_contact_id LIKE 'contact_id'");
 		if (!empty($column_exists_contact_id)) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- drops a column of the plugin's own log table (migration of an old layout)
 			$wpdb->query("ALTER TABLE $table_name_contact_id  DROP COLUMN contact_id");
 		}
 
 		$table_name_yespo_queue_items = esc_sql($wpdb->prefix . 'yespo_queue_items');
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- own queue table, the name is built from the site prefix
 		$column_exists_yespo_queue_items = $wpdb->get_results("SHOW COLUMNS FROM $table_name_yespo_queue_items LIKE 'yespo_id'");
 		if (!empty($column_exists_yespo_queue_items)) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- drops a column of the plugin's own queue table (migration of an old layout)
 			$wpdb->query("ALTER TABLE $table_name_yespo_queue_items  DROP COLUMN yespo_id");
 		}
 

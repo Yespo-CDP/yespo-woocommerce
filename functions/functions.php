@@ -890,6 +890,7 @@ function yespo_export_data_cron_function(){
 	if (!\Yespo\Integrations\Esputnik\Yespo_Site_State::gate('export cron')) {
 		return;
 	}
+	// phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged -- the cron run keeps a time budget of its own
 	set_time_limit(60);
 	// The moment the time limit of this run ends at: the sends that follow stop before it (set_time_limit() counts from now).
 	$limit_ends = microtime(true) + 60;

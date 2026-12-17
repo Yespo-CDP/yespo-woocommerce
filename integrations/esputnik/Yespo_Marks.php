@@ -400,7 +400,7 @@ class Yespo_Marks
 		foreach ( array_chunk( self::clean_ids( $ids ), self::CHUNK_SIZE ) as $chunk ) {
 			$list = implode( ',', $chunk );
 
-			// phpcs:ignore WordPress.DB
+			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- ids are cleaned to int, table and column come from get_meta_tables()
 			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT {$column} AS id, meta_value FROM {$table} WHERE meta_key = %s AND {$column} IN ({$list})", $meta_key ), ARRAY_A );
 
 			foreach ( (array) $rows as $row ) {
@@ -446,13 +446,13 @@ class Yespo_Marks
 						$values[] = (string) $id_values[ $id ];
 					}
 
-					// phpcs:ignore WordPress.DB
+					// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table and column come from get_meta_tables(), the pairs are fixed placeholders
 					$deleted = $wpdb->query( $wpdb->prepare( "DELETE FROM {$target[0]} WHERE meta_key = %s AND ({$target[1]}, meta_value) IN (" . implode( ', ', $pairs ) . ')', $values ) );
 				} else {
 					// The other storage follows the authoritative one whatever value it holds: every item whose row is gone there.
 					$list = implode( ',', $chunk );
 
-					// phpcs:ignore WordPress.DB
+					// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- ids are cleaned to int, table and column come from get_meta_tables()
 					$deleted = $wpdb->query( $wpdb->prepare( "DELETE t FROM {$target[0]} t WHERE t.meta_key = %s AND t.{$target[1]} IN ({$list}) AND NOT EXISTS (SELECT 1 FROM {$targets[0][0]} a WHERE a.{$targets[0][1]} = t.{$target[1]} AND a.meta_key = %s)", $meta_key, $meta_key ) );
 				}
 
@@ -493,7 +493,7 @@ class Yespo_Marks
 
 		foreach ( self::get_meta_tables( $type, $blog_id ) as $index => $target ) {
 			if ( 0 === $index ) {
-				// phpcs:ignore WordPress.DB
+				// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table and column come from get_meta_tables(), values are prepared
 				$rows    = $wpdb->query( $wpdb->prepare( "UPDATE {$target[0]} SET meta_value = %s WHERE meta_key = %s AND {$target[1]} = %d AND meta_value = %s", $new, $meta_key, $id, $old ) );
 				$changed = ( false !== $rows && $rows > 0 );
 
@@ -505,7 +505,7 @@ class Yespo_Marks
 			}
 
 			// The authoritative row changed, so the other storage follows it whatever value it holds.
-			// phpcs:ignore WordPress.DB
+			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table and column come from get_meta_tables(), values are prepared
 			$wpdb->query( $wpdb->prepare( "UPDATE {$target[0]} SET meta_value = %s WHERE meta_key = %s AND {$target[1]} = %d", $new, $meta_key, $id ) );
 		}
 
@@ -539,18 +539,21 @@ class Yespo_Marks
 		if ( $skip_legacy_order_mark && Yespo_Send_Queue::TYPE_ORDER === $type ) {
 			// An order with the old mark "true" and no valid mark waits for the conversion of its mark. Version 1.2.2 wrote "true"
 			// to the post meta of the placeholder post of an order even when the orders table is the authoritative storage.
+			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table and column come from get_meta_tables(), the value is prepared
 			$legacy = $wpdb->prepare( "EXISTS (SELECT 1 FROM {$table} m WHERE m.{$column} = f.{$column} AND m.meta_key = %s AND m.meta_value = 'true')", self::ORDER_KEY );
 
 			if ( self::get_order_storage()['hpos'] ) {
+				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table and column come from get_meta_tables(), the value is prepared
 				$legacy = "({$legacy} OR " . $wpdb->prepare( "EXISTS (SELECT 1 FROM {$wpdb->get_blog_prefix()}postmeta pm WHERE pm.post_id = f.{$column} AND pm.meta_key = %s AND pm.meta_value = 'true')", self::ORDER_KEY ) . ')';
 			}
 
+			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table and column come from get_meta_tables(), values are prepared
 			$valid = $wpdb->prepare( "EXISTS (SELECT 1 FROM {$table} v WHERE v.{$column} = f.{$column} AND v.meta_key = %s AND v.meta_value = %s)", self::ORDER_KEY, self::get_org_id() );
 
 			$skip = " AND NOT ({$legacy} AND NOT {$valid})";
 		}
 
-		// phpcs:ignore WordPress.DB
+		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table and column come from get_meta_tables(), the extra condition is built from prepared parts
 		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT f.{$column} AS id, f.meta_value FROM {$table} f WHERE f.meta_key = %s AND CAST(f.meta_value AS UNSIGNED) <= %d{$skip} ORDER BY CAST(f.meta_value AS UNSIGNED) ASC, f.{$column} ASC LIMIT %d", $meta_key, $max_value, $limit ), ARRAY_A );
 
 		$result = array();
@@ -593,7 +596,7 @@ class Yespo_Marks
 		foreach ( array_chunk( $ids, self::CHUNK_SIZE ) as $chunk ) {
 			$list = implode( ',', $chunk );
 
-			// phpcs:ignore WordPress.DB
+			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- ids are cleaned to int, table and column come from get_meta_tables()
 			$found = $wpdb->get_col( $wpdb->prepare( "SELECT DISTINCT {$column} FROM {$table} WHERE meta_key = %s AND meta_value = %s AND {$column} IN ({$list})", $meta_key, $org_id ) );
 
 			foreach ( (array) $found as $id ) {
@@ -911,7 +914,7 @@ class Yespo_Marks
 		global $wpdb;
 
 		foreach ( array_chunk( $ids, self::CHUNK_SIZE ) as $chunk ) {
-			// phpcs:ignore WordPress.DB
+			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- names are built by the callers from the site prefix, ids are cleaned to int
 			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT {$pk_col} AS pk, {$id_col} AS owner FROM {$table} WHERE meta_key = %s AND {$id_col} IN (" . implode( ',', $chunk ) . ')', $meta_key ), ARRAY_A );
 
 			// A database error must not look like "no rows": every id would get a second row.
@@ -928,7 +931,7 @@ class Yespo_Marks
 			}
 
 			if ( $overwrite && ! empty( $pks ) ) {
-				// phpcs:ignore WordPress.DB
+				// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- names are built by the callers from the site prefix, primary keys are cast to int
 				if ( false === $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET meta_value = %s WHERE {$pk_col} IN (" . implode( ',', $pks ) . ')', $meta_value ) ) ) {
 					return false;
 				}
@@ -940,7 +943,7 @@ class Yespo_Marks
 				continue;
 			}
 
-			// phpcs:ignore WordPress.DB
+			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the owner query is built by the callers from the site prefix, ids are cleaned to int
 			$owners = $wpdb->get_col( str_replace( '%LIST%', implode( ',', $missing ), $owner_query ) );
 
 			if ( ! is_array( $owners ) || ! empty( $wpdb->last_error ) ) {
@@ -957,7 +960,7 @@ class Yespo_Marks
 				$values[] = $wpdb->prepare( '(%d, %s, %s)', $owner, $meta_key, $meta_value );
 			}
 
-			// phpcs:ignore WordPress.DB
+			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- names are built by the callers from the site prefix, each row is prepared
 			if ( false === $wpdb->query( "INSERT INTO {$table} ({$id_col}, meta_key, meta_value) VALUES " . implode( ', ', $values ) ) ) {
 				return false;
 			}

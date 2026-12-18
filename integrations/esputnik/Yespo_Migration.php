@@ -28,7 +28,7 @@ use Yespo\Integrations\Webtracking\Yespo_Logger;
 class Yespo_Migration
 {
 	// Version of the data layout the migration produces; the stored version of a site is compared with it.
-	const DATA_VERSION = '1.3.0';
+	const DATA_VERSION = '1.3.1';
 
 	// Site option: data version of the site. Network option (sitemeta): data version of the network.
 	const DB_VERSION_OPTION      = 'yespo_db_version';

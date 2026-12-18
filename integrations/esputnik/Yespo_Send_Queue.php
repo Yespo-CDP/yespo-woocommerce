@@ -223,9 +223,11 @@ class Yespo_Send_Queue
 	 * @param bool   $log_temporary The caller is a job or an export batch: write a temporary error to the remote log now.
 	 * @param bool   $keep_failure  The caller queues a job for a temporary error: keep the failure for that job's log. Calls
 	 *                              without a job pass false and write nothing to the remote log.
+	 * @param bool   $remote_log    Write a final non-2xx answer (not 401, not 409) to the remote log. A caller that writes its own
+	 *                              entry passes false.
 	 * @return void
 	 */
-	public function after_request( $result, $type, $offset, $log_temporary, $keep_failure = false ) {
+	public function after_request( $result, $type, $offset, $log_temporary, $keep_failure = false, $remote_log = true ) {
 		if ( self::is_temporary( $result ) ) {
 			$this->register_failure( $result );
 			$failure = $this->describe_failure( $result, $type, $offset );
@@ -249,6 +251,10 @@ class Yespo_Send_Queue
 
 		// 409 is a repeated single contact, counted as sent: not an error for the log.
 		if ( 409 === (int) $result['code'] ) {
+			return;
+		}
+
+		if ( ! $remote_log ) {
 			return;
 		}
 

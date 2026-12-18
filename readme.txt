@@ -3,7 +3,7 @@ Contributors: yespo
 Tags: marketing automation, personalization, customer segmentation, omnichannel, CDP
 Requires at least: 6.5.5
 Tested up to: 7.2
-Stable tag: 1.3.0
+Stable tag: 1.3.1
 Requires PHP: 7.4
 WC requires at least: 8.2
 License: GPLv2 or later
@@ -223,7 +223,8 @@ If you've tried these steps and are still having trouble, please contact our Yes
 
 == Changelog ==
 
-= 1.3.0 =
+= 1.3.1 =
+* Added deletion of orders in Yespo: an order that is permanently deleted in WooCommerce is also deleted from Yespo, and a deletion Yespo cannot take now is retried later.
 * Added WordPress Multisite support: activate the plugin on each site of the network; every site connects to its own Yespo account and sends only its own data. Network Activate is not supported and is refused with a message.
 * Updating from 1.2.2: every site converts its data on its first load, without an admin visit, and a full contacts export runs once after the update. If 1.2.2 was network-activated, the super admin sees a notice that lists the sites to activate one by one.
 * Added support for WooCommerce High-Performance Order Storage (HPOS).
@@ -291,6 +292,11 @@ If you've tried these steps and are still having trouble, please contact our Yes
 = 1.0.0 =
 
 * Initial version
+
+== Upgrade Notice ==
+
+= 1.3.1 =
+Adds order deletion and WordPress Multisite support. After the update the plugin runs a short data update; exports resume automatically.
 
 == Screenshots ==
 

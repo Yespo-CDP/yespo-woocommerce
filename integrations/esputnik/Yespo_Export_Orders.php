@@ -326,10 +326,10 @@ class Yespo_Export_Orders
 
 	public function get_total_orders(){
 		global $wpdb;
-		$order_sql = Yespo_Marks::get_order_sql();
+		$query = Yespo_Marks::order_query('SELECT COUNT(*) FROM {from} WHERE {eligible}');
 
-		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- SQL pieces come from get_order_sql() (prefix-built names)
-		return $wpdb->get_var("SELECT COUNT(*) FROM {$order_sql['from']} WHERE {$order_sql['eligible']}");
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- placeholders and values are built together from fixed pieces
+		return $wpdb->get_var($wpdb->prepare($query['sql'], $query['args']));
 	}
 
 	/**
@@ -340,10 +340,11 @@ class Yespo_Export_Orders
 	 */
 	public function count_unexported(){
 		global $wpdb;
-		$order_sql = Yespo_Marks::get_order_sql();
+		$where = $this->get_export_where(true);
+		$query = Yespo_Marks::order_query('SELECT COUNT({id}) FROM {from_unmarked} WHERE ' . $where['template'], $where['args']);
 
-		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- SQL pieces come from get_order_sql(), the condition is prepared by get_export_where()
-		return (int) $wpdb->get_var("SELECT COUNT({$order_sql['id']}) FROM {$order_sql['from_unmarked']} WHERE " . $this->get_export_where($order_sql, true));
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- placeholders and values are built together from fixed pieces
+		return (int) $wpdb->get_var($wpdb->prepare($query['sql'], $query['args']));
 	}
 
 	/**
@@ -351,23 +352,19 @@ class Yespo_Export_Orders
 	 * (a customer, an email or a phone), without a valid mark, created before the selection period and, with the cursor,
 	 * after the last exported order.
 	 *
-	 * @param array $order_sql    Result of Yespo_Marks::get_order_sql().
-	 * @param bool  $with_cursor  Only the orders after the cursor.
-	 * @return string Escaped condition.
+	 * @param bool $with_cursor Only the orders after the cursor.
+	 * @return array array( 'template' => condition with {pieces} and placeholders, 'args' => values ), for Yespo_Marks::order_query().
 	 */
-	private function get_export_where($order_sql, $with_cursor){
-		global $wpdb;
-
-		$where = "{$order_sql['eligible']} AND {$order_sql['reachable']} AND {$order_sql['unmarked']} AND {$order_sql['created']} < %s";
+	private function get_export_where($with_cursor){
+		$template = '{eligible} AND {reachable} AND {unmarked} AND {created} < %s';
 		$args = array(gmdate('Y-m-d H:i:s', time() - absint($this->period_selection)));
 
 		if ($with_cursor) {
-			$where .= " AND {$order_sql['id']} > %d";
+			$template .= ' AND {id} > %d';
 			$args[] = absint($this->id_more_then);
 		}
 
-		// phpcs:ignore WordPress.DB
-		return $wpdb->prepare($where, $args);
+		return array('template' => $template, 'args' => $args);
 	}
 
 	/**
@@ -392,10 +389,11 @@ class Yespo_Export_Orders
 	public function get_bulk_export_orders(){
 		global $wpdb;
 		$number_for_export = absint($this->number_for_export);
-		$order_sql = Yespo_Marks::get_order_sql();
+		$where = $this->get_export_where(true);
+		$query = Yespo_Marks::order_query('SELECT {id} AS ID FROM {from_unmarked} WHERE ' . $where['template'] . ' ORDER BY {id} ASC LIMIT %d', array_merge($where['args'], array($number_for_export)));
 
-		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- SQL pieces come from get_order_sql(), the condition is prepared by get_export_where()
-		return $wpdb->get_results($wpdb->prepare("SELECT {$order_sql['id']} AS ID FROM {$order_sql['from_unmarked']} WHERE " . $this->get_export_where($order_sql, true) . " ORDER BY {$order_sql['id']} ASC LIMIT %d", $number_for_export), OBJECT);
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- placeholders and values are built together from fixed pieces
+		return $wpdb->get_results($wpdb->prepare($query['sql'], $query['args']), OBJECT);
 	}
 
 	public function is_email_in_removed_users($email) {
@@ -497,8 +495,7 @@ class Yespo_Export_Orders
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- cleanup of the plugin's own log table
 		return $wpdb->query(
-			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table is the plugin's own log table
-			"DELETE FROM {$table_yespo_curl_json} WHERE created_at < NOW() - INTERVAL 30 DAY"
+			$wpdb->prepare('DELETE FROM %i WHERE created_at < NOW() - INTERVAL 30 DAY', $table_yespo_curl_json)
 		);
 	}
 
@@ -513,10 +510,11 @@ class Yespo_Export_Orders
 
 		if (!class_exists('WooCommerce')) return false;
 
-		$order_sql = Yespo_Marks::get_order_sql();
+		$where = $this->get_export_where(false);
+		$query = Yespo_Marks::order_query('SELECT {id} FROM {from_unmarked} WHERE ' . $where['template'] . ' LIMIT 1', $where['args']);
 
-		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- SQL pieces come from get_order_sql(), the condition is prepared by get_export_where()
-		return $wpdb->get_var("SELECT {$order_sql['id']} FROM {$order_sql['from_unmarked']} WHERE " . $this->get_export_where($order_sql, false) . " LIMIT 1") !== null;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- placeholders and values are built together from fixed pieces
+		return $wpdb->get_var($wpdb->prepare($query['sql'], $query['args'])) !== null;
 	}
 
 	/**
@@ -544,13 +542,16 @@ class Yespo_Export_Orders
 	private function save_pass($id, $exported_done, $exported, $status, $code){
 		global $wpdb;
 		$table_name = esc_sql($this->table_name);
-		$code_sql = null === $code ? 'NULL' : '%s';
-		$args = array($table_name, intval($exported_done), intval($exported));
-		if (null !== $code) $args[] = sanitize_text_field($code);
-		array_push($args, sanitize_text_field($status), gmdate('Y-m-d H:i:s', time()), intval($id), 'reset');
+		$updated_at = gmdate('Y-m-d H:i:s', time());
 
-		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table name is escaped, the only other piece is a fixed NULL or %s
-		return $wpdb->query($wpdb->prepare("UPDATE %i SET exported = IF(status = 'active', %d, %d), code = IF(status = 'active', {$code_sql}, code), status = IF(status = 'active', %s, status), updated_at = %s WHERE id = %d AND (code IS NULL OR code <> %s)", $args));
+		// A null code is stored as NULL: the same statement with a fixed NULL in place of the placeholder.
+		if (null === $code) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			return $wpdb->query($wpdb->prepare("UPDATE %i SET exported = IF(status = 'active', %d, %d), code = IF(status = 'active', NULL, code), status = IF(status = 'active', %s, status), updated_at = %s WHERE id = %d AND (code IS NULL OR code <> %s)", $table_name, intval($exported_done), intval($exported), sanitize_text_field($status), $updated_at, intval($id), 'reset'));
+		}
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		return $wpdb->query($wpdb->prepare("UPDATE %i SET exported = IF(status = 'active', %d, %d), code = IF(status = 'active', %s, code), status = IF(status = 'active', %s, status), updated_at = %s WHERE id = %d AND (code IS NULL OR code <> %s)", $table_name, intval($exported_done), intval($exported), sanitize_text_field($code), sanitize_text_field($status), $updated_at, intval($id), 'reset'));
 	}
 
 	/**
@@ -648,20 +649,19 @@ class Yespo_Export_Orders
 	 */
 	private function get_window_orders($cursor){
 		global $wpdb;
-		$order_sql = Yespo_Marks::get_order_sql();
-
-		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- SQL pieces come from get_order_sql() (prefix-built names), values are prepared
-		$orders = $wpdb->get_results(
-			$wpdb->prepare(
-				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- SQL pieces come from get_order_sql() (prefix-built names), values are prepared
-				"SELECT {$order_sql['id']} AS ID, {$order_sql['modified']} AS modified FROM {$order_sql['from']} WHERE {$order_sql['eligible']} AND {$order_sql['reachable']} AND ({$order_sql['modified']} > %s OR ({$order_sql['modified']} = %s AND {$order_sql['id']} > %d)) AND {$order_sql['modified']} <= %s ORDER BY {$order_sql['modified']} ASC, {$order_sql['id']} ASC LIMIT %d",
+		$query = Yespo_Marks::order_query(
+			'SELECT {id} AS ID, {modified} AS modified FROM {from} WHERE {eligible} AND {reachable} AND ({modified} > %s OR ({modified} = %s AND {id} > %d)) AND {modified} <= %s ORDER BY {modified} ASC, {id} ASC LIMIT %d',
+			array(
 				$cursor['modified'],
 				$cursor['modified'],
 				$cursor['id'],
 				gmdate('Y-m-d H:i:s', time() - self::WINDOW_DELAY),
-				self::WINDOW_BATCH
+				self::WINDOW_BATCH,
 			)
 		);
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- placeholders and values are built together from fixed pieces
+		$orders = $wpdb->get_results($wpdb->prepare($query['sql'], $query['args']));
 
 		return is_array($orders) ? $orders : array();
 	}

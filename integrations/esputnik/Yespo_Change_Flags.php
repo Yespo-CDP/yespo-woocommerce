@@ -187,8 +187,8 @@ class Yespo_Change_Flags
 		foreach ( array( Yespo_Send_Queue::TYPE_CONTACT, Yespo_Send_Queue::TYPE_ORDER ) as $type ) {
 			$tables = Yespo_Marks::get_meta_tables( $type, 0 );
 
-			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table comes from get_meta_tables(), the value is prepared
-			$found = $wpdb->get_var( $wpdb->prepare( "SELECT EXISTS (SELECT 1 FROM {$tables[0][0]} WHERE meta_key = %s)", self::get_key( $type ) ) );
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$found = $wpdb->get_var( $wpdb->prepare( 'SELECT EXISTS (SELECT 1 FROM %i WHERE meta_key = %s)', $tables[0][0], self::get_key( $type ) ) );
 
 			if ( '1' === (string) $found ) {
 				return true;
@@ -460,7 +460,6 @@ class Yespo_Change_Flags
 	private static function flag_changed_orders( $org_id, $since, $now ) {
 		global $wpdb;
 
-		$order  = Yespo_Marks::get_order_sql();
 		$tables = Yespo_Marks::get_meta_tables( Yespo_Send_Queue::TYPE_ORDER, 0 );
 		$prefix = $wpdb->get_blog_prefix();
 
@@ -468,21 +467,33 @@ class Yespo_Change_Flags
 
 		// Parent shop orders with a valid mark (or the old mark "true") modified after the moment, in the authoritative storage.
 		// Version 1.2.2 wrote "true" to the post meta of the placeholder post of an order even when the orders table is the
-		// authoritative storage, so that place counts too.
-		$joins       = "LEFT JOIN {$meta} m ON m.{$column} = {$order['id']} AND m.meta_key = %s AND m.meta_value IN (%s, 'true')";
-		$join_values = array( Yespo_Marks::ORDER_KEY, $org_id );
-		$marked      = "m.{$column} IS NOT NULL";
+		// authoritative storage, so that place counts too. The statements are put together from fixed pieces: every name and
+		// value goes in as a placeholder (the pieces of the order selection come from Yespo_Marks::order_query()).
+		$joins       = "LEFT JOIN %i m ON m.%i = {id} AND m.meta_key = %s AND m.meta_value IN (%s, 'true')";
+		$join_values = array( $meta, $column, Yespo_Marks::ORDER_KEY, $org_id );
+		$marked      = 'm.%i IS NOT NULL';
+		$marked_args = array( $column );
 
 		if ( Yespo_Marks::get_order_storage()['hpos'] ) {
-			$joins        .= " LEFT JOIN {$prefix}postmeta pm ON pm.post_id = {$order['id']} AND pm.meta_key = %s AND pm.meta_value = 'true'";
+			$joins        .= " LEFT JOIN %i pm ON pm.post_id = {id} AND pm.meta_key = %s AND pm.meta_value = 'true'";
+			$join_values[] = $prefix . 'postmeta';
 			$join_values[] = Yespo_Marks::ORDER_KEY;
 			$marked        = "({$marked} OR pm.post_id IS NOT NULL)";
 		}
 
-		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- names are built from the site prefix and get_order_sql(), values are prepared
-		$updated = $wpdb->query( $wpdb->prepare( "UPDATE {$meta} f JOIN {$order['from']} ON f.{$column} = {$order['id']} {$joins} SET f.meta_value = %s WHERE f.meta_key = %s AND {$order['eligible']} AND {$order['modified']} > %s AND {$marked}", array_merge( $join_values, array( $now, self::KEY, $since ) ) ) );
-		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- names are built from the site prefix and get_order_sql(), values are prepared
-		$inserted = $wpdb->query( $wpdb->prepare( "INSERT INTO {$meta} ({$column}, meta_key, meta_value) SELECT DISTINCT {$order['id']}, %s, %s FROM {$order['from']} {$joins} WHERE {$order['eligible']} AND {$order['modified']} > %s AND {$marked} AND NOT EXISTS (SELECT 1 FROM {$meta} f WHERE f.{$column} = {$order['id']} AND f.meta_key = %s)", array_merge( array( self::KEY, $now ), $join_values, array( $since, self::KEY ) ) ) );
+		$update = Yespo_Marks::order_query(
+			"UPDATE %i f JOIN {from} ON f.%i = {id} {$joins} SET f.meta_value = %s WHERE f.meta_key = %s AND {eligible} AND {modified} > %s AND {$marked}",
+			array_merge( array( $meta, $column ), $join_values, array( $now, self::KEY, $since ), $marked_args )
+		);
+		$insert = Yespo_Marks::order_query(
+			"INSERT INTO %i (%i, meta_key, meta_value) SELECT DISTINCT {id}, %s, %s FROM {from} {$joins} WHERE {eligible} AND {modified} > %s AND {$marked} AND NOT EXISTS (SELECT 1 FROM %i f WHERE f.%i = {id} AND f.meta_key = %s)",
+			array_merge( array( $meta, $column, self::KEY, $now ), $join_values, array( $since ), $marked_args, array( $meta, $column, self::KEY ) )
+		);
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- placeholders and values are built together from fixed pieces
+		$updated = $wpdb->query( $wpdb->prepare( $update['sql'], $update['args'] ) );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- placeholders and values are built together from fixed pieces
+		$inserted = $wpdb->query( $wpdb->prepare( $insert['sql'], $insert['args'] ) );
 
 		if ( false === $updated || false === $inserted ) {
 			self::log( Yespo_Send_Queue::TYPE_ORDER, 'flags of the changed orders not set: ' . $wpdb->last_error );
@@ -494,13 +505,16 @@ class Yespo_Change_Flags
 			list( $other, $other_column ) = $tables[1];
 
 			$exists = $tables[0][0] === $prefix . 'wc_orders_meta'
-				? "{$prefix}posts x ON x.ID = a.{$column} AND x.post_type IN ('shop_order', 'shop_order_placehold')"
-				: "{$prefix}wc_orders x ON x.id = a.{$column} AND x.type = 'shop_order'";
+				? array( "%i x ON x.ID = a.%i AND x.post_type IN ('shop_order', 'shop_order_placehold')", array( $prefix . 'posts', $column ) )
+				: array( "%i x ON x.id = a.%i AND x.type = 'shop_order'", array( $prefix . 'wc_orders', $column ) );
 
-			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- names are built from the site prefix, values are prepared
-			$updated = $wpdb->query( $wpdb->prepare( "UPDATE {$other} g JOIN {$meta} a ON a.{$column} = g.{$other_column} AND a.meta_key = %s AND a.meta_value = %s SET g.meta_value = a.meta_value WHERE g.meta_key = %s", self::KEY, $now, self::KEY ) );
-			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- names are built from the site prefix, values are prepared
-			$inserted = $wpdb->query( $wpdb->prepare( "INSERT INTO {$other} ({$other_column}, meta_key, meta_value) SELECT DISTINCT a.{$column}, %s, %s FROM {$meta} a JOIN {$exists} WHERE a.meta_key = %s AND a.meta_value = %s AND NOT EXISTS (SELECT 1 FROM {$other} g WHERE g.{$other_column} = a.{$column} AND g.meta_key = %s)", self::KEY, $now, self::KEY, $now, self::KEY ) );
+			$update_sql = "UPDATE %i g JOIN %i a ON a.%i = g.%i AND a.meta_key = %s AND a.meta_value = %s SET g.meta_value = a.meta_value WHERE g.meta_key = %s";
+			$insert_sql = "INSERT INTO %i (%i, meta_key, meta_value) SELECT DISTINCT a.%i, %s, %s FROM %i a JOIN {$exists[0]} WHERE a.meta_key = %s AND a.meta_value = %s AND NOT EXISTS (SELECT 1 FROM %i g WHERE g.%i = a.%i AND g.meta_key = %s)";
+
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared -- placeholders and values are built together from fixed pieces
+			$updated = $wpdb->query( $wpdb->prepare( $update_sql, $other, $meta, $column, $other_column, self::KEY, $now, self::KEY ) );
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared -- placeholders and values are built together from fixed pieces
+			$inserted = $wpdb->query( $wpdb->prepare( $insert_sql, array_merge( array( $other, $other_column, $column, self::KEY, $now, $meta ), $exists[1], array( self::KEY, $now, $other, $other_column, $column, self::KEY ) ) ) );
 
 			if ( false === $updated || false === $inserted ) {
 				self::log( Yespo_Send_Queue::TYPE_ORDER, 'flags of the changed orders not set in the second order storage: ' . $wpdb->last_error );

@@ -1,0 +1,657 @@
+<?php
+
+namespace Yespo\Integrations\Esputnik;
+
+use Yespo\Integrations\Webtracking\Yespo_Logger;
+use Yespo\Integrations\Webtracking\Yespo_Logging_Remote;
+
+/**
+ * Deletions that wait to be sent to Yespo: a row of the table {prefix}yespo_pending_deletes per deleted item (type and
+ * external id), blog-local like the other tables of the plugin. Only orders are handled so far.
+ *
+ * - Recording: a permanently deleted order that was sent to the account of the site is recorded in the hooks that fire before
+ *   the order is gone (woocommerce_before_delete_order, and before_delete_post for the deletions that bypass WooCommerce), when
+ *   the site has a key and its account is not held by another site. A row of a repeated deletion only gets a new revision.
+ *   The row is written also while the site is idle or Yespo is unavailable; the sender waits for the site.
+ * - Sending: one sender for all types (a handler map: type to request, history entry and remote log) runs from an Action
+ *   Scheduler async action and from the export cron of the site, under one lock of the site, so a row is never sent twice.
+ *   It checks the site state first, takes at most BATCH rows and stops by its time budget. A row is deleted at its final
+ *   answer (2xx or any answer that is not temporary and not 401) when its revision is still the one that was selected, and one
+ *   history row is written to yespo_order_log. A temporary error (no response, 429, 5xx) pauses the account as every send does
+ *   and keeps the row; a 401 makes the site idle and keeps the row.
+ * - A key of another account drops the rows (see Yespo_Account::reset_run_state()).
+ *
+ * The class has no constructor: Initialize may instantiate it on every request.
+ */
+class Yespo_Pending_Deletes
+{
+	// Table of the pending rows (without the blog prefix).
+	const TABLE = 'yespo_pending_deletes';
+
+	// Types of the rows.
+	const TYPE_ORDER = 'order';
+
+	// Action Scheduler action of the sender and its group.
+	const HOOK  = 'yespo_send_pending_deletes';
+	const GROUP = 'yespo';
+
+	// Site option with the expiry time of the lock of the sender; seconds after which a lock without a release is stale
+	// (above the time budget of a run plus the timeout of a request).
+	const LOCK_OPTION = 'yespo_pending_delete_lock';
+	const LOCK_TTL    = 300;
+
+	// Rows sent by one run.
+	const BATCH = 100;
+	// Seconds a run may take (the batch limit of Action Scheduler is 30 seconds).
+	const BUDGET = 25;
+	// Seconds kept for the remote log entry of a failed delete, besides the timeout of a request.
+	const LOG_RESERVE = 5;
+
+	// Column sizes of the table.
+	const MAX_TYPE_LENGTH = 20;
+	const MAX_ID_LENGTH   = 64;
+
+	/**
+	 * Deletions recorded by this request (blog id | order id): a nested delete hook of the same order records nothing again.
+	 *
+	 * @var array
+	 */
+	private static $recorded = array();
+
+	/**
+	 * Sites whose sender action was looked for by this request (a bulk deletion looks once).
+	 *
+	 * @var array
+	 */
+	private static $scheduled = array();
+
+	/**
+	 * The hook woocommerce_before_delete_order: the order is going to be deleted for good.
+	 *
+	 * @param int $order_id Order id.
+	 * @return void
+	 */
+	public static function on_before_delete_order( $order_id ) {
+		// A failure here must never stop the deletion.
+		try {
+			self::record_order( $order_id );
+		} catch ( \Throwable $e ) {
+			self::log( 'PENDING DELETE FAILED', 'order ' . absint( $order_id ) . ': ' . $e->getMessage() );
+		}
+	}
+
+	/**
+	 * The hook before_delete_post: an order deleted by WordPress, bypassing WooCommerce. A placeholder post
+	 * (shop_order_placehold) and a refund never count: deleting a placeholder leaves the order in the orders table, and a
+	 * refund is never sent. While the orders table is the authoritative storage only the backup post of the sync counts, and
+	 * not without WooCommerce: nothing deletes the order of the orders table then.
+	 *
+	 * @param int      $post_id Post id.
+	 * @param \WP_Post $post    Post, as WordPress passes it.
+	 * @return void
+	 */
+	public static function on_before_delete_post( $post_id, $post = null ) {
+		try {
+			if ( ! $post instanceof \WP_Post ) {
+				$post = get_post( $post_id );
+			}
+
+			if ( ! $post instanceof \WP_Post || 'shop_order' !== $post->post_type ) {
+				return;
+			}
+
+			$storage = Yespo_Marks::get_order_storage();
+
+			if ( $storage['hpos'] && ( ! $storage['sync'] || ! class_exists( 'WooCommerce' ) ) ) {
+				return;
+			}
+
+			self::record_order( $post->ID );
+		} catch ( \Throwable $e ) {
+			self::log( 'PENDING DELETE FAILED', 'post ' . absint( $post_id ) . ': ' . $e->getMessage() );
+		}
+	}
+
+	/**
+	 * Record a pending delete. Nothing is recorded for a site without a key or whose account is held by another site (a copy of
+	 * a site). The plugin being active on the site is not checked: a deletion caught by a process of another site of the
+	 * network is sent when the site can send again.
+	 *
+	 * @param string $type        Type of the item (TYPE_ORDER).
+	 * @param string $external_id Id of the item in Yespo.
+	 * @param int    $blog_id     Blog id of the site, 0 for the current site.
+	 * @return bool The row was written.
+	 */
+	public static function add( $type, $external_id, $blog_id = 0 ) {
+		global $wpdb;
+
+		$blog_id     = absint( $blog_id ) > 0 ? absint( $blog_id ) : (int) get_current_blog_id();
+		$type        = (string) $type;
+		$external_id = (string) $external_id;
+
+		if ( '' === $type || '' === $external_id || strlen( $type ) > self::MAX_TYPE_LENGTH || strlen( $external_id ) > self::MAX_ID_LENGTH ) {
+			self::log( 'PENDING DELETE FAILED', 'the type or the id does not fit the table: ' . substr( $type, 0, 40 ) . ' ' . substr( $external_id, 0, 80 ) );
+			return false;
+		}
+
+		if ( ! Yespo_Site_State::has_key( $blog_id ) || ( is_multisite() && Yespo_Account_Registry::is_taken_by_other( $blog_id ) ) ) {
+			return false;
+		}
+
+		$table = $wpdb->get_blog_prefix( $blog_id ) . self::TABLE;
+
+		$suppress = $wpdb->suppress_errors( true );
+		$written  = self::upsert( $table, $type, $external_id );
+		$wpdb->suppress_errors( $suppress );
+
+		// The table is missing (a site that was not migrated yet, a site of a network created meanwhile): create it and try again.
+		if ( false === $written && $blog_id === (int) get_current_blog_id() && ! self::table_exists( $table ) ) {
+			\Yespo\Backend\ActDeact::create_pending_deletes_table( $wpdb );
+			$written = self::upsert( $table, $type, $external_id );
+		}
+
+		if ( false === $written ) {
+			self::log( 'LOG INSERT FAILED', 'the delete of ' . $type . ' ' . $external_id . ' could not be recorded in ' . $table . ': ' . $wpdb->last_error );
+			return false;
+		}
+
+		return true;
+	}
+
+	/**
+	 * Queue the async action of the sender of the current site, unless one waits already (a running one does not count: it may
+	 * be past its rows). The request looks once per site, so a bulk deletion does not repeat the check for every order.
+	 *
+	 * @return void
+	 */
+	public static function schedule_send() {
+		$blog_id = (int) get_current_blog_id();
+
+		if ( isset( self::$scheduled[ $blog_id ] ) ) {
+			return;
+		}
+
+		self::$scheduled[ $blog_id ] = true;
+
+		self::enqueue_action();
+	}
+
+	/**
+	 * The plugin is deactivated on the current site: its waiting sender action is cancelled. The rows stay; the export cron
+	 * sends them once the plugin is active again.
+	 *
+	 * @return void
+	 */
+	public static function unschedule() {
+		if ( ! self::can_queue() ) {
+			return;
+		}
+
+		$ids   = self::get_pending_actions( -1 );
+		$store = \ActionScheduler::store();
+
+		foreach ( (array) $ids as $id ) {
+			$store->cancel_action( $id );
+		}
+	}
+
+	/**
+	 * The site starts again with a new account: the rows that waited for the old one and the lock of the sender are dropped.
+	 *
+	 * @return void
+	 */
+	public static function reset() {
+		global $wpdb;
+
+		$suppress = $wpdb->suppress_errors( true );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$wpdb->query( $wpdb->prepare( 'DELETE FROM %i', $wpdb->prefix . self::TABLE ) );
+		$wpdb->suppress_errors( $suppress );
+
+		delete_option( self::LOCK_OPTION );
+	}
+
+	/**
+	 * The export cron: send what is pending, within the time that is left of the cron run.
+	 *
+	 * @param float $limit_ends Time (microtime) the time limit of the cron run ends at, 0 for none.
+	 * @return void
+	 */
+	public static function send_in_cron( $limit_ends = 0 ) {
+		$deadline = microtime( true ) + self::BUDGET;
+
+		if ( $limit_ends > 0 ) {
+			$deadline = min( $deadline, (float) $limit_ends );
+		}
+
+		self::run( $deadline, false );
+	}
+
+	/**
+	 * The Action Scheduler action of the sender: send what is pending and queue the next action when rows remain.
+	 *
+	 * @return void
+	 */
+	public static function run_action() {
+		self::run( microtime( true ) + self::BUDGET, true );
+	}
+
+	/**
+	 * Record the deletion of an order that was sent to the account of the site.
+	 *
+	 * @param int $order_id Order id.
+	 * @return void
+	 */
+	private static function record_order( $order_id ) {
+		$order_id = absint( $order_id );
+
+		if ( ! $order_id ) {
+			return;
+		}
+
+		$key = (int) get_current_blog_id() . '|' . $order_id;
+
+		// Both hook families fire for one deletion in some storage modes.
+		if ( isset( self::$recorded[ $key ] ) ) {
+			return;
+		}
+
+		// Read before the order is gone; a refund or an order of another account carries no mark of the site.
+		if ( ! Yespo_Marks::is_order_marked( $order_id ) ) {
+			return;
+		}
+
+		if ( ! self::add( self::TYPE_ORDER, (string) $order_id ) ) {
+			return;
+		}
+
+		self::$recorded[ $key ] = true;
+
+		self::schedule_send();
+	}
+
+	/**
+	 * One run of the sender of the current site, under the lock of the site.
+	 *
+	 * @param float $deadline    Time (microtime) the run has to be over at.
+	 * @param bool  $from_action The run is the Action Scheduler action: it queues the next one when rows remain.
+	 * @return void
+	 */
+	private static function run( $deadline, $from_action ) {
+		// An idle site or a site without a key sends nothing and queues nothing: the cron goes on when the site can send.
+		if ( ! Yespo_Site_State::gate( 'pending deletes' ) ) {
+			return;
+		}
+
+		$queue = new Yespo_Send_Queue();
+
+		if ( $queue->is_waiting() ) {
+			return;
+		}
+
+		$lock = self::take_lock();
+
+		if ( '' === $lock ) {
+			return;
+		}
+
+		$more = false;
+
+		try {
+			$more = self::send_rows( $queue, $deadline );
+		} finally {
+			self::release_lock( $lock );
+		}
+
+		if ( $from_action && $more ) {
+			self::enqueue_action();
+		}
+	}
+
+	/**
+	 * Send the pending rows, the oldest first, at most BATCH.
+	 *
+	 * @param Yespo_Send_Queue $queue    Send queue of the site.
+	 * @param float            $deadline Time (microtime) the run has to be over at.
+	 * @return bool Rows remain and nothing stops the next run (not a temporary error, a 401 or an account that waits).
+	 */
+	private static function send_rows( $queue, $deadline ) {
+		$handlers = self::get_handlers();
+
+		foreach ( self::get_rows( array_keys( $handlers ) ) as $row ) {
+			if ( $queue->is_waiting() ) {
+				return false;
+			}
+
+			// A request, and the remote log entry that may follow it, have to end before the deadline.
+			if ( microtime( true ) + Yespo_Send_Queue::REQUEST_TIMEOUT + self::LOG_RESERVE >= $deadline ) {
+				return true;
+			}
+
+			$handler = $handlers[ $row->type ];
+			$result  = call_user_func( array( __CLASS__, $handler['request'] ), $row->external_id );
+
+			// The pause, the 401 state and the success of the account; the remote log entry is written here.
+			$queue->after_request( $result, '', 1000000, false, false, false );
+
+			$status = Yespo_Send_Queue::classify( $result );
+
+			// The key is rejected and the site is idle now: the row waits until a key works.
+			if ( Yespo_Send_Queue::UNAUTHORIZED === $status ) {
+				return false;
+			}
+
+			if ( Yespo_Send_Queue::TEMPORARY === $status ) {
+				self::keep_row( $row, (int) $result['code'] );
+				self::log_failure( $handler, $row, $result, $deadline );
+				return false;
+			}
+
+			self::finish_row( $row, (int) $result['code'], $handler );
+
+			if ( Yespo_Send_Queue::SENT !== $status ) {
+				self::log( 'PENDING DELETE', $row->type . ' ' . $row->external_id . ' answered ' . (int) $result['code'] . ', it is not sent again' );
+				self::log_failure( $handler, $row, $result, $deadline );
+			}
+		}
+
+		return self::has_rows( array_keys( $handlers ) );
+	}
+
+	/**
+	 * Handlers by type of the row: request (DELETE of the item), history (the answer is written to the log table of the type)
+	 * and remote_log (the failed answer is written to the remote log); names of methods of this class.
+	 *
+	 * @return array
+	 */
+	private static function get_handlers() {
+		return array(
+			self::TYPE_ORDER => array(
+				'request'    => 'request_order',
+				'history'    => 'add_order_history',
+				'remote_log' => 'remote_log_order',
+			),
+		);
+	}
+
+	/**
+	 * @param string $external_id Order id.
+	 * @return array Result of Yespo_Api_Client::request().
+	 */
+	private static function request_order( $external_id ) {
+		return ( new Yespo_Api_Client() )->request(
+			'DELETE',
+			Yespo_Order::REMOTE_ORDER_YESPO_URL . '?externalOrderId=' . rawurlencode( $external_id ),
+			null,
+			array(
+				'timeout'    => Yespo_Send_Queue::REQUEST_TIMEOUT,
+				'remote_log' => false,
+			)
+		);
+	}
+
+	/**
+	 * One history row of an answered delete in the order log table.
+	 *
+	 * @param string $external_id Order id.
+	 * @param int    $code        HTTP status of the answer.
+	 * @return void
+	 */
+	private static function add_order_history( $external_id, $code ) {
+		global $wpdb;
+
+		$table = $wpdb->prefix . 'yespo_order_log';
+
+		$suppress = $wpdb->suppress_errors( true );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$written = $wpdb->insert(
+			$table,
+			array(
+				'order_id'   => (string) $external_id,
+				'action'     => 'delete',
+				'status'     => (string) (int) $code,
+				'created_at' => current_time( 'mysql', 1 ),
+			),
+			array( '%s', '%s', '%s', '%s' )
+		);
+		$wpdb->suppress_errors( $suppress );
+
+		if ( ! $written ) {
+			// A full id column or a broken table: the history entry is lost, so the local log tells which one.
+			self::log( 'LOG INSERT FAILED', 'the delete of order ' . $external_id . ' (answer ' . (int) $code . ') could not be written to ' . $table . ': ' . $wpdb->last_error );
+		}
+	}
+
+	/**
+	 * The remote log entry of a failed delete of an order.
+	 *
+	 * @param object $row    Row of the sender.
+	 * @param array  $result Result of Yespo_Api_Client::request().
+	 * @return void
+	 */
+	private static function remote_log_order( $row, $result ) {
+		Yespo_Logging_Remote::delete_order_error( $row->external_id, $result['raw_body'], (int) $result['code'], $result['error'] );
+	}
+
+	/**
+	 * Write a failed delete to the remote log, in the time that is left of the run (nothing when none is left). A 401 is never
+	 * written.
+	 *
+	 * @param array  $handler  Handler of the type.
+	 * @param object $row      Row of the sender.
+	 * @param array  $result   Result of Yespo_Api_Client::request().
+	 * @param float  $deadline Time (microtime) the run has to be over at.
+	 * @return void
+	 */
+	private static function log_failure( $handler, $row, $result, $deadline ) {
+		$left = $deadline - microtime( true );
+
+		if ( $left <= 0 ) {
+			return;
+		}
+
+		// Logging must not change what the sender does with the answer.
+		try {
+			Yespo_Logging_Remote::limit_time( $left );
+			call_user_func( array( __CLASS__, $handler['remote_log'] ), $row, $result );
+		} catch ( \Throwable $e ) {
+			unset( $e );
+		} finally {
+			Yespo_Logging_Remote::limit_time( null );
+		}
+	}
+
+	/**
+	 * A final answer: the row is deleted, but only while it has the revision that was selected (a deletion recorded again meanwhile
+	 * keeps its row), and the answer goes to the history of the type.
+	 *
+	 * @param object $row     Row of the sender.
+	 * @param int    $code    HTTP status of the answer.
+	 * @param array  $handler Handler of the type.
+	 * @return void
+	 */
+	private static function finish_row( $row, $code, $handler ) {
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE type = %s AND external_id = %s AND rev = %d', $wpdb->prefix . self::TABLE, $row->type, $row->external_id, (int) $row->rev ) );
+
+		call_user_func( array( __CLASS__, $handler['history'] ), $row->external_id, $code );
+	}
+
+	/**
+	 * A temporary error: the row stays, with the code of the answer.
+	 *
+	 * @param object $row  Row of the sender.
+	 * @param int    $code HTTP status of the answer, 0 without a response.
+	 * @return void
+	 */
+	private static function keep_row( $row, $code ) {
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$wpdb->query( $wpdb->prepare( 'UPDATE %i SET code = %d, updated_at = %s WHERE type = %s AND external_id = %s AND rev = %d', $wpdb->prefix . self::TABLE, $code, gmdate( 'Y-m-d H:i:s' ), $row->type, $row->external_id, (int) $row->rev ) );
+	}
+
+	/**
+	 * @param string[] $types Types the sender handles.
+	 * @return array Rows (type, external_id, rev) of the current site, the oldest first, at most BATCH.
+	 */
+	private static function get_rows( $types ) {
+		global $wpdb;
+
+		$list = implode( ', ', array_fill( 0, count( $types ), '%s' ) );
+
+		$suppress = $wpdb->suppress_errors( true );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the IN list holds %s placeholders only, the replacements are merged into one array
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT type, external_id, rev FROM %i WHERE type IN ({$list}) ORDER BY created_at ASC, external_id ASC LIMIT %d", array_merge( array( $wpdb->prefix . self::TABLE ), $types, array( self::BATCH ) ) ) );
+		$wpdb->suppress_errors( $suppress );
+
+		return is_array( $rows ) ? $rows : array();
+	}
+
+	/**
+	 * @param string[] $types Types the sender handles.
+	 * @return bool A row of the types is pending on the current site.
+	 */
+	private static function has_rows( $types ) {
+		global $wpdb;
+
+		$list = implode( ', ', array_fill( 0, count( $types ), '%s' ) );
+
+		$suppress = $wpdb->suppress_errors( true );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the IN list holds %s placeholders only
+		$found = $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM %i WHERE type IN ({$list}) LIMIT 1", array_merge( array( $wpdb->prefix . self::TABLE ), $types ) ) );
+		$wpdb->suppress_errors( $suppress );
+
+		return null !== $found;
+	}
+
+	/**
+	 * Insert the row, or give a row that is there a new revision.
+	 *
+	 * @param string $table       Table with the blog prefix.
+	 * @param string $type        Type of the item.
+	 * @param string $external_id Id of the item.
+	 * @return int|false Rows affected, false on a database error.
+	 */
+	private static function upsert( $table, $type, $external_id ) {
+		global $wpdb;
+
+		$now = gmdate( 'Y-m-d H:i:s' );
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		return $wpdb->query( $wpdb->prepare( 'INSERT INTO %i (type, external_id, code, rev, created_at, updated_at) VALUES (%s, %s, %d, %d, %s, %s) ON DUPLICATE KEY UPDATE rev = rev + 1, updated_at = %s', $table, $type, $external_id, 0, 1, $now, $now, $now ) );
+	}
+
+	/**
+	 * Queue the async action of the sender of the current site when none waits and Action Scheduler is there.
+	 *
+	 * @return void
+	 */
+	private static function enqueue_action() {
+		if ( ! self::can_queue() || ! function_exists( 'as_enqueue_async_action' ) ) {
+			return;
+		}
+
+		if ( array() !== self::get_pending_actions( 1 ) ) {
+			return;
+		}
+
+		as_enqueue_async_action( self::HOOK, array(), self::GROUP );
+	}
+
+	/**
+	 * Action Scheduler is started on the current site: WooCommerce is active there (a site of a network without it has no
+	 * Action Scheduler tables) and the action action_scheduler_init has run.
+	 *
+	 * @return bool
+	 */
+	private static function can_queue() {
+		return ( new Yespo_Send_Queue() )->can_queue() && Yespo_Site_State::is_plugin_active_on_site( 'woocommerce/woocommerce.php' );
+	}
+
+	/**
+	 * @param int $per_page Number of ids at most, -1 for all.
+	 * @return int[] Ids of the actions of the sender that wait (status pending only).
+	 */
+	private static function get_pending_actions( $per_page ) {
+		$ids = as_get_scheduled_actions(
+			array(
+				'hook'     => self::HOOK,
+				'group'    => self::GROUP,
+				'status'   => 'pending',
+				'per_page' => $per_page,
+			),
+			'ids'
+		);
+
+		return is_array( $ids ) ? array_values( $ids ) : array();
+	}
+
+	/**
+	 * Take the lock of the sender (INSERT IGNORE, a stale lock is taken over with a compare-and-set).
+	 *
+	 * @return string The expiry that identifies the lock, empty when another run holds it.
+	 */
+	private static function take_lock() {
+		global $wpdb;
+
+		$now    = time();
+		$expiry = (string) ( $now + self::LOCK_TTL );
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$added = $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO %i (option_name, option_value, autoload) VALUES (%s, %s, 'no')", $wpdb->options, self::LOCK_OPTION, $expiry ) );
+
+		if ( 1 === $added ) {
+			return $expiry;
+		}
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$current = $wpdb->get_var( $wpdb->prepare( 'SELECT option_value FROM %i WHERE option_name = %s', $wpdb->options, self::LOCK_OPTION ) );
+
+		if ( null === $current || (int) $current >= $now ) {
+			return '';
+		}
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$taken = $wpdb->query( $wpdb->prepare( 'UPDATE %i SET option_value = %s WHERE option_name = %s AND option_value = %s', $wpdb->options, $expiry, self::LOCK_OPTION, $current ) );
+
+		return 1 === $taken ? $expiry : '';
+	}
+
+	/**
+	 * Release the lock this run holds (a lock that was taken over meanwhile is left alone).
+	 *
+	 * @param string $expiry The value take_lock() returned.
+	 * @return void
+	 */
+	private static function release_lock( $expiry ) {
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE option_name = %s AND option_value = %s', $wpdb->options, self::LOCK_OPTION, $expiry ) );
+	}
+
+	/**
+	 * @param string $table Table name with the prefix.
+	 * @return bool
+	 */
+	private static function table_exists( $table ) {
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		return $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) ) === $table;
+	}
+
+	/**
+	 * Write a line to the local log file.
+	 *
+	 * @param string $property Short name of the entry.
+	 * @param string $detail   What happened.
+	 * @return void
+	 */
+	private static function log( $property, $detail ) {
+		( new Yespo_Logger() )->write_to_file( $property, array( 'blog' => (int) get_current_blog_id() ), $detail );
+	}
+}

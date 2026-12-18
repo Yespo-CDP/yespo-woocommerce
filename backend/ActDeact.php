@@ -312,7 +312,32 @@ class ActDeact extends Base {
 		) $charset_collate;";
 		dbDelta($sqlYespoErrors);
 
+		self::create_pending_deletes_table($wpdb);
 
+	}
+
+	/**
+	 * Create the table of the deletions that wait to be sent to Yespo (dbDelta format: no IF NOT EXISTS, so that dbDelta
+	 * reads the table name and compares an existing table).
+	 *
+	 * @param \wpdb $wpdb Database object; the table gets the prefix of the current site.
+	 * @return void
+	 */
+	public static function create_pending_deletes_table($wpdb){
+
+		require_once(ABSPATH . 'wp-admin/includes/upgrade.php');
+
+		$table_name = $wpdb->prefix . 'yespo_pending_deletes';
+		$sql = "CREATE TABLE $table_name (
+			type varchar(20) NOT NULL,
+			external_id varchar(64) NOT NULL,
+			code int(11) NOT NULL default 0,
+			rev int(10) unsigned NOT NULL default 1,
+			created_at datetime NOT NULL,
+			updated_at datetime NOT NULL,
+			PRIMARY KEY  (type,external_id)
+		) " . $wpdb->get_charset_collate() . ";";
+		dbDelta($sql);
 	}
 
 }

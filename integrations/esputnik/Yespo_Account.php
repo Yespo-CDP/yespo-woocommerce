@@ -91,8 +91,9 @@ class Yespo_Account
 	 * another site held): every export run of the site that is not completed is closed and none of them is continued. The
 	 * cursors and the stored deactivation time live in yespo_options, which the key save replaces; the locks of the run and of
 	 * the cron step and the pending state are dropped (the key save sets the pending state for the new account) and the deletes
-	 * that waited to be sent to the old account; the real-time orders window starts again from now; the send pause of the old
-	 * account is dropped; the pending retry jobs of the site are cancelled (jobs aimed at other sites flag their items there).
+	 * of contacts and orders that waited to be sent to the old account (with the lock of the order sender); the real-time orders
+	 * window starts again from now; the send pause of the old account is dropped; the pending retry jobs of the site are
+	 * cancelled (jobs aimed at other sites flag their items there).
 	 * The one place for what has to be forgotten about the old account.
 	 *
 	 * @return void
@@ -101,6 +102,7 @@ class Yespo_Account
 		self::close_run_rows();
 		Yespo_Export_Run::reset();
 		Yespo_Contact::drop_pending_deletes();
+		Yespo_Pending_Deletes::reset();
 		Yespo_Export_Orders::reset_window_cursor();
 		Yespo_Send_Queue::clear_pause();
 		( new Yespo_Send_Queue() )->cancel_jobs_for_new_account();

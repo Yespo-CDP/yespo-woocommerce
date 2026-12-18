@@ -400,6 +400,8 @@ class Yespo_Contact
 			return false;
 		}
 
+		// A failure is logged below with its reason; the database error itself stays out of the PHP log.
+		$suppress = $wpdb->suppress_errors(true);
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		$written = $wpdb->query(
 			$wpdb->prepare(
@@ -411,8 +413,17 @@ class Yespo_Contact
 				gmdate('Y-m-d H:i:s')
 			)
 		);
+		$wpdb->suppress_errors($suppress);
 
-		if (!$written) return false;
+		if (!$written) {
+			// A full id column or a broken table: the delete is lost, so the local log tells which one.
+			(new \Yespo\Integrations\Webtracking\Yespo_Logger())->write_to_file(
+				'LOG INSERT FAILED',
+				['table' => $log_table, 'blog' => $blog_id],
+				'the ' . $action . ' of user ' . $user_id . ' could not be recorded: ' . $wpdb->last_error
+			);
+			return false;
+		}
 
 		$removed_table = $prefix . 'yespo_removed_users';
 

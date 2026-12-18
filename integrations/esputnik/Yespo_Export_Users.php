@@ -188,8 +188,11 @@ class Yespo_Export_Users
 	public function get_users_export_count(){
 		global $wpdb;
 
-		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- selection condition is built from escaped meta keys, ids are prepared
-		return intval($wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$wpdb->users} u WHERE u.ID > %d AND " . $this->get_selection_condition(), 0)));
+		$condition = $this->get_selection_condition();
+		$sql = 'SELECT COUNT(*) FROM %i u WHERE u.ID > %d AND ' . $condition['sql'];
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared -- placeholders and values are built together from fixed pieces
+		return intval($wpdb->get_var($wpdb->prepare($sql, array_merge(array($wpdb->users, 0), $condition['args']))));
 	}
 
 	/**
@@ -202,10 +205,11 @@ class Yespo_Export_Users
 		$number_for_export = absint($this->number_for_export);
 		$id_more_then = absint($this->id_more_then);
 
-		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- selection condition is built from escaped meta keys, ids are prepared
-		return $wpdb->get_col($wpdb->prepare("SELECT u.ID FROM {$wpdb->users} u WHERE u.ID > %d AND " . $this->get_selection_condition() . " ORDER BY u.ID ASC LIMIT %d",
-				$id_more_then, $number_for_export)
-		);
+		$condition = $this->get_selection_condition();
+		$sql = 'SELECT u.ID FROM %i u WHERE u.ID > %d AND ' . $condition['sql'] . ' ORDER BY u.ID ASC LIMIT %d';
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared -- placeholders and values are built together from fixed pieces
+		return $wpdb->get_col($wpdb->prepare($sql, array_merge(array($wpdb->users, $id_more_then), $condition['args'], array($number_for_export))));
 	}
 
 	/**
@@ -272,8 +276,11 @@ class Yespo_Export_Users
 	public function has_unexported(){
 		global $wpdb;
 
-		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- selection condition is built from escaped meta keys, ids are prepared
-		$found = $wpdb->get_var($wpdb->prepare("SELECT u.ID FROM {$wpdb->users} u WHERE u.ID > %d AND " . $this->get_selection_condition() . " LIMIT 1", 0));
+		$condition = $this->get_selection_condition();
+		$sql = 'SELECT u.ID FROM %i u WHERE u.ID > %d AND ' . $condition['sql'] . ' LIMIT 1';
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared -- placeholders and values are built together from fixed pieces
+		$found = $wpdb->get_var($wpdb->prepare($sql, array_merge(array($wpdb->users, 0), $condition['args'])));
 
 		return $found !== null;
 	}
@@ -288,8 +295,11 @@ class Yespo_Export_Users
 	public function is_selected($user_id){
 		global $wpdb;
 
-		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- selection condition is built from escaped meta keys, ids are prepared
-		$found = $wpdb->get_var($wpdb->prepare("SELECT u.ID FROM {$wpdb->users} u WHERE u.ID = %d AND ", absint($user_id)) . $this->get_selection_condition() . ' LIMIT 1');
+		$condition = $this->get_selection_condition();
+		$sql = 'SELECT u.ID FROM %i u WHERE u.ID = %d AND ' . $condition['sql'] . ' LIMIT 1';
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared -- placeholders and values are built together from fixed pieces
+		$found = $wpdb->get_var($wpdb->prepare($sql, array_merge(array($wpdb->users, absint($user_id)), $condition['args'])));
 
 		return $found !== null;
 	}
@@ -387,17 +397,19 @@ class Yespo_Export_Users
 	 * Every test is a lookup of one meta key of the customer (a key at a time, so the index on the user id is used and not a
 	 * range of the key index over a huge table).
 	 *
-	 * @return string
+	 * @return array array( 'sql' => condition with %i / %s placeholders, 'args' => their values ).
 	 */
 	private function get_selection_condition(){
 		global $wpdb;
 		$org_id = Yespo_Marks::get_org_id();
 
-		$condition = $this->get_meta_exists('mc', $wpdb->get_blog_prefix() . 'capabilities');
+		$parts = [$this->get_meta_exists('mc', $wpdb->get_blog_prefix() . 'capabilities')];
 
 		if ($org_id !== '') {
-			$condition .= ' AND ' . $this->get_meta_exists('mk', Yespo_Marks::get_contact_key(), $org_id, false);
+			$parts[] = $this->get_meta_exists('mk', Yespo_Marks::get_contact_key(), $org_id, false);
 		}
+
+		$condition = $this->join_fragments(' AND ', $parts);
 
 		if (!is_multisite()) return $condition;
 
@@ -410,7 +422,7 @@ class Yespo_Export_Users
 				$others[] = $this->get_meta_exists('mo', $wpdb->get_blog_prefix($blog_id) . 'capabilities');
 			}
 			$trace = $this->get_meta_exists('ct', '_woocommerce_persistent_cart_' . get_current_blog_id());
-			$owner[] = '(NOT (' . implode(' OR ', $others) . ') OR ' . $trace . ')';
+			$owner[] = $this->join_fragments(' OR ', [$this->join_fragments(' OR ', $others, 'NOT (', ')'), $trace], '(', ')');
 		}
 
 		if (!empty($sites['accounts'])) {
@@ -418,15 +430,41 @@ class Yespo_Export_Users
 			foreach ($sites['accounts'] as $blog_id => $other_org_id) {
 				$marks[] = $this->get_meta_exists('mm', Yespo_Marks::get_contact_key($blog_id), $other_org_id);
 			}
-			$owner[] = 'NOT (' . implode(' OR ', $marks) . ')';
+			$owner[] = $this->join_fragments(' OR ', $marks, 'NOT (', ')');
 		}
 
 		// Every member without a mark of the site is the site's own when no other site is in play.
 		if (empty($owner)) return $condition;
 
-		$order_sql = Yespo_Marks::get_order_sql();
+		$customers = Yespo_Marks::get_order_sql()['customer'];
+		$owners = $this->join_fragments(' AND ', $owner);
+		$own = [
+			'sql' => '(u.ID IN (' . $customers['sql'] . ') OR (' . $owners['sql'] . '))',
+			'args' => array_merge($customers['args'], $owners['args']),
+		];
 
-		return $condition . ' AND (u.ID IN (' . $order_sql['customer'] . ') OR (' . implode(' AND ', $owner) . '))';
+		return $this->join_fragments(' AND ', [$condition, $own]);
+	}
+
+	/**
+	 * Fragments (SQL with placeholders and its values) put one after another.
+	 *
+	 * @param string $glue      Text between the fragments.
+	 * @param array  $fragments Each array( 'sql' => string, 'args' => array ).
+	 * @param string $before    Text before the first one.
+	 * @param string $after     Text after the last one.
+	 * @return array array( 'sql' => string, 'args' => array ).
+	 */
+	private function join_fragments($glue, $fragments, $before = '', $after = ''){
+		$sql = [];
+		$args = [];
+
+		foreach ($fragments as $fragment) {
+			$sql[] = $fragment['sql'];
+			$args = array_merge($args, $fragment['args']);
+		}
+
+		return ['sql' => $before . implode($glue, $sql) . $after, 'args' => $args];
 	}
 
 	/**
@@ -438,16 +476,19 @@ class Yespo_Export_Users
 	 * @param string      $meta_key Meta key.
 	 * @param string|null $value    Meta value the row must have, null for any.
 	 * @param bool        $has      True: the row exists, false: it does not.
-	 * @return string
+	 * @return array array( 'sql' => the test with %i / %s placeholders, 'args' => their values ).
 	 */
 	private function get_meta_exists($alias, $meta_key, $value = null, $has = true){
 		global $wpdb;
-		$user_meta = esc_sql($wpdb->usermeta);
 
-		$test = "(SELECT 1 FROM {$user_meta} {$alias} WHERE {$alias}.user_id = u.ID AND {$alias}.meta_key = '" . esc_sql($meta_key) . "'";
-		if ($value !== null) $test .= " AND {$alias}.meta_value = '" . esc_sql($value) . "'";
+		$test = "(SELECT 1 FROM %i {$alias} WHERE {$alias}.user_id = u.ID AND {$alias}.meta_key = %s";
+		$args = [$wpdb->usermeta, $meta_key];
+		if ($value !== null) {
+			$test .= " AND {$alias}.meta_value = %s";
+			$args[] = $value;
+		}
 
-		return $test . ' LIMIT 1) IS ' . ($has ? 'NOT ' : '') . 'NULL';
+		return ['sql' => $test . ' LIMIT 1) IS ' . ($has ? 'NOT ' : '') . 'NULL', 'args' => $args];
 	}
 
 	/**
@@ -473,8 +514,8 @@ class Yespo_Export_Users
 
 			// Read straight from the options table of the site: the site is not switched to and its options are not loaded.
 			$suppress = $wpdb->suppress_errors(true);
-			// phpcs:ignore WordPress.DB
-			$raw = $wpdb->get_var($wpdb->prepare("SELECT option_value FROM {$wpdb->get_blog_prefix($blog_id)}options WHERE option_name = %s LIMIT 1", Yespo_Marks::OPTIONS_NAME));
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$raw = $wpdb->get_var($wpdb->prepare('SELECT option_value FROM %i WHERE option_name = %s LIMIT 1', $wpdb->get_blog_prefix($blog_id) . 'options', Yespo_Marks::OPTIONS_NAME));
 			$wpdb->suppress_errors($suppress);
 
 			$options = $raw === null ? false : maybe_unserialize($raw);

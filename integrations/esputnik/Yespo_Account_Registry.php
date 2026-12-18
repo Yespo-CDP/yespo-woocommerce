@@ -189,8 +189,8 @@ class Yespo_Account_Registry
 
 		$ids = array_map( 'intval', wp_list_pluck( $rows, 'meta_id' ) );
 
-		// phpcs:ignore WordPress.DB
-		$deleted = $wpdb->query( "DELETE FROM {$wpdb->sitemeta} WHERE meta_id IN (" . implode( ',', $ids ) . ')' );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the IN list holds %d placeholders only
+		$deleted = $wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE meta_id IN (' . Yespo_Marks::int_placeholders( count( $ids ) ) . ')', array_merge( array( $wpdb->sitemeta ), $ids ) ) );
 
 		foreach ( $rows as $row ) {
 			wp_cache_delete( $network_id . ':' . $row['meta_key'], 'site-options' );

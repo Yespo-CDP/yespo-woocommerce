@@ -212,9 +212,9 @@ class Yespo_Order
 	private function add_log_order_entry($order_logs, $operation, $response, $time){
 		global $wpdb;
 
-		$table_name_order = esc_sql($wpdb->prefix . 'yespo_order_log');
+		$table_name_order = $wpdb->prefix . 'yespo_order_log';
 		$placeholders = [];
-		$query_values = [];
+		$query_values = [$table_name_order];
 
 		foreach ($order_logs as $order_id) {
 			$placeholders[] = "(%d, %s, %s, %s)";
@@ -224,19 +224,14 @@ class Yespo_Order
 			$query_values[] = $time;
 		}
 
-		if (!empty($query_values)) {
+		if (!empty($placeholders)) {
 			$placeholders_string = implode(", ", $placeholders);
 
-			$sql = "
-					INSERT INTO {$table_name_order} (order_id, action, status, created_at) 
-					VALUES {$placeholders_string}
-					";
+			// The rows are fixed placeholders, the table name is a %i placeholder.
+			$sql = 'INSERT INTO %i (order_id, action, status, created_at) VALUES ' . $placeholders_string;
 
-			// phpcs:ignore WordPress.DB
-			$prepared_sql = $wpdb->prepare($sql, ...$query_values);
-
-			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the statement is prepared above, the table name is built from the site prefix
-			return $wpdb->query($prepared_sql);
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared -- placeholders and values are built together from fixed pieces
+			return $wpdb->query($wpdb->prepare($sql, $query_values));
 		}
 
 		return false;

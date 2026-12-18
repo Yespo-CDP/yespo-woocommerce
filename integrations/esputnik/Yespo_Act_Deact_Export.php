@@ -30,6 +30,7 @@ class Yespo_Act_Deact_Export
 		'yespo_auth_log',
 		'yespo_removed_users',
 		'yespo_errors',
+		'yespo_pending_deletes',
 	);
 
 	// Cron events of a site that has a key: hook => recurrence.
@@ -65,6 +66,9 @@ class Yespo_Act_Deact_Export
 		}
 
 		(new Yespo_Send_Queue())->release_pending_jobs();
+
+		// The pending deletes stay in their table; the export cron sends them once the plugin is active again.
+		Yespo_Pending_Deletes::unschedule();
 	}
 
 	/**

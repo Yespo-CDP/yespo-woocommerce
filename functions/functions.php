@@ -796,6 +796,28 @@ function yespo_clean_user_data_after_data_erased_function( $erased ){
 }
 add_action( 'wp_privacy_personal_data_erased', 'yespo_clean_user_data_after_data_erased_function', 10, 1 );
 
+/***
+ * ORDER DELETION
+ */
+/*** An order is deleted for good (WooCommerce deletes it, also in the orders table, a trash cleanup or the REST API): when it was
+ * sent to the account of the site, the deletion is recorded and sent by an Action Scheduler action and the export cron ***/
+function yespo_order_before_delete_function( $order_id ) {
+	\Yespo\Integrations\Esputnik\Yespo_Pending_Deletes::on_before_delete_order( $order_id );
+}
+add_action( 'woocommerce_before_delete_order', 'yespo_order_before_delete_function', 10, 1 );
+
+/*** An order post is deleted by WordPress, bypassing WooCommerce (wp_delete_post(), wp post delete, the legacy trash cleanup) ***/
+function yespo_order_post_before_delete_function( $post_id, $post = null ) {
+	\Yespo\Integrations\Esputnik\Yespo_Pending_Deletes::on_before_delete_post( $post_id, $post );
+}
+add_action( 'before_delete_post', 'yespo_order_post_before_delete_function', 10, 2 );
+
+/*** Action Scheduler action: send the pending deletes of the site ***/
+function yespo_send_pending_deletes_function() {
+	\Yespo\Integrations\Esputnik\Yespo_Pending_Deletes::run_action();
+}
+add_action( \Yespo\Integrations\Esputnik\Yespo_Pending_Deletes::HOOK, 'yespo_send_pending_deletes_function' );
+
 
 /***
  * EXPORT ORDERS
@@ -909,6 +931,7 @@ function yespo_export_data_cron_function(){
 	// pending deletes that follow are given (they are rare and wait in the table until a run has time).
 	(new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->schedule_export_orders($limit_ends);
 	(new \Yespo\Integrations\Esputnik\Yespo_Contact())->send_pending_deletes($limit_ends); //deletes and erasures recorded for the account
+	\Yespo\Integrations\Esputnik\Yespo_Pending_Deletes::send_in_cron($limit_ends); //order deletions recorded for the account
 	//(new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->check_script_code_cron();
 	(new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->check_exist_label_500();
 	(new \Yespo\Integrations\Webpush\Yespo_Web_Push())->check_exist_label_500();

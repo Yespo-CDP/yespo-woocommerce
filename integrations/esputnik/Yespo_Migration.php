@@ -18,8 +18,9 @@ use Yespo\Integrations\Webtracking\Yespo_Logger;
  * - Multisite: the network step runs once, before the first site migrates: the unused user meta is removed, the sites that
  *   have an orgId are registered in the account registry (the lowest blog id keeps an account that two sites share) and the
  *   list of sites for the Network Admin notice is stored.
- * - When a site that has a key is migrated, a "re-export pending" option is stored; the export cron starts the full export
- *   from it.
+ * - When a site that has a key is migrated, a "re-export pending" option is stored and one more action of the batch hook is
+ *   queued: it makes the first step of the export at once (the export cron goes on from it and would start it by itself at its
+ *   next run).
  * - A lock (an option that holds the time it expires) keeps two requests from migrating the same site, or the network, at once.
  *
  * The class has no constructor: Initialize may instantiate it on every request.
@@ -27,7 +28,7 @@ use Yespo\Integrations\Webtracking\Yespo_Logger;
 class Yespo_Migration
 {
 	// Version of the data layout the migration produces; the stored version of a site is compared with it.
-	const DATA_VERSION = '1.3.0';
+	const DATA_VERSION = '1.3.1';
 
 	// Site option: data version of the site. Network option (sitemeta): data version of the network.
 	const DB_VERSION_OPTION      = 'yespo_db_version';
@@ -160,6 +161,8 @@ class Yespo_Migration
 	 */
 	public static function run_batch() {
 		if ( ! self::is_pending() ) {
+			// The migration is over: this is the action queued by complete(), the export starts now.
+			self::start_export();
 			return;
 		}
 
@@ -176,7 +179,7 @@ class Yespo_Migration
 			}
 
 			if ( ! class_exists( 'WooCommerce' ) ) {
-				self::complete();
+				self::complete( true );
 				return;
 			}
 
@@ -220,7 +223,7 @@ class Yespo_Migration
 				} elseif ( self::PHASE_MARKS === $state['phase'] ) {
 					$state['phase'] = self::PHASE_CLEANUP;
 				} else {
-					self::complete();
+					self::complete( true );
 					return;
 				}
 			}
@@ -448,15 +451,15 @@ class Yespo_Migration
 		list( $table ) = Yespo_Marks::get_meta_tables( Yespo_Send_Queue::TYPE_ORDER, 0 )[0];
 
 		if ( self::table_exists( $table ) ) {
-			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table comes from get_meta_tables(), values are prepared
-			$found = $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM {$table} WHERE meta_key = %s AND meta_value = %s LIMIT 1", Yespo_Marks::ORDER_KEY, self::LEGACY_MARK ) );
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$found = $wpdb->get_var( $wpdb->prepare( 'SELECT 1 FROM %i WHERE meta_key = %s AND meta_value = %s LIMIT 1', $table, Yespo_Marks::ORDER_KEY, self::LEGACY_MARK ) );
 
 			if ( null !== $found ) {
 				return true;
 			}
 
-			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table comes from get_meta_tables(), values are prepared
-			$found = $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM {$table} WHERE meta_key = %s LIMIT 1", Yespo_Errors::BAD_REQUEST ) );
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$found = $wpdb->get_var( $wpdb->prepare( 'SELECT 1 FROM %i WHERE meta_key = %s LIMIT 1', $table, Yespo_Errors::BAD_REQUEST ) );
 
 			if ( null !== $found ) {
 				return true;
@@ -468,8 +471,8 @@ class Yespo_Migration
 		}
 
 		// Version 1.2.2 kept the marks in the post meta even when the orders table is the order storage.
-		// phpcs:ignore WordPress.DB
-		$found = $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM {$prefix}postmeta WHERE meta_key IN (%s, %s) LIMIT 1", Yespo_Marks::ORDER_KEY, Yespo_Errors::BAD_REQUEST ) );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$found = $wpdb->get_var( $wpdb->prepare( 'SELECT 1 FROM %i WHERE meta_key IN (%s, %s) LIMIT 1', $prefix . 'postmeta', Yespo_Marks::ORDER_KEY, Yespo_Errors::BAD_REQUEST ) );
 
 		return null !== $found;
 	}
@@ -512,8 +515,8 @@ class Yespo_Migration
 			return 'done';
 		}
 
-		// phpcs:ignore WordPress.DB
-		$ids = $wpdb->get_col( $wpdb->prepare( "SELECT meta_id FROM {$prefix}postmeta WHERE meta_key IN (%s, %s) AND meta_id > %d ORDER BY meta_id ASC LIMIT %d", Yespo_Marks::ORDER_KEY, Yespo_Errors::BAD_REQUEST, (int) $state['cursor'], $size ) );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$ids = $wpdb->get_col( $wpdb->prepare( 'SELECT meta_id FROM %i WHERE meta_key IN (%s, %s) AND meta_id > %d ORDER BY meta_id ASC LIMIT %d', $prefix . 'postmeta', Yespo_Marks::ORDER_KEY, Yespo_Errors::BAD_REQUEST, (int) $state['cursor'], $size ) );
 
 		if ( ! is_array( $ids ) || '' !== $wpdb->last_error ) {
 			self::log_error( 'the order meta of the post meta could not be read: ' . $wpdb->last_error );
@@ -524,11 +527,11 @@ class Yespo_Migration
 			return 'done';
 		}
 
-		$ids  = array_map( 'intval', $ids );
-		$list = implode( ',', $ids );
+		$ids = array_map( 'intval', $ids );
+		$in  = Yespo_Marks::int_placeholders( count( $ids ) );
 
-		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- names are built from the site prefix, ids are cast to int
-		$copied = $wpdb->query( "INSERT INTO {$prefix}wc_orders_meta (order_id, meta_key, meta_value) SELECT pm.post_id, pm.meta_key, pm.meta_value FROM {$prefix}postmeta pm INNER JOIN {$prefix}wc_orders o ON o.id = pm.post_id WHERE pm.meta_id IN ({$list}) AND NOT EXISTS (SELECT 1 FROM {$prefix}wc_orders_meta x WHERE x.order_id = pm.post_id AND x.meta_key = pm.meta_key)" );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- the IN list holds %d placeholders only
+		$copied = $wpdb->query( $wpdb->prepare( "INSERT INTO %i (order_id, meta_key, meta_value) SELECT pm.post_id, pm.meta_key, pm.meta_value FROM %i pm INNER JOIN %i o ON o.id = pm.post_id WHERE pm.meta_id IN ({$in}) AND NOT EXISTS (SELECT 1 FROM %i x WHERE x.order_id = pm.post_id AND x.meta_key = pm.meta_key)", array_merge( array( $prefix . 'wc_orders_meta', $prefix . 'postmeta', $prefix . 'wc_orders' ), $ids, array( $prefix . 'wc_orders_meta' ) ) ) );
 
 		if ( false === $copied ) {
 			self::log_error( 'the order meta could not be copied to the orders table: ' . $wpdb->last_error );
@@ -576,8 +579,8 @@ class Yespo_Migration
 
 		list( $table, $column ) = Yespo_Marks::get_meta_tables( Yespo_Send_Queue::TYPE_ORDER, 0 )[0];
 
-		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table and column come from get_meta_tables(), values are prepared
-		$ids = $wpdb->get_col( $wpdb->prepare( "SELECT {$column} FROM {$table} WHERE meta_key = %s AND meta_value = %s AND {$column} > %d ORDER BY {$column} ASC LIMIT %d", Yespo_Marks::ORDER_KEY, self::LEGACY_MARK, (int) $state['cursor'], $size ) );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$ids = $wpdb->get_col( $wpdb->prepare( 'SELECT %i FROM %i WHERE meta_key = %s AND meta_value = %s AND %i > %d ORDER BY %i ASC LIMIT %d', $column, $table, Yespo_Marks::ORDER_KEY, self::LEGACY_MARK, $column, (int) $state['cursor'], $column, $size ) );
 
 		if ( ! is_array( $ids ) || '' !== $wpdb->last_error ) {
 			self::log_error( 'the order marks could not be read: ' . $wpdb->last_error );
@@ -592,10 +595,10 @@ class Yespo_Migration
 		$drop = $ids;
 
 		if ( ! $changed ) {
-			$list = implode( ',', $ids );
+			$in = Yespo_Marks::int_placeholders( count( $ids ) );
 
-			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- ids are cast to int, table and column come from get_meta_tables()
-			$rejected = $wpdb->get_col( $wpdb->prepare( "SELECT DISTINCT {$column} FROM {$table} WHERE meta_key = %s AND {$column} IN ({$list})", Yespo_Errors::BAD_REQUEST ) );
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- the IN list holds %d placeholders only
+			$rejected = $wpdb->get_col( $wpdb->prepare( "SELECT DISTINCT %i FROM %i WHERE meta_key = %s AND %i IN ({$in})", array_merge( array( $column, $table, Yespo_Errors::BAD_REQUEST, $column ), $ids ) ) );
 
 			if ( ! is_array( $rejected ) || '' !== $wpdb->last_error ) {
 				self::log_error( 'the rejected orders could not be read: ' . $wpdb->last_error );
@@ -650,8 +653,8 @@ class Yespo_Migration
 				continue;
 			}
 
-			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table is built from the site prefix, values are prepared
-			$deleted = $wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE meta_key = %s LIMIT %d", Yespo_Errors::BAD_REQUEST, $size ) );
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$deleted = $wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE meta_key = %s LIMIT %d', $table, Yespo_Errors::BAD_REQUEST, $size ) );
 
 			if ( false === $deleted ) {
 				self::log_error( 'the order meta ' . Yespo_Errors::BAD_REQUEST . ' could not be deleted: ' . $wpdb->last_error );
@@ -669,9 +672,12 @@ class Yespo_Migration
 	/**
 	 * The migration of the site is finished: the re-export is announced (the site has a key) and the data version stored.
 	 *
+	 * @param bool $from_batch True when called by a running batch: the action that runs is not counted as queued, so the action
+	 *                         that starts the export is queued without looking. From a page request the usual check
+	 *                         applies: a batch that is still queued runs after the migration and starts the export itself.
 	 * @return void
 	 */
-	private static function complete() {
+	private static function complete( $from_batch = false ) {
 		// The announcement goes first: a request that dies in between repeats the migration, which is harmless.
 		if ( Yespo_Site_State::has_key() ) {
 			update_option( self::REEXPORT_OPTION, array( 'since' => time() ), false );
@@ -679,6 +685,27 @@ class Yespo_Migration
 
 		update_option( self::DB_VERSION_OPTION, self::DATA_VERSION );
 		delete_option( self::STATE_OPTION );
+
+		// The export has waited for the migration: one more action of the batch hook starts it at once, in the queue run that
+		// is going on or the next one, and the site does not wait for its next cron run. Not done in this request: it may be
+		// a page view, and the export step takes seconds.
+		if ( Yespo_Site_State::has_key() ) {
+			self::schedule_batch( 0, $from_batch );
+		}
+	}
+
+	/**
+	 * One step of the export of the site, made by the action that complete() queued: the run starts from the "export pending"
+	 * state the migration set (what the cron does every minute). Nothing happens on a site that cannot send; the cron goes on.
+	 *
+	 * @return void
+	 */
+	private static function start_export() {
+		if ( ! Yespo_Site_State::has_key() || ! Yespo_Site_State::can_send() ) {
+			return;
+		}
+
+		Yespo_Export_Run::tick();
 	}
 
 	/**
@@ -928,19 +955,19 @@ class Yespo_Migration
 		$now    = time();
 		$expiry = (string) ( $now + self::LOCK_TTL );
 
-		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table is the options table of the site or of the main site, values are prepared
-		$added = $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$table} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", $name, $expiry ) );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$added = $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO %i (option_name, option_value, autoload) VALUES (%s, %s, 'no')", $table, $name, $expiry ) );
 
 		if ( 1 !== $added ) {
-			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table is the options table of the site or of the main site, values are prepared
-			$current = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$table} WHERE option_name = %s", $name ) );
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$current = $wpdb->get_var( $wpdb->prepare( 'SELECT option_value FROM %i WHERE option_name = %s', $table, $name ) );
 
 			if ( null === $current || (int) $current >= $now ) {
 				return false;
 			}
 
-			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table is the options table of the site or of the main site, values are prepared
-			$taken = $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET option_value = %s WHERE option_name = %s AND option_value = %s", $expiry, $name, $current ) );
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$taken = $wpdb->query( $wpdb->prepare( 'UPDATE %i SET option_value = %s WHERE option_name = %s AND option_value = %s', $table, $expiry, $name, $current ) );
 
 			if ( 1 !== $taken ) {
 				return false;
@@ -968,8 +995,8 @@ class Yespo_Migration
 
 		$table = self::get_lock_table( $network );
 
-		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table is the options table of the site or of the main site, values are prepared
-		$wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE option_name = %s AND option_value = %s", $name, self::$locks[ $name ] ) );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE option_name = %s AND option_value = %s', $table, $name, self::$locks[ $name ] ) );
 
 		unset( self::$locks[ $name ] );
 	}

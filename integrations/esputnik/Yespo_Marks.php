@@ -189,14 +189,11 @@ class Yespo_Marks
 		$storage = self::get_order_storage();
 		$prefix  = $wpdb->get_blog_prefix();
 
-		if ( $storage['hpos'] ) {
-			$sql = "SELECT 1 FROM {$prefix}wc_orders_meta WHERE order_id = %d AND meta_key = %s AND meta_value = %s LIMIT 1";
-		} else {
-			$sql = "SELECT 1 FROM {$prefix}postmeta WHERE post_id = %d AND meta_key = %s AND meta_value = %s LIMIT 1";
-		}
+		$table  = $prefix . ( $storage['hpos'] ? 'wc_orders_meta' : 'postmeta' );
+		$column = $storage['hpos'] ? 'order_id' : 'post_id';
 
-		// phpcs:ignore WordPress.DB
-		$found = $wpdb->get_var( $wpdb->prepare( $sql, $order_id, self::ORDER_KEY, $org_id ) );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$found = $wpdb->get_var( $wpdb->prepare( 'SELECT 1 FROM %i WHERE %i = %d AND meta_key = %s AND meta_value = %s LIMIT 1', $table, $column, $order_id, self::ORDER_KEY, $org_id ) );
 
 		return null !== $found;
 	}
@@ -221,6 +218,9 @@ class Yespo_Marks
 	 * Pieces of SQL to select the orders of the current site and to tell marked ones from unmarked ones, for the
 	 * authoritative order storage (the orders table, or posts). The order table has the alias o.
 	 *
+	 * Every piece is array( 'sql' => SQL with %i / %s placeholders, 'args' => their values ): names and values are never put
+	 * into the SQL text. Pieces are put into a statement by order_query().
+	 *
 	 * - from: table with the alias, id / created / modified: the columns, eligible: orders that are exported (shop orders
 	 *   only: no refunds, no checkout drafts);
 	 * - customer: a SELECT of the customer ids of the eligible orders of the site (the registered customers, not guests), to be
@@ -238,9 +238,8 @@ class Yespo_Marks
 	 *   With posts, from_unmarked is from and unmarked is NOT EXISTS: postmeta has no index on id and key together, a join
 	 *   would read all the meta rows of every order (about fifty), while NOT EXISTS is answered from the index on the key.
 	 * A site without an orgId has no valid mark: nothing is marked.
-	 * All values are escaped; the strings can be put into a query as they are.
 	 *
-	 * @return array
+	 * @return array[] Piece name => array( 'sql' => string, 'args' => array ).
 	 */
 	public static function get_order_sql() {
 		global $wpdb;
@@ -250,52 +249,92 @@ class Yespo_Marks
 		$org_id  = self::get_org_id();
 
 		if ( $storage['hpos'] ) {
-			$parts = array(
-				'from'     => "{$prefix}wc_orders o",
-				'id'       => 'o.id',
-				'created'  => 'o.date_created_gmt',
-				'modified' => 'o.date_updated_gmt',
-				'eligible' => "o.type = 'shop_order' AND o.status <> 'wc-checkout-draft' AND o.parent_order_id = 0",
+			$eligible = "o.type = 'shop_order' AND o.status <> 'wc-checkout-draft' AND o.parent_order_id = 0";
+			$parts    = array(
+				'from'      => array( 'sql' => '%i o', 'args' => array( $prefix . 'wc_orders' ) ),
+				'id'        => array( 'sql' => 'o.id', 'args' => array() ),
+				'created'   => array( 'sql' => 'o.date_created_gmt', 'args' => array() ),
+				'modified'  => array( 'sql' => 'o.date_updated_gmt', 'args' => array() ),
+				'eligible'  => array( 'sql' => $eligible, 'args' => array() ),
+				'customer'  => array( 'sql' => "SELECT o.customer_id FROM %i o WHERE o.customer_id > 0 AND {$eligible}", 'args' => array( $prefix . 'wc_orders' ) ),
+				'reachable' => array( 'sql' => "(o.customer_id > 0 OR COALESCE(o.billing_email, '') <> '' OR EXISTS (SELECT 1 FROM %i a WHERE a.order_id = o.id AND COALESCE(a.phone, '') <> ''))", 'args' => array( $prefix . 'wc_order_addresses' ) ),
 			);
-			$parts['customer'] = "SELECT o.customer_id FROM {$prefix}wc_orders o WHERE o.customer_id > 0 AND {$parts['eligible']}";
-			$parts['reachable'] = "(o.customer_id > 0 OR COALESCE(o.billing_email, '') <> '' OR EXISTS (SELECT 1 FROM {$prefix}wc_order_addresses a WHERE a.order_id = o.id AND COALESCE(a.phone, '') <> ''))";
-			$meta  = "{$prefix}wc_orders_meta m";
-			$link  = 'm.order_id = o.id';
+			$meta     = $prefix . 'wc_orders_meta';
+			$link     = 'm.order_id = o.id';
 		} else {
-			$parts = array(
-				'from'     => "{$prefix}posts o",
-				'id'       => 'o.ID',
-				'created'  => 'o.post_date_gmt',
-				'modified' => 'o.post_modified_gmt',
-				'eligible' => "o.post_type IN ('shop_order', 'shop_order_placehold') AND o.post_status <> 'wc-checkout-draft' AND o.post_parent = 0",
+			$eligible = "o.post_type IN ('shop_order', 'shop_order_placehold') AND o.post_status <> 'wc-checkout-draft' AND o.post_parent = 0";
+			$parts    = array(
+				'from'      => array( 'sql' => '%i o', 'args' => array( $prefix . 'posts' ) ),
+				'id'        => array( 'sql' => 'o.ID', 'args' => array() ),
+				'created'   => array( 'sql' => 'o.post_date_gmt', 'args' => array() ),
+				'modified'  => array( 'sql' => 'o.post_modified_gmt', 'args' => array() ),
+				'eligible'  => array( 'sql' => $eligible, 'args' => array() ),
+				'customer'  => array( 'sql' => "SELECT CAST(cm.meta_value AS UNSIGNED) FROM %i cm JOIN %i o ON o.ID = cm.post_id WHERE cm.meta_key = '_customer_user' AND cm.meta_value > '0' AND {$eligible}", 'args' => array( $prefix . 'postmeta', $prefix . 'posts' ) ),
+				'reachable' => array( 'sql' => "EXISTS (SELECT 1 FROM %i r WHERE r.post_id = o.ID AND r.meta_value <> '' AND (r.meta_key IN ('_billing_email', '_billing_phone', '_shipping_phone') OR (r.meta_key = '_customer_user' AND r.meta_value > '0')))", 'args' => array( $prefix . 'postmeta' ) ),
 			);
-			$parts['customer'] = "SELECT CAST(cm.meta_value AS UNSIGNED) FROM {$prefix}postmeta cm JOIN {$prefix}posts o ON o.ID = cm.post_id WHERE cm.meta_key = '_customer_user' AND cm.meta_value > '0' AND {$parts['eligible']}";
-			$parts['reachable'] = "EXISTS (SELECT 1 FROM {$prefix}postmeta r WHERE r.post_id = o.ID AND r.meta_value <> '' AND (r.meta_key IN ('_billing_email', '_billing_phone', '_shipping_phone') OR (r.meta_key = '_customer_user' AND r.meta_value > '0')))";
-			$meta  = "{$prefix}postmeta m";
-			$link  = 'm.post_id = o.ID';
+			$meta     = $prefix . 'postmeta';
+			$link     = 'm.post_id = o.ID';
 		}
 
 		if ( '' === $org_id ) {
-			$parts['marked']        = '1 = 0';
+			$parts['marked']        = array( 'sql' => '1 = 0', 'args' => array() );
 			$parts['from_unmarked'] = $parts['from'];
-			$parts['unmarked']      = '1 = 1';
+			$parts['unmarked']      = array( 'sql' => '1 = 1', 'args' => array() );
 
 			return $parts;
 		}
 
-		$mark = "m.meta_key = '" . esc_sql( self::ORDER_KEY ) . "' AND m.meta_value = '" . esc_sql( $org_id ) . "'";
-
-		$parts['marked'] = "EXISTS (SELECT 1 FROM {$meta} WHERE {$link} AND {$mark})";
+		$parts['marked'] = array(
+			'sql'  => "EXISTS (SELECT 1 FROM %i m WHERE {$link} AND m.meta_key = %s AND m.meta_value = %s)",
+			'args' => array( $meta, self::ORDER_KEY, $org_id ),
+		);
 
 		if ( $storage['hpos'] ) {
-			$parts['from_unmarked'] = "{$parts['from']} LEFT JOIN {$meta} ON {$link} AND {$mark}";
-			$parts['unmarked']      = 'm.order_id IS NULL';
+			$parts['from_unmarked'] = array(
+				'sql'  => "%i o LEFT JOIN %i m ON {$link} AND m.meta_key = %s AND m.meta_value = %s",
+				'args' => array( $prefix . 'wc_orders', $meta, self::ORDER_KEY, $org_id ),
+			);
+			$parts['unmarked']      = array( 'sql' => 'm.order_id IS NULL', 'args' => array() );
 		} else {
 			$parts['from_unmarked'] = $parts['from'];
-			$parts['unmarked']      = 'NOT ' . $parts['marked'];
+			$parts['unmarked']      = array( 'sql' => 'NOT ' . $parts['marked']['sql'], 'args' => $parts['marked']['args'] );
 		}
 
 		return $parts;
+	}
+
+	/**
+	 * Put the pieces of get_order_sql() into a statement.
+	 *
+	 * In the template {name} is replaced by the piece of that name; the %d, %s and %i placeholders of the template itself take
+	 * $args in order. The values of the pieces and of $args are collected in the order the placeholders stand in the result.
+	 *
+	 * @param string $template Statement, for example 'SELECT COUNT(*) FROM {from} WHERE {eligible} AND {created} < %s'.
+	 * @param array  $args     Values of the placeholders of the template.
+	 * @return array array( 'sql' => statement with placeholders, 'args' => values ), for $wpdb->prepare().
+	 */
+	public static function order_query( $template, $args = array() ) {
+		$pieces = self::get_order_sql();
+		$args   = array_values( (array) $args );
+		$sql    = '';
+		$values = array();
+
+		foreach ( (array) preg_split( '/(\{[a-z_]+\}|%[dsi])/', $template, -1, PREG_SPLIT_DELIM_CAPTURE ) as $part ) {
+			if ( preg_match( '/^\{([a-z_]+)\}$/', $part, $found ) && isset( $pieces[ $found[1] ] ) ) {
+				$sql   .= $pieces[ $found[1] ]['sql'];
+				$values = array_merge( $values, $pieces[ $found[1] ]['args'] );
+			} elseif ( preg_match( '/^%[dsi]$/', $part ) ) {
+				$sql     .= $part;
+				$values[] = array_shift( $args );
+			} else {
+				$sql .= $part;
+			}
+		}
+
+		return array(
+			'sql'  => $sql,
+			'args' => $values,
+		);
 	}
 
 	/**
@@ -319,7 +358,7 @@ class Yespo_Marks
 			return false;
 		}
 
-		if ( ! self::upsert_rows( $wpdb->usermeta, 'user_id', 'umeta_id', "SELECT ID FROM {$wpdb->users} WHERE ID IN (%LIST%)", $user_ids, $meta_key, $meta_value, $overwrite ) ) {
+		if ( ! self::upsert_rows( $wpdb->usermeta, 'user_id', 'umeta_id', array( 'SELECT %i FROM %i WHERE %i IN (%LIST%)', array( 'ID', $wpdb->users, 'ID' ) ), $user_ids, $meta_key, $meta_value, $overwrite ) ) {
 			self::log_error( 'usermeta ' . $meta_key . ' not written: ' . $wpdb->last_error );
 			self::flush_user_cache( $user_ids );
 			return false;
@@ -398,10 +437,10 @@ class Yespo_Marks
 		list( $table, $column ) = $targets[0];
 
 		foreach ( array_chunk( self::clean_ids( $ids ), self::CHUNK_SIZE ) as $chunk ) {
-			$list = implode( ',', $chunk );
+			$in = self::int_placeholders( count( $chunk ) );
 
-			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- ids are cleaned to int, table and column come from get_meta_tables()
-			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT {$column} AS id, meta_value FROM {$table} WHERE meta_key = %s AND {$column} IN ({$list})", $meta_key ), ARRAY_A );
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- the IN list holds %d placeholders only
+			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT %i AS id, meta_value FROM %i WHERE meta_key = %s AND %i IN ({$in})", array_merge( array( $column, $table, $meta_key, $column ), $chunk ) ), ARRAY_A );
 
 			foreach ( (array) $rows as $row ) {
 				$result[ (int) $row['id'] ] = (string) $row['meta_value'];
@@ -438,7 +477,7 @@ class Yespo_Marks
 			foreach ( array_chunk( $ids, 200 ) as $chunk ) {
 				if ( 0 === $index ) {
 					$pairs  = array();
-					$values = array( $meta_key );
+					$values = array( $target[0], $meta_key, $target[1] );
 
 					foreach ( $chunk as $id ) {
 						$pairs[]  = '(%d, %s)';
@@ -446,14 +485,14 @@ class Yespo_Marks
 						$values[] = (string) $id_values[ $id ];
 					}
 
-					// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table and column come from get_meta_tables(), the pairs are fixed placeholders
-					$deleted = $wpdb->query( $wpdb->prepare( "DELETE FROM {$target[0]} WHERE meta_key = %s AND ({$target[1]}, meta_value) IN (" . implode( ', ', $pairs ) . ')', $values ) );
+					// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- the pairs are fixed placeholders
+					$deleted = $wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE meta_key = %s AND (%i, meta_value) IN (' . implode( ', ', $pairs ) . ')', $values ) );
 				} else {
 					// The other storage follows the authoritative one whatever value it holds: every item whose row is gone there.
-					$list = implode( ',', $chunk );
+					$in = self::int_placeholders( count( $chunk ) );
 
-					// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- ids are cleaned to int, table and column come from get_meta_tables()
-					$deleted = $wpdb->query( $wpdb->prepare( "DELETE t FROM {$target[0]} t WHERE t.meta_key = %s AND t.{$target[1]} IN ({$list}) AND NOT EXISTS (SELECT 1 FROM {$targets[0][0]} a WHERE a.{$targets[0][1]} = t.{$target[1]} AND a.meta_key = %s)", $meta_key, $meta_key ) );
+					// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- the IN list holds %d placeholders only
+					$deleted = $wpdb->query( $wpdb->prepare( "DELETE t FROM %i t WHERE t.meta_key = %s AND t.%i IN ({$in}) AND NOT EXISTS (SELECT 1 FROM %i a WHERE a.%i = t.%i AND a.meta_key = %s)", array_merge( array( $target[0], $meta_key, $target[1] ), $chunk, array( $targets[0][0], $targets[0][1], $target[1], $meta_key ) ) ) );
 				}
 
 				if ( false === $deleted ) {
@@ -493,8 +532,8 @@ class Yespo_Marks
 
 		foreach ( self::get_meta_tables( $type, $blog_id ) as $index => $target ) {
 			if ( 0 === $index ) {
-				// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table and column come from get_meta_tables(), values are prepared
-				$rows    = $wpdb->query( $wpdb->prepare( "UPDATE {$target[0]} SET meta_value = %s WHERE meta_key = %s AND {$target[1]} = %d AND meta_value = %s", $new, $meta_key, $id, $old ) );
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+				$rows    = $wpdb->query( $wpdb->prepare( 'UPDATE %i SET meta_value = %s WHERE meta_key = %s AND %i = %d AND meta_value = %s', $target[0], $new, $meta_key, $target[1], $id, $old ) );
 				$changed = ( false !== $rows && $rows > 0 );
 
 				if ( ! $changed ) {
@@ -505,8 +544,8 @@ class Yespo_Marks
 			}
 
 			// The authoritative row changed, so the other storage follows it whatever value it holds.
-			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table and column come from get_meta_tables(), values are prepared
-			$wpdb->query( $wpdb->prepare( "UPDATE {$target[0]} SET meta_value = %s WHERE meta_key = %s AND {$target[1]} = %d", $new, $meta_key, $id ) );
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$wpdb->query( $wpdb->prepare( 'UPDATE %i SET meta_value = %s WHERE meta_key = %s AND %i = %d', $target[0], $new, $meta_key, $target[1], $id ) );
 		}
 
 		self::flush_meta_cache( $type, array( $id ), $blog_id );
@@ -534,27 +573,33 @@ class Yespo_Marks
 
 		list( $table, $column ) = $targets[0];
 
-		$skip = '';
+		$skip_sql  = '';
+		$skip_args = array();
 
 		if ( $skip_legacy_order_mark && Yespo_Send_Queue::TYPE_ORDER === $type ) {
 			// An order with the old mark "true" and no valid mark waits for the conversion of its mark. Version 1.2.2 wrote "true"
 			// to the post meta of the placeholder post of an order even when the orders table is the authoritative storage.
-			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table and column come from get_meta_tables(), the value is prepared
-			$legacy = $wpdb->prepare( "EXISTS (SELECT 1 FROM {$table} m WHERE m.{$column} = f.{$column} AND m.meta_key = %s AND m.meta_value = 'true')", self::ORDER_KEY );
+			$legacy_sql  = "EXISTS (SELECT 1 FROM %i m WHERE m.%i = f.%i AND m.meta_key = %s AND m.meta_value = 'true')";
+			$legacy_args = array( $table, $column, $column, self::ORDER_KEY );
 
 			if ( self::get_order_storage()['hpos'] ) {
-				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table and column come from get_meta_tables(), the value is prepared
-				$legacy = "({$legacy} OR " . $wpdb->prepare( "EXISTS (SELECT 1 FROM {$wpdb->get_blog_prefix()}postmeta pm WHERE pm.post_id = f.{$column} AND pm.meta_key = %s AND pm.meta_value = 'true')", self::ORDER_KEY ) . ')';
+				$legacy_sql  = "({$legacy_sql} OR EXISTS (SELECT 1 FROM %i pm WHERE pm.post_id = f.%i AND pm.meta_key = %s AND pm.meta_value = 'true'))";
+				$legacy_args = array_merge( $legacy_args, array( $wpdb->get_blog_prefix() . 'postmeta', $column, self::ORDER_KEY ) );
 			}
 
-			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table and column come from get_meta_tables(), values are prepared
-			$valid = $wpdb->prepare( "EXISTS (SELECT 1 FROM {$table} v WHERE v.{$column} = f.{$column} AND v.meta_key = %s AND v.meta_value = %s)", self::ORDER_KEY, self::get_org_id() );
+			$valid_sql  = 'EXISTS (SELECT 1 FROM %i v WHERE v.%i = f.%i AND v.meta_key = %s AND v.meta_value = %s)';
+			$valid_args = array( $table, $column, $column, self::ORDER_KEY, self::get_org_id() );
 
-			$skip = " AND NOT ({$legacy} AND NOT {$valid})";
+			$skip_sql  = " AND NOT ({$legacy_sql} AND NOT {$valid_sql})";
+			$skip_args = array_merge( $legacy_args, $valid_args );
 		}
 
-		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table and column come from get_meta_tables(), the extra condition is built from prepared parts
-		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT f.{$column} AS id, f.meta_value FROM {$table} f WHERE f.meta_key = %s AND CAST(f.meta_value AS UNSIGNED) <= %d{$skip} ORDER BY CAST(f.meta_value AS UNSIGNED) ASC, f.{$column} ASC LIMIT %d", $meta_key, $max_value, $limit ), ARRAY_A );
+		// The statement is put together from fixed pieces only (every name and value goes in as a placeholder).
+		$sql  = 'SELECT f.%i AS id, f.meta_value FROM %i f WHERE f.meta_key = %s AND CAST(f.meta_value AS UNSIGNED) <= %d' . $skip_sql . ' ORDER BY CAST(f.meta_value AS UNSIGNED) ASC, f.%i ASC LIMIT %d';
+		$args = array_merge( array( $column, $table, $meta_key, $max_value ), $skip_args, array( $column, $limit ) );
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared -- placeholders and values are built together from fixed pieces
+		$rows = $wpdb->get_results( $wpdb->prepare( $sql, $args ), ARRAY_A );
 
 		$result = array();
 
@@ -594,10 +639,10 @@ class Yespo_Marks
 		$marked   = array();
 
 		foreach ( array_chunk( $ids, self::CHUNK_SIZE ) as $chunk ) {
-			$list = implode( ',', $chunk );
+			$in = self::int_placeholders( count( $chunk ) );
 
-			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- ids are cleaned to int, table and column come from get_meta_tables()
-			$found = $wpdb->get_col( $wpdb->prepare( "SELECT DISTINCT {$column} FROM {$table} WHERE meta_key = %s AND meta_value = %s AND {$column} IN ({$list})", $meta_key, $org_id ) );
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- the IN list holds %d placeholders only
+			$found = $wpdb->get_col( $wpdb->prepare( "SELECT DISTINCT %i FROM %i WHERE meta_key = %s AND meta_value = %s AND %i IN ({$in})", array_merge( array( $column, $table, $meta_key, $org_id, $column ), $chunk ) ) );
 
 			foreach ( (array) $found as $id ) {
 				$marked[] = (int) $id;
@@ -625,12 +670,12 @@ class Yespo_Marks
 			$table  = "{$prefix}wc_orders_meta";
 			$id_col = 'order_id';
 			$pk_col = 'id';
-			$exists = "SELECT id FROM {$prefix}wc_orders WHERE id IN (%LIST%) AND type = 'shop_order'";
+			$exists = array( "SELECT %i FROM %i WHERE %i IN (%LIST%) AND type = 'shop_order'", array( 'id', "{$prefix}wc_orders", 'id' ) );
 		} else {
 			$table  = "{$prefix}postmeta";
 			$id_col = 'post_id';
 			$pk_col = 'meta_id';
-			$exists = "SELECT ID FROM {$prefix}posts WHERE ID IN (%LIST%) AND post_type IN ('shop_order', 'shop_order_placehold')";
+			$exists = array( "SELECT %i FROM %i WHERE %i IN (%LIST%) AND post_type IN ('shop_order', 'shop_order_placehold')", array( 'ID', "{$prefix}posts", 'ID' ) );
 		}
 
 		if ( ! self::upsert_rows( $table, $id_col, $pk_col, $exists, $order_ids, $meta_key, $meta_value, $overwrite ) ) {
@@ -751,8 +796,8 @@ class Yespo_Marks
 
 		$prefix = $wpdb->get_blog_prefix( $blog_id );
 
-		// phpcs:ignore WordPress.DB
-		$value = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$prefix}options WHERE option_name = %s LIMIT 1", $name ) );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$value = $wpdb->get_var( $wpdb->prepare( 'SELECT option_value FROM %i WHERE option_name = %s LIMIT 1', $prefix . 'options', $name ) );
 
 		return null === $value ? false : maybe_unserialize( $value );
 	}
@@ -881,6 +926,16 @@ class Yespo_Marks
 	}
 
 	/**
+	 * Placeholders of an IN list of integers.
+	 *
+	 * @param int $count Number of values.
+	 * @return string For example "%d, %d, %d".
+	 */
+	public static function int_placeholders( $count ) {
+		return implode( ', ', array_fill( 0, max( 1, (int) $count ), '%d' ) );
+	}
+
+	/**
 	 * @param string $type    Yespo_Send_Queue::TYPE_CONTACT or TYPE_ORDER.
 	 * @param int[]  $ids     User ids or order ids.
 	 * @param int    $blog_id Resolved blog id.
@@ -903,7 +958,7 @@ class Yespo_Marks
 	 * @param string $table       Meta table.
 	 * @param string $id_col      Column with the id of the user or order.
 	 * @param string $pk_col      Primary key column of the meta table.
-	 * @param string $owner_query SELECT of the ids that exist, with %LIST% in place of the id list.
+	 * @param array  $owner_query SELECT of the ids that exist and its values: array( SQL with %i placeholders and %LIST% in place of the id list, values of the %i placeholders ).
 	 * @param int[]  $ids         Cleaned ids.
 	 * @param string $meta_key    Meta key.
 	 * @param string $meta_value  Value.
@@ -914,8 +969,10 @@ class Yespo_Marks
 		global $wpdb;
 
 		foreach ( array_chunk( $ids, self::CHUNK_SIZE ) as $chunk ) {
-			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- names are built by the callers from the site prefix, ids are cleaned to int
-			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT {$pk_col} AS pk, {$id_col} AS owner FROM {$table} WHERE meta_key = %s AND {$id_col} IN (" . implode( ',', $chunk ) . ')', $meta_key ), ARRAY_A );
+			$in = self::int_placeholders( count( $chunk ) );
+
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- the IN list holds %d placeholders only
+			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT %i AS pk, %i AS owner FROM %i WHERE meta_key = %s AND %i IN ({$in})", array_merge( array( $pk_col, $id_col, $table, $meta_key, $id_col ), $chunk ) ), ARRAY_A );
 
 			// A database error must not look like "no rows": every id would get a second row.
 			if ( ! is_array( $rows ) || '' !== $wpdb->last_error ) {
@@ -931,8 +988,10 @@ class Yespo_Marks
 			}
 
 			if ( $overwrite && ! empty( $pks ) ) {
-				// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- names are built by the callers from the site prefix, primary keys are cast to int
-				if ( false === $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET meta_value = %s WHERE {$pk_col} IN (" . implode( ',', $pks ) . ')', $meta_value ) ) ) {
+				$in_pks = self::int_placeholders( count( $pks ) );
+
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- the IN list holds %d placeholders only
+				if ( false === $wpdb->query( $wpdb->prepare( "UPDATE %i SET meta_value = %s WHERE %i IN ({$in_pks})", array_merge( array( $table, $meta_value, $pk_col ), $pks ) ) ) ) {
 					return false;
 				}
 			}
@@ -943,8 +1002,11 @@ class Yespo_Marks
 				continue;
 			}
 
-			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the owner query is built by the callers from the site prefix, ids are cleaned to int
-			$owners = $wpdb->get_col( str_replace( '%LIST%', implode( ',', $missing ), $owner_query ) );
+			// The owner query is a fixed statement of the callers (names as %i placeholders) with the id list put in its place.
+			$owner_sql = str_replace( '%LIST%', self::int_placeholders( count( $missing ) ), $owner_query[0] );
+
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared -- placeholders and values are built together from fixed pieces
+			$owners = $wpdb->get_col( $wpdb->prepare( $owner_sql, array_merge( $owner_query[1], array_values( $missing ) ) ) );
 
 			if ( ! is_array( $owners ) || ! empty( $wpdb->last_error ) ) {
 				return false;
@@ -954,14 +1016,18 @@ class Yespo_Marks
 				continue;
 			}
 
-			$values = array();
+			$rows_sql = array();
+			$values   = array( $table, $id_col );
 
 			foreach ( $owners as $owner ) {
-				$values[] = $wpdb->prepare( '(%d, %s, %s)', $owner, $meta_key, $meta_value );
+				$rows_sql[] = '(%d, %s, %s)';
+				$values[]   = (int) $owner;
+				$values[]   = $meta_key;
+				$values[]   = $meta_value;
 			}
 
-			// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- names are built by the callers from the site prefix, each row is prepared
-			if ( false === $wpdb->query( "INSERT INTO {$table} ({$id_col}, meta_key, meta_value) VALUES " . implode( ', ', $values ) ) ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- the rows are fixed placeholders
+			if ( false === $wpdb->query( $wpdb->prepare( 'INSERT INTO %i (%i, meta_key, meta_value) VALUES ' . implode( ', ', $rows_sql ), $values ) ) ) {
 				return false;
 			}
 		}

@@ -94,6 +94,7 @@ function yespo_uninstall() { // phpcs:ignore
 		'yespo_auth_log',
 		'yespo_removed_users',
 		'yespo_errors',
+		'yespo_pending_deletes',
 	);
 
 	foreach ( $tables as $table ) {
@@ -129,6 +130,7 @@ function yespo_uninstall() { // phpcs:ignore
 		'yespo_reexport_pending',
 		'yespo_export_lock',
 		'yespo_export_tick',
+		'yespo_pending_delete_lock',
 		'yespo_export_last_run',
 		'yespo_orders_window_since',
 		'yespo_migration_state',
@@ -271,6 +273,7 @@ function yespo_uninstall_network() {
 		'yespo_auth_log',
 		'yespo_removed_users',
 		'yespo_errors',
+		'yespo_pending_deletes',
 	);
 
 	// phpcs:ignore WordPress.DB.DirectDatabaseQuery
@@ -341,8 +344,8 @@ function yespo_uninstall_delete_order_meta( $table, $keys ) {
 	$list = implode( ', ', array_fill( 0, count( $keys ), '%s' ) );
 
 	do {
-		// phpcs:ignore WordPress.DB, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table is built from the site prefix, the keys use fixed %s placeholders
-		$deleted = $wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE meta_key IN ({$list}) LIMIT 5000", $keys ) );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the IN list holds %s placeholders only
+		$deleted = $wpdb->query( $wpdb->prepare( "DELETE FROM %i WHERE meta_key IN ({$list}) LIMIT 5000", array_merge( array( $table ), $keys ) ) );
 	} while ( is_int( $deleted ) && $deleted >= 5000 );
 }
 

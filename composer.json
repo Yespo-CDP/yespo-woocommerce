@@ -23,8 +23,7 @@
     "inpsyde/assets": "*",
 
     "wpbp/debug": "*",
-    "wpbp/i18n-notice": "*",
-    "wpdesk/wp-notice": "*"
+    "wpbp/i18n-notice": "*"
   },
   "config": {
     "platform": {

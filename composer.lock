@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "ef0bf771af496ad9d344250afef8803c",
+    "content-hash": "f7ca9464b2f0005c60bbf38ef0bf5435",
     "packages": [
         {
             "name": "inpsyde/assets",
@@ -81,16 +81,16 @@
         },
         {
             "name": "inpsyde/wp-context",
-            "version": "dev-main",
+            "version": "1.5.1",
             "source": {
                 "type": "git",
                 "url": "https://github.com/inpsyde/wp-context.git",
-                "reference": "fa84b0db1275a80b32df9b32aa1c5371ae3f6408"
+                "reference": "1350ada72517f5d374bff9409b4ea5a02377ec1a"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/inpsyde/wp-context/zipball/fa84b0db1275a80b32df9b32aa1c5371ae3f6408",
-                "reference": "fa84b0db1275a80b32df9b32aa1c5371ae3f6408",
+                "url": "https://api.github.com/repos/inpsyde/wp-context/zipball/1350ada72517f5d374bff9409b4ea5a02377ec1a",
+                "reference": "1350ada72517f5d374bff9409b4ea5a02377ec1a",
                 "shasum": ""
             },
             "require": {
@@ -104,7 +104,6 @@
                 "phpunit/phpunit": "~7.5.20 || ^8",
                 "vimeo/psalm": "^4.27.0"
             },
-            "default-branch": true,
             "type": "library",
             "extra": {
                 "branch-alias": {
@@ -118,13 +117,13 @@
             },
             "notification-url": "https://packagist.org/downloads/",
             "license": [
-                "GPL-2.0-or-later"
+                "gpl-2.0-or-later"
             ],
             "authors": [
                 {
-                    "name": "Syde GmbH",
-                    "email": "hello@syde.com",
-                    "homepage": "https://syde.com/",
+                    "name": "Inpsyde GmbH",
+                    "email": "hello@inpsyde.com",
+                    "homepage": "https://inpsyde.com/",
                     "role": "Company"
                 },
                 {
@@ -136,9 +135,10 @@
             "description": "A single-class utility to check the running context in WordPress sites.",
             "support": {
                 "issues": "https://github.com/inpsyde/wp-context/issues",
-                "source": "https://github.com/inpsyde/wp-context/tree/main"
+                "source": "https://github.com/inpsyde/wp-context/tree/1.5.1"
             },
-            "time": "2025-01-20T07:34:15+00:00"
+            "time": "2024-10-16T10:44:18+00:00",
+            "published-time": "2024-10-16T10:46:37+00:00"
         },
         {
             "name": "micropackage/internationalization",
@@ -239,6 +239,7 @@
     "aliases": [],
     "minimum-stability": "dev",
     "stability-flags": {
+        "inpsyde/wp-context": 0,
         "micropackage/requirements": 0
     },
     "prefer-stable": false,

@@ -688,19 +688,6 @@ add_action( 'yespo_send_retry', 'yespo_send_retry_function', 10, 3 );
 /***
  * EXPORT USERS
  */
-/*** Get total users number ***/
-function yespo_get_all_users_total_function() {
-	if ( ! current_user_can( 'manage_options' ) ) {
-		wp_send_json_error( 'Forbidden', 403 );
-		wp_die();
-	}
-	$users = (new Yespo\Integrations\Esputnik\Yespo_Export_Users)->get_users_total_count();
-	if($users > 0) wp_send_json(intval($users));
-	else wp_send_json( 0 );
-	wp_die();
-}
-add_action('wp_ajax_get_users_total', 'yespo_get_all_users_total_function');
-
 /*** The initial export as the page shows it: a run is started when one is due (the page counts nothing), then the current or the last run ***/
 function yespo_get_all_users_total_export_function() {
 
@@ -824,19 +811,6 @@ add_action( \Yespo\Integrations\Esputnik\Yespo_Pending_Deletes::HOOK, 'yespo_sen
 /***
  * EXPORT ORDERS
  */
-/*** Get total orders number ***/
-function yespo_get_all_orders_total_function() {
-	if ( ! current_user_can( 'manage_options' ) ) {
-		wp_send_json_error( 'Forbidden', 403 );
-		wp_die();
-	}
-	$orders = (new Yespo\Integrations\Esputnik\Yespo_Export_Orders)->get_total_orders();
-	if($orders > 0) wp_send_json($orders);
-	else wp_send_json(0);
-	wp_die();
-}
-add_action('wp_ajax_get_orders_total', 'yespo_get_all_orders_total_function');
-
 /*** set label of creation time to order ***/
 function yespo_add_order_time($order_id) {
 	if (!$order_id || !class_exists('WooCommerce')) {

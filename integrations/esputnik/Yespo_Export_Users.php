@@ -165,20 +165,6 @@ class Yespo_Export_Users
 			)
 		);
 	}
-
-	public function get_users_total_count(){
-		global $wpdb;
-		$capabilities_meta_key = esc_sql($wpdb->prefix . 'capabilities');
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		return $wpdb->get_var(
-			$wpdb->prepare(
-				"SELECT COUNT(*) FROM %i WHERE meta_key = %s",
-				$wpdb->usermeta,
-				$capabilities_meta_key
-			)
-		);
-	}
 	/**
 	 * Customers the selection of the export finds now (the total of a run, counted once when the run starts).
 	 *

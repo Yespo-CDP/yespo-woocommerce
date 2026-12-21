@@ -50,7 +50,6 @@ class Yespo_Localization
 			//'getCurrentStatus500Nonce' => wp_nonce_field('yespo_get_current_status_500', 'yespo_get_current_status_500_nonce', true, false),
 			'getCurrentStatus500Nonce' => wp_create_nonce('yespo_get_current_status_500'),
 
-			'getWebtrackingScriptNonce' => wp_nonce_field('yespo_get_webtracking_script', 'yespo_get_webtracking_script_nonce', true, false),
 			'getTryAgainText' => esc_html__( 'Try again', 'yespo-cdp' ),
 			'getTryAgainWebtrackingSpanText' => esc_html__( 'Unable to install Site script.', 'yespo-cdp' ),
 			'getTryAgainWebpushSpanText' => esc_html__( 'Unable to install Web Push script.', 'yespo-cdp' ),
@@ -66,11 +65,9 @@ class Yespo_Localization
 
 			'yespoGetAccountYespoNameNonce' => wp_create_nonce('yespo_get_account_yespo_name'),
 			'yespoCheckApiAuthorizationYespoNonce' => wp_create_nonce('yespo_check_api_authorization_yespo'),
-			'yespoGetUsersTotalNonce' => wp_create_nonce('get_users_total'),
 			'yespoGetUsersTotalExportNonce' => wp_create_nonce('yespo_get_users_total_export'),
 			'yespoGetProcessExportUsersDataToEsputnikNonce' => wp_create_nonce('yespo_get_process_export_users_data_to_esputnik'),
 
-			'yespoGetOrdersTotalNonce' => wp_create_nonce('get_orders_total'),
 			'yespoStopExportDataToYespoNonce' => wp_create_nonce('yespo_stop_export_data_to_yespo'),
 			'yespoResumeExportDataNonce' => wp_create_nonce('yespo_resume_export_data')
 

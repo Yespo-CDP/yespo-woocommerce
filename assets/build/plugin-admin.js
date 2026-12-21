@@ -42,7 +42,6 @@ class YespoExportData {
 		this.getWebtrackingStatus = yespoVars.getWebtrackingStatus;
 		this.setConfiguringWebtrackingScript = '#setConfiguringWebtrackingScript';
 
-		this.getWebtrackingScriptNonce = yespoVars.getWebtrackingScriptNonce;
 		this.getTryAgainText = yespoVars.getTryAgainText;
 		this.getTryAgainWebtrackingSpanText = yespoVars.getTryAgainWebtrackingSpanText;
 		this.getTryAgainWebpushSpanText = yespoVars.getTryAgainWebpushSpanText;
@@ -52,11 +51,9 @@ class YespoExportData {
 
 		this.yespoGetAccountYespoNameNonce = yespoVars.yespoGetAccountYespoNameNonce;
 		this.yespoCheckApiAuthorizationYespoNonce = yespoVars.yespoCheckApiAuthorizationYespoNonce;
-		this.yespoGetUsersTotalNonce = yespoVars.yespoGetUsersTotalNonce;
 		this.yespoGetUsersTotalExportNonce = yespoVars.yespoGetUsersTotalExportNonce;
 		this.yespoGetProcessExportUsersDataToEsputnikNonce = yespoVars.yespoGetProcessExportUsersDataToEsputnikNonce;
 
-		this.yespoGetOrdersTotalNonce = yespoVars.yespoGetOrdersTotalNonce;
 		this.yespoStopExportDataToYespoNonce = yespoVars.yespoStopExportDataToYespoNonce;
 		this.yespoResumeExportDataNonce = yespoVars.yespoResumeExportDataNonce;
 

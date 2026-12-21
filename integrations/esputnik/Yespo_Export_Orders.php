@@ -298,14 +298,6 @@ class Yespo_Export_Orders
 		);
 	}
 
-	public function get_total_orders(){
-		global $wpdb;
-		$query = Yespo_Marks::order_query('SELECT COUNT(*) FROM {from} WHERE {eligible}');
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- placeholders and values are built together from fixed pieces
-		return $wpdb->get_var($wpdb->prepare($query['sql'], $query['args']));
-	}
-
 	/**
 	 * Number of the orders the export sends from the cursor on: shop orders without a valid mark, older than the selection
 	 * period, with someone to attach them to (see get_export_where()).

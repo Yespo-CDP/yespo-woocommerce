@@ -739,38 +739,37 @@ function yespo_get_process_export_users_function(){
 }
 add_action('wp_ajax_yespo_get_process_export_users_data_to_esputnik', 'yespo_get_process_export_users_function');
 
-/*** Remove a user (single site): a restorable delete is recorded for the site and sent by its export cron ***/
+/*** Remove a user (single site): the orders of the user are flagged (never sent again), and a restorable delete is recorded for the
+ * site and sent by its export cron ***/
 function yespo_delete_woocommerce_user_function( $user_id ) {
-	// In a network this hook only removes the user from one site (Remove, or wp_delete_user()): nothing is sent. The deletion
-	// of the user from the network is handled by yespo_network_delete_user_function().
+	// In a network this hook only removes the user from one site (Remove, or wp_delete_user()): nothing is flagged or sent. The
+	// deletion of the user from the network is handled by yespo_network_delete_user_function().
 	if ( is_multisite() ) {
 		return;
 	}
-	// Every deleted user of a site that has a key, as 1.2.2 reached them: the delete is recorded as a pending row of the site (also
-	// while the site is idle or Yespo is unavailable) with the guard row of the order window, and the export cron sends it.
-	$user  = get_userdata( $user_id );
-	$email = ( $user && $user->user_email ) ? $user->user_email : '';
+	// Before WooCommerce zeroes the customer id of the orders (deleted_user); a failure only goes to the log.
+	\Yespo\Integrations\Esputnik\Yespo_Order_Guard::on_user_deleted( $user_id );
 
-	\Yespo\Integrations\Esputnik\Yespo_Contact::add_pending_delete( $user_id, get_current_blog_id(), \Yespo\Integrations\Esputnik\Yespo_Contact::DELETE_ACTION, $email );
+	// Every deleted user of a site that has a key, as 1.2.2 reached them: the delete is recorded as a pending row of the site (also
+	// while the site is idle or Yespo is unavailable), and the export cron sends it.
+	\Yespo\Integrations\Esputnik\Yespo_Contact::add_pending_delete( $user_id, get_current_blog_id(), \Yespo\Integrations\Esputnik\Yespo_Contact::DELETE_ACTION );
 }
 add_action( 'delete_user', 'yespo_delete_woocommerce_user_function');
 
-/*** A user is deleted from the network (fires before anything is removed): a restorable delete is recorded for every site
- * where the customer has a valid contact mark, and sent by the export cron of that site ***/
+/*** A user is deleted from the network (fires before anything is removed): the orders of the user are flagged on every site of the
+ * user, and a restorable delete is recorded for every site where the customer has a valid contact mark and sent by the export
+ * cron of that site ***/
 function yespo_network_delete_user_function( $user_id, $user = null ) {
-	if ( ! $user instanceof WP_User ) {
-		$user = get_userdata( $user_id );
-	}
-	$email = ( $user && $user->user_email ) ? $user->user_email : '';
+	\Yespo\Integrations\Esputnik\Yespo_Order_Guard::on_network_user_deleted( $user_id, $user );
 
 	foreach ( \Yespo\Integrations\Esputnik\Yespo_Marks::get_valid_mark_sites( $user_id ) as $blog_id ) {
-		\Yespo\Integrations\Esputnik\Yespo_Contact::add_pending_delete( $user_id, $blog_id, \Yespo\Integrations\Esputnik\Yespo_Contact::DELETE_ACTION, $email );
+		\Yespo\Integrations\Esputnik\Yespo_Contact::add_pending_delete( $user_id, $blog_id, \Yespo\Integrations\Esputnik\Yespo_Contact::DELETE_ACTION );
 	}
 }
 add_action( 'wpmu_delete_user', 'yespo_network_delete_user_function', 10, 2 );
 
-/*** Remove personal data from Yespo after erase personal data: recorded for the account of the current site (also when the
- * site cannot send now) and sent by its export cron ***/
+/*** Remove personal data from Yespo after erase personal data: the orders of the user are flagged, the erase is recorded for the
+ * account of the current site (also when the site cannot send now) and sent by its export cron ***/
 function yespo_clean_user_data_after_data_erased_function( $erased ){
 	if ( ! is_numeric( $erased ) || $erased <= 0 ) {
 		return;
@@ -787,6 +786,9 @@ function yespo_clean_user_data_after_data_erased_function( $erased ){
 	}
 
 	if ( $user && $user->ID ) {
+		// The orders of the erased user (the account still exists) are never sent again; a failure only goes to the log.
+		\Yespo\Integrations\Esputnik\Yespo_Order_Guard::on_user_erased( $user );
+
 		\Yespo\Integrations\Esputnik\Yespo_Contact::add_pending_delete(
 			$user->ID,
 			get_current_blog_id(),

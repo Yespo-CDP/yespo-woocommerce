@@ -378,11 +378,9 @@ class Yespo_Contact
 	 * @param int    $user_id User id (the externalCustomerId of the contact).
 	 * @param int    $blog_id Target blog id, the site of the account the contact is deleted from.
 	 * @param string $action  DELETE_ACTION (erase=false) or ERASE_ACTION (erase=true).
-	 * @param string $email   E-mail of a user that is removed: the 6-minute guard of the order window is written for it on the
-	 *                        target site too. Empty for none.
 	 * @return bool The row was written.
 	 */
-	public static function add_pending_delete($user_id, $blog_id, $action, $email = ''){
+	public static function add_pending_delete($user_id, $blog_id, $action){
 		global $wpdb;
 
 		$user_id = absint($user_id);
@@ -423,20 +421,6 @@ class Yespo_Contact
 				'the ' . $action . ' of user ' . $user_id . ' could not be recorded: ' . $wpdb->last_error
 			);
 			return false;
-		}
-
-		$removed_table = $prefix . 'yespo_removed_users';
-
-		if ($email !== '' && self::table_exists($removed_table)) {
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-			$wpdb->query(
-				$wpdb->prepare(
-					"INSERT INTO %i (email, time) VALUES (%s, %s)",
-					$removed_table,
-					$email,
-					self::get_site_time($blog_id)
-				)
-			);
 		}
 
 		return true;
@@ -590,31 +574,5 @@ class Yespo_Contact
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		return $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($table))) === $table;
-	}
-
-	/**
-	 * Local time of a site as current_time('mysql') gives it there (the guard table of the order window keeps site time). Read
-	 * from the options of the site without switching to it.
-	 *
-	 * @param int $blog_id Blog id.
-	 * @return string
-	 */
-	private static function get_site_time($blog_id){
-		if (!is_multisite() || (int) $blog_id === (int) get_current_blog_id()) return current_time('mysql');
-
-		$zone = (string) get_blog_option($blog_id, 'timezone_string', '');
-		$offset = 0;
-
-		if ($zone !== '') {
-			try {
-				$offset = (new \DateTimeZone($zone))->getOffset(new \DateTime('now', new \DateTimeZone('UTC')));
-			} catch (\Exception $e) {
-				$offset = 0;
-			}
-		} else {
-			$offset = (int) round((float) get_blog_option($blog_id, 'gmt_offset', 0) * HOUR_IN_SECONDS);
-		}
-
-		return gmdate('Y-m-d H:i:s', time() + $offset);
 	}
 }

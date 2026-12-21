@@ -40,6 +40,11 @@ class Yespo_Marks
 	// Ids per query.
 	const CHUNK_SIZE = 1000;
 
+	// Order meta written when the customer of the order is deleted or erased: such an order is never sent to Yespo again.
+	// Not removed on uninstall (a privacy marker). WooCommerce marks the orders it anonymizes with "_anonymized" = "yes".
+	const REMOVED_CUSTOMER_KEY = 'yespo_removed_customer';
+	const ANONYMIZED_KEY       = '_anonymized';
+
 	/**
 	 * Name of a per-site key of the plugin: the blog prefix of the site and the name.
 	 *
@@ -229,6 +234,10 @@ class Yespo_Marks
 	 *   email or a billing / shipping phone (the order builder falls back to the shipping phone). An order without any of them
 	 *   is not selected for the export;
 	 * - marked: a condition on o that holds when the order carries a mark equal to the orgId of the site;
+	 * - not_removed: a condition on o that holds when the order carries neither the flag of a removed customer nor
+	 *   WooCommerce's "_anonymized" = "yes": the export never selects the orders that fail it. It is a NOT IN over a derived
+	 *   table of the (few) flagged rows, which the database builds once from the key index (checked with EXPLAIN: an
+	 *   independent subquery), not a NOT EXISTS run for every order;
 	 * - from_unmarked and unmarked: used together, to select the orders without such a mark.
 	 *   With the orders table, from_unmarked is from plus a LEFT JOIN of the mark (alias m) and unmarked is the condition
 	 *   that finds no joined row. This is a join on purpose: the database runs NOT EXISTS on that table as a scan of the
@@ -259,8 +268,9 @@ class Yespo_Marks
 				'customer'  => array( 'sql' => "SELECT o.customer_id FROM %i o WHERE o.customer_id > 0 AND {$eligible}", 'args' => array( $prefix . 'wc_orders' ) ),
 				'reachable' => array( 'sql' => "(o.customer_id > 0 OR COALESCE(o.billing_email, '') <> '' OR EXISTS (SELECT 1 FROM %i a WHERE a.order_id = o.id AND COALESCE(a.phone, '') <> ''))", 'args' => array( $prefix . 'wc_order_addresses' ) ),
 			);
-			$meta     = $prefix . 'wc_orders_meta';
-			$link     = 'm.order_id = o.id';
+			$meta        = $prefix . 'wc_orders_meta';
+			$link        = 'm.order_id = o.id';
+			$removed_col = 'order_id';
 		} else {
 			$eligible = "o.post_type IN ('shop_order', 'shop_order_placehold') AND o.post_status <> 'wc-checkout-draft' AND o.post_parent = 0";
 			$parts    = array(
@@ -272,9 +282,15 @@ class Yespo_Marks
 				'customer'  => array( 'sql' => "SELECT CAST(cm.meta_value AS UNSIGNED) FROM %i cm JOIN %i o ON o.ID = cm.post_id WHERE cm.meta_key = '_customer_user' AND cm.meta_value > '0' AND {$eligible}", 'args' => array( $prefix . 'postmeta', $prefix . 'posts' ) ),
 				'reachable' => array( 'sql' => "EXISTS (SELECT 1 FROM %i r WHERE r.post_id = o.ID AND r.meta_value <> '' AND (r.meta_key IN ('_billing_email', '_billing_phone', '_shipping_phone') OR (r.meta_key = '_customer_user' AND r.meta_value > '0')))", 'args' => array( $prefix . 'postmeta' ) ),
 			);
-			$meta     = $prefix . 'postmeta';
-			$link     = 'm.post_id = o.ID';
+			$meta        = $prefix . 'postmeta';
+			$link        = 'm.post_id = o.ID';
+			$removed_col = 'post_id';
 		}
+
+		$parts['not_removed'] = array(
+			'sql'  => "{$parts['id']['sql']} NOT IN (SELECT x.removed_id FROM (SELECT {$removed_col} AS removed_id FROM %i WHERE meta_key = %s UNION SELECT {$removed_col} FROM %i WHERE meta_key = %s AND meta_value = 'yes') x)",
+			'args' => array( $meta, self::REMOVED_CUSTOMER_KEY, $meta, self::ANONYMIZED_KEY ),
+		);
 
 		if ( '' === $org_id ) {
 			$parts['marked']        = array( 'sql' => '1 = 0', 'args' => array() );

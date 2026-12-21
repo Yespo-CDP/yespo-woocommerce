@@ -20,8 +20,7 @@
     "ext-json": "*",
     "micropackage/requirements": "*",
     "inpsyde/wp-context": "*",
-    "inpsyde/assets": "*",
-    "wpbp/i18n-notice": "*"
+    "inpsyde/assets": "*"
   },
   "config": {
     "platform": {

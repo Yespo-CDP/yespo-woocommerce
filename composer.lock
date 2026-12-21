@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "6d9f446d9872910b6ce0ad07366b0fa8",
+    "content-hash": "27bb80e583b5f0373620372ffd2c38c4",
     "packages": [
         {
             "name": "inpsyde/assets",
@@ -233,52 +233,6 @@
                 "source": "https://github.com/micropackage/requirements/tree/develop"
             },
             "time": "2023-06-23T09:01:10+00:00"
-        },
-        {
-            "name": "wpbp/i18n-notice",
-            "version": "dev-main",
-            "source": {
-                "type": "git",
-                "url": "https://github.com/WPBP/i18n-notice.git",
-                "reference": "0ef6a2c84e91e8583fcb90769b965c88116a839a"
-            },
-            "dist": {
-                "type": "zip",
-                "url": "https://api.github.com/repos/WPBP/i18n-notice/zipball/0ef6a2c84e91e8583fcb90769b965c88116a839a",
-                "reference": "0ef6a2c84e91e8583fcb90769b965c88116a839a",
-                "shasum": ""
-            },
-            "require": {
-                "php": ">=7.1"
-            },
-            "default-branch": true,
-            "type": "library",
-            "autoload": {
-                "classmap": [
-                    "src/"
-                ]
-            },
-            "notification-url": "https://packagist.org/downloads/",
-            "license": [
-                "GPL-2.0-or-later"
-            ],
-            "authors": [
-                {
-                    "name": "Team Yoast",
-                    "email": "support@yoast.com",
-                    "homepage": "https://yoast.com"
-                }
-            ],
-            "description": "Handle i18n for plugins, based on Yoast i18n-module ",
-            "homepage": "https://github.com/WPBP/i18n-notice",
-            "keywords": [
-                "wordpress"
-            ],
-            "support": {
-                "issues": "https://github.com/WPBP/i18n-notice/issues",
-                "source": "https://github.com/WPBP/i18n-notice"
-            },
-            "time": "2023-01-18T15:42:53+00:00"
         }
     ],
     "packages-dev": [],

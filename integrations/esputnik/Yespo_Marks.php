@@ -144,21 +144,6 @@ class Yespo_Marks
 	}
 
 	/**
-	 * Does the customer have a valid contact mark on the current site or on any other site of the network.
-	 *
-	 * A mark is valid when its site exists (an archived, spam or deactivated site still counts) and the mark equals the orgId
-	 * the site has now. The idle state of the site (archived, key rejected, plugin deactivated...) is not looked at. One query reads all marks of
-	 * the customer; the current site is checked first and the check stops at the first valid mark. A single site checks
-	 * its own mark only.
-	 *
-	 * @param int $user_id User id.
-	 * @return bool
-	 */
-	public static function has_valid_mark_anywhere( $user_id ) {
-		return array() !== self::get_valid_mark_sites( $user_id, true );
-	}
-
-	/**
 	 * Mark orders of the current site as sent to the account of the site.
 	 *
 	 * @param int[] $order_ids Order ids.
@@ -859,11 +844,10 @@ class Yespo_Marks
 	 * site has now. The idle state of the site (archived, deactivated in Network Admin, key rejected, plugin deactivated...) is not looked at. One query
 	 * reads all marks of the customer; the current site comes first. A single site answers with its own mark only.
 	 *
-	 * @param int  $user_id    User id.
-	 * @param bool $first_only Stop at the first valid mark.
+	 * @param int $user_id User id.
 	 * @return int[] Blog ids, the current site first.
 	 */
-	public static function get_valid_mark_sites( $user_id, $first_only = false ) {
+	public static function get_valid_mark_sites( $user_id ) {
 		global $wpdb;
 
 		$user_id = absint( $user_id );
@@ -932,10 +916,6 @@ class Yespo_Marks
 			}
 
 			$sites[] = (int) $blog_id;
-
-			if ( $first_only ) {
-				break;
-			}
 		}
 
 		return $sites;

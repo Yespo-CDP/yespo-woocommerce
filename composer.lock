@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "ab2e301b6c0e306f9b30be88b7a5dbc5",
+    "content-hash": "6d9f446d9872910b6ce0ad07366b0fa8",
     "packages": [
         {
             "name": "inpsyde/assets",
@@ -233,50 +233,6 @@
                 "source": "https://github.com/micropackage/requirements/tree/develop"
             },
             "time": "2023-06-23T09:01:10+00:00"
-        },
-        {
-            "name": "wpbp/debug",
-            "version": "dev-master",
-            "source": {
-                "type": "git",
-                "url": "https://github.com/WPBP/Debug.git",
-                "reference": "42dcbe2ab429df037f1248da568e970f9021934f"
-            },
-            "dist": {
-                "type": "zip",
-                "url": "https://api.github.com/repos/WPBP/Debug/zipball/42dcbe2ab429df037f1248da568e970f9021934f",
-                "reference": "42dcbe2ab429df037f1248da568e970f9021934f",
-                "shasum": ""
-            },
-            "default-branch": true,
-            "type": "library",
-            "autoload": {
-                "files": [
-                    "debug.php"
-                ]
-            },
-            "notification-url": "https://packagist.org/downloads/",
-            "license": [
-                "GPL-3.0"
-            ],
-            "authors": [
-                {
-                    "name": "Daniele Scasciafratte",
-                    "email": "mte90net@gmail.com",
-                    "homepage": "http://mte90.net"
-                }
-            ],
-            "description": "Add your plugin to Query Monitor",
-            "homepage": "https://github.com/WPBP/Debug",
-            "keywords": [
-                "debug",
-                "wordpress"
-            ],
-            "support": {
-                "issues": "https://github.com/WPBP/Debug/issues",
-                "source": "https://github.com/WPBP/Debug/tree/1.1.4"
-            },
-            "time": "2024-07-11T10:36:59+00:00"
         },
         {
             "name": "wpbp/i18n-notice",

@@ -4,11 +4,11 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "f7ca9464b2f0005c60bbf38ef0bf5435",
+    "content-hash": "dc36d5266c4621d6d041c27336762840",
     "packages": [
         {
             "name": "inpsyde/assets",
-            "version": "dev-master",
+            "version": "2.13",
             "source": {
                 "type": "git",
                 "url": "https://github.com/inpsyde/assets.git",
@@ -40,7 +40,6 @@
                 "syde/phpcs": "^1.0.0",
                 "szepeviktor/phpstan-wordpress": "^2"
             },
-            "default-branch": true,
             "type": "library",
             "extra": {
                 "wordpress-install-dir": "vendor/wordpress/wordpress"
@@ -75,9 +74,10 @@
             "description": "Package to manage assets in WordPress.",
             "support": {
                 "issues": "https://github.com/inpsyde/assets/issues",
-                "source": "https://github.com/inpsyde/assets/tree/master"
+                "source": "https://github.com/inpsyde/assets/tree/2.13"
             },
-            "time": "2026-02-20T17:51:50+00:00"
+            "time": "2026-02-20T17:51:50+00:00",
+            "published-time": "2026-02-24T13:11:47+00:00"
         },
         {
             "name": "inpsyde/wp-context",
@@ -239,6 +239,7 @@
     "aliases": [],
     "minimum-stability": "dev",
     "stability-flags": {
+        "inpsyde/assets": 0,
         "inpsyde/wp-context": 0,
         "micropackage/requirements": 0
     },

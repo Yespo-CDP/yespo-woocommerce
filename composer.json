@@ -20,7 +20,7 @@
     "ext-json": "*",
     "micropackage/requirements": "^1.2@stable",
     "inpsyde/wp-context": "~1.5.1@stable",
-    "inpsyde/assets": "*"
+    "inpsyde/assets": "^2.13@stable"
   },
   "config": {
     "platform": {

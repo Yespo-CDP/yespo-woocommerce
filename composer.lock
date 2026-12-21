@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "27bb80e583b5f0373620372ffd2c38c4",
+    "content-hash": "ef0bf771af496ad9d344250afef8803c",
     "packages": [
         {
             "name": "inpsyde/assets",
@@ -187,16 +187,16 @@
         },
         {
             "name": "micropackage/requirements",
-            "version": "dev-develop",
+            "version": "1.2.2",
             "source": {
                 "type": "git",
                 "url": "https://github.com/micropackage/requirements.git",
-                "reference": "5efa4d00b96f49d94fec3e1284334c3d3d2f69cf"
+                "reference": "c2fa8c2df7cefa3c7016a6e0ad755b8bdc73f519"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/micropackage/requirements/zipball/5efa4d00b96f49d94fec3e1284334c3d3d2f69cf",
-                "reference": "5efa4d00b96f49d94fec3e1284334c3d3d2f69cf",
+                "url": "https://api.github.com/repos/micropackage/requirements/zipball/c2fa8c2df7cefa3c7016a6e0ad755b8bdc73f519",
+                "reference": "c2fa8c2df7cefa3c7016a6e0ad755b8bdc73f519",
                 "shasum": ""
             },
             "require": {
@@ -210,7 +210,6 @@
                 "phpunit/phpunit": "^6.5.5",
                 "wp-coding-standards/wpcs": "^2.0"
             },
-            "default-branch": true,
             "type": "library",
             "autoload": {
                 "psr-4": {
@@ -230,15 +229,18 @@
             "description": "Requirements checker for WordPress plugins",
             "support": {
                 "issues": "https://github.com/micropackage/requirements/issues",
-                "source": "https://github.com/micropackage/requirements/tree/develop"
+                "source": "https://github.com/micropackage/requirements/tree/1.2.2"
             },
-            "time": "2023-06-23T09:01:10+00:00"
+            "time": "2023-06-23T09:01:05+00:00",
+            "published-time": "2023-06-23T09:01:24+00:00"
         }
     ],
     "packages-dev": [],
     "aliases": [],
     "minimum-stability": "dev",
-    "stability-flags": {},
+    "stability-flags": {
+        "micropackage/requirements": 0
+    },
     "prefer-stable": false,
     "prefer-lowest": false,
     "platform": {

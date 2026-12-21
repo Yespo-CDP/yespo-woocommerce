@@ -102,7 +102,8 @@ function yespo_uninstall() { // phpcs:ignore
 		$wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i', $prefix . $table ) );
 	}
 
-	// Order meta of both order storages (the posts and the orders table), in chunks.
+	// Order meta of both order storages (the posts and the orders table), in chunks. The flag of the orders of a deleted or erased
+	// customer (yespo_removed_customer) is not listed on purpose: it is a privacy marker and stays after the plugin is removed.
 	$order_meta_keys = array(
 		'sent_order_to_yespo',
 		'yespo_order_time',

@@ -1,6 +1,6 @@
 {
   "name": "yespo/yespo",
-  "license": "1.0.0",
+  "license": "GPL-2.0-or-later",
   "description": "Yespo Woocomerce Integration",
   "keywords": [
     "wordpress",
@@ -16,7 +16,7 @@
     }
   ],
   "require": {
-    "php": ">=7.2",
+    "php": ">=7.4",
     "ext-json": "*",
     "micropackage/requirements": "*",
     "inpsyde/wp-context": "*",
@@ -26,13 +26,9 @@
     "wpbp/i18n-notice": "*",
     "wpdesk/wp-notice": "*"
   },
-  "bin": [
-    "bin/wpbp-generator"
-  ],
   "config": {
-    "allow-plugins": {
-      "composer/installers": true,
-      "automattic/jetpack-autoloader": true
+    "platform": {
+      "php": "7.4"
     }
   },
   "autoload": {

@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "1efc2311c8c5f5e78b212d4785d9a188",
+    "content-hash": "8b379187d035b1878ea5ebf46a5871a2",
     "packages": [
         {
             "name": "inpsyde/assets",
@@ -371,7 +371,7 @@
             "version": "dev-master",
             "source": {
                 "type": "git",
-                "url": "https://gitlab.wpdesk.dev/wpdesk/wp-notice",
+                "url": "https://github.com/WP-Desk/wp-notice.git",
                 "reference": "06ba55d621da8c151836a14b4988bd8728e4e979"
             },
             "require": {
@@ -420,13 +420,16 @@
     "packages-dev": [],
     "aliases": [],
     "minimum-stability": "dev",
-    "stability-flags": [],
+    "stability-flags": {},
     "prefer-stable": false,
     "prefer-lowest": false,
     "platform": {
-        "php": ">=7.2",
+        "php": ">=7.4",
         "ext-json": "*"
     },
-    "platform-dev": [],
-    "plugin-api-version": "2.3.0"
+    "platform-dev": {},
+    "platform-overrides": {
+        "php": "7.4"
+    },
+    "plugin-api-version": "2.11.0"
 }

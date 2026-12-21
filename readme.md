@@ -754,6 +754,8 @@ yespo-cdp/
 └── languages/          # Translation files
 ```
 
+Class loading: on every request `engine/Initialize.php` runs `initialize()` of the classes under `backend/` only (in the admin). The classes under `integrations/` are plain classes: the Composer autoloader loads them on first use and they are wired by explicit hooks in `functions/functions.php`. Do not add `initialize()` to a class under `integrations/`: nothing would ever call it. The filter `yespo_classes_to_execute` receives the `backend/` classes only.
+
 #### Code Style
 - **90 characters** line length (max 120)
 - **Tabs** for indentation (WordPress Coding Standards). Existing files with spaces or mixed indentation are converted to tabs when they are changed, in a separate formatting-only commit

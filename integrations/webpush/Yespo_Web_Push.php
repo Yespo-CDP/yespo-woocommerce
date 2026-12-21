@@ -359,11 +359,6 @@ class Yespo_Web_Push
 		$this->remove_label_500();
 	}
 
-	public function get_message(){
-		if (isset($this->options[self::WEBPUSH_MESSAGE])) return $this->options[self::WEBPUSH_MESSAGE];
-		return '';
-	}
-
 	public function remove_message(){
 		if (isset($this->options[self::WEBPUSH_MESSAGE])) {
 			unset($this->options[self::WEBPUSH_MESSAGE]);

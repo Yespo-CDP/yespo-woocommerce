@@ -80,7 +80,6 @@ if ( version_compare( PHP_VERSION, YESPO_MIN_PHP_VERSION, '<=' ) ) {
 $yespo_libraries = require YESPO_PLUGIN_ROOT . 'vendor/autoload.php'; //phpcs:ignore
 
 require_once YESPO_PLUGIN_ROOT . 'functions/functions.php';
-require_once YESPO_PLUGIN_ROOT . 'functions/debug.php';
 
 $yespo_requirements = new \Micropackage\Requirements\Requirements(
 	'Yespo',

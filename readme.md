@@ -741,25 +741,17 @@ refactor(export): improve user data export performance
 #### File Organization
 ```
 yespo-cdp/
-├── ajax/               # AJAX handlers
 ├── assets/             # Frontend assets (CSS, JS, images)
 ├── backend/            # Admin panel functionality
 │   ├── views/          # Admin templates
 │   └── ActDeact.php    # Activation/deactivation hooks
-├── cli/                # WP-CLI command example (boilerplate)
 ├── engine/             # Core plugin engine
-├── frontend/           # Frontend functionality
-│   └── Extras/         # Body class helper (boilerplate)
 ├── functions/          # WordPress hooks and functions
 ├── integrations/       # External service integrations
 │   ├── esputnik/       # Yespo API integration
 │   ├── webpush/        # Yespo WebPush integration
-│   ├── webtracking/    # Web tracking, App Inbox and logging
-│   └── Widgets/        # Widget example (boilerplate)
-├── internals/          # Internal plugin components
-├── languages/          # Translation files
-├── rest/               # REST API endpoints
-└── templates/          # Frontend templates
+│   └── webtracking/    # Web tracking, App Inbox and logging
+└── languages/          # Translation files
 ```
 
 #### Code Style

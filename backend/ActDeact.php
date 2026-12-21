@@ -92,49 +92,6 @@ class ActDeact extends Base {
 	}
 
 	/**
-	 * Add admin capabilities
-	 *
-	 * @return void
-	 */
-	public static function add_capabilities() {
-		// Add the capabilites to all the roles
-		$caps  = array(
-			'create_plugins',
-			'read_demo',
-			'read_private_demoes',
-			'edit_demo',
-			'edit_demoes',
-			'edit_private_demoes',
-			'edit_published_demoes',
-			'edit_others_demoes',
-			'publish_demoes',
-			'delete_demo',
-			'delete_demoes',
-			'delete_private_demoes',
-			'delete_published_demoes',
-			'delete_others_demoes',
-			'manage_demoes',
-		);
-		$roles = array(
-			\get_role( 'administrator' ),
-			\get_role( 'editor' ),
-			\get_role( 'author' ),
-			\get_role( 'contributor' ),
-			\get_role( 'subscriber' ),
-		);
-
-		foreach ( $roles as $role ) {
-			foreach ( $caps as $cap ) {
-				if ( \is_null( $role ) ) {
-					continue;
-				}
-
-				$role->add_cap( $cap );
-			}
-		}
-	}
-
-	/**
 	 * Upgrade procedure: stores the plugin version once it is newer than the stored one. Hooked on init from the main file, so
 	 * every load compares them (a site that is updated and never opened in the admin gets the version too).
 	 *

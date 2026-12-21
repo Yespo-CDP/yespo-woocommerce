@@ -226,10 +226,6 @@ class Yespo_Export_Orders
 		}
 	}
 
-	public function get_process_orders_exported(){
-		return $this->get_order_export_status();
-	}
-
 	public function stop_export_orders(){
 		global $wpdb;
 
@@ -254,32 +250,12 @@ class Yespo_Export_Orders
 		}
 	}
 
-	public function check_orders_for_stopped(){
-		$status = $this->get_order_export_status_processed('stopped');
-		if($status) return true;
-		return false;
-	}
-
 	public function resume_export_orders(){
 		$status = $this->get_order_export_status_processed('stopped');
 		if(!empty($status) && $status->status == 'stopped'){
 			$this->update_table_data($status->id, intval($status->exported), 'active', '200');
 			return $status;
 		}
-	}
-
-	public function get_order_export_status(){
-		global $wpdb;
-		$table_name = esc_sql($this->table_name);
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		return $wpdb->get_row(
-			$wpdb->prepare(
-				"SELECT * FROM %i WHERE export_type = %s ORDER BY id DESC LIMIT 1",
-				$table_name,
-				'orders'
-			)
-		);
 	}
 
 	public function get_order_export_status_processed($action){

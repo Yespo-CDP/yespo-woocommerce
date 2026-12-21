@@ -85,10 +85,6 @@ class Settings_Page extends Base {
 		include_once YESPO_PLUGIN_ROOT . 'backend/views/settings.php';
 	}
 
-	public function display_plugin_settings_page() {
-		include_once YESPO_PLUGIN_ROOT . 'backend/views/settings.php';
-	}
-
 	/**
 	 * Add settings action link to the plugins page.
 	 *

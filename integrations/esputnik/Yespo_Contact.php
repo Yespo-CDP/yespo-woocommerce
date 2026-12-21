@@ -8,7 +8,6 @@ class Yespo_Contact
 	private $table_users;
 	const REMOTE_CONTACT_ESPUTNIK_URL = "https://yespo.io/api/v1/contact";
 	const REMOTE_CONTACTS_ESPUTNIK_URL = "https://yespo.io/api/v1/contacts";
-	const GET_EXPORT_BULK_ESPUTNIK_URL = "https://yespo.io/api/v1/importstatus/";
 	const CUSTOM_REQUEST = "POST";
 	const CUSTOM_REQUEST_DELETE = "DELETE";
 	const CUSTOM_REQUEST_GET = "GET";

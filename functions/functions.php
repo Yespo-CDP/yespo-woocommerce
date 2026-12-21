@@ -934,14 +934,12 @@ function yespo_export_data_cron_function(){
 	(new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->schedule_export_orders($limit_ends);
 	(new \Yespo\Integrations\Esputnik\Yespo_Contact())->send_pending_deletes($limit_ends); //deletes and erasures recorded for the account
 	\Yespo\Integrations\Esputnik\Yespo_Pending_Deletes::send_in_cron($limit_ends); //order deletions recorded for the account
-	//(new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->check_script_code_cron();
 	(new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->check_exist_label_500();
 	(new \Yespo\Integrations\Webpush\Yespo_Web_Push())->check_exist_label_500();
 }
 add_action('yespo_export_data_cron', 'yespo_export_data_cron_function');
 
 function yespo_script_cron_event_function(){
-	//(new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->check_script_code_cron();
 	(new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->remove_old_json_log_entries();
 	// The site address against the one the tracking domain and web push were registered for (gated: an idle site does nothing).
 	\Yespo\Integrations\Webtracking\Yespo_Site_Url::watch();

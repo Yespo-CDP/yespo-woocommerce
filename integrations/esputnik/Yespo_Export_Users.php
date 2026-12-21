@@ -4,7 +4,6 @@ namespace Yespo\Integrations\Esputnik;
 
 class Yespo_Export_Users
 {
-	const SUBSCRIBER = 'subscriber';
 	private $number_for_export = 2000;
 	private $export_time = 7.5;
 	private $table_name;

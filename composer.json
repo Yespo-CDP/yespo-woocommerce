@@ -8,7 +8,7 @@
     "yespo"
   ],
   "homepage": "https://yespo.io/",
-  "minimum-stability": "dev",
+  "minimum-stability": "stable",
   "authors": [
     {
       "name": "Yespo Omnichannel CDP",
@@ -18,9 +18,9 @@
   "require": {
     "php": ">=7.4",
     "ext-json": "*",
-    "micropackage/requirements": "^1.2@stable",
-    "inpsyde/wp-context": "~1.5.1@stable",
-    "inpsyde/assets": "^2.13@stable"
+    "micropackage/requirements": "^1.2",
+    "inpsyde/wp-context": "~1.5.1",
+    "inpsyde/assets": "^2.13"
   },
   "config": {
     "platform": {

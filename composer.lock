@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "dc36d5266c4621d6d041c27336762840",
+    "content-hash": "9c83bc40cdc9ab5a68330b783f343e34",
     "packages": [
         {
             "name": "inpsyde/assets",
@@ -237,12 +237,8 @@
     ],
     "packages-dev": [],
     "aliases": [],
-    "minimum-stability": "dev",
-    "stability-flags": {
-        "inpsyde/assets": 0,
-        "inpsyde/wp-context": 0,
-        "micropackage/requirements": 0
-    },
+    "minimum-stability": "stable",
+    "stability-flags": {},
     "prefer-stable": false,
     "prefer-lowest": false,
     "platform": {

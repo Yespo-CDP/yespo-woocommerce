@@ -69,7 +69,9 @@ class Yespo_Localization
 			'yespoGetProcessExportUsersDataToEsputnikNonce' => wp_create_nonce('yespo_get_process_export_users_data_to_esputnik'),
 
 			'yespoStopExportDataToYespoNonce' => wp_create_nonce('yespo_stop_export_data_to_yespo'),
-			'yespoResumeExportDataNonce' => wp_create_nonce('yespo_resume_export_data')
+			'yespoResumeExportDataNonce' => wp_create_nonce('yespo_resume_export_data'),
+
+			'yespoSaveProductSyncSettingsNonce' => wp_create_nonce('yespo_save_product_sync_settings')
 
 		));
 	}

@@ -18,6 +18,9 @@ use Yespo\Integrations\Esputnik\Yespo_Marks;
  * - last_updated_date: the newest "updatedDate" given to a request (Unix time, 0 = none), see next_updated_date().
  * - catalog_language: the pinned "languageCode" of the catalog, empty = not pinned (the main language of the site counts).
  *   Another code would open a second catalog in Yespo. The catalog belongs to the account: an account change unpins it.
+ * - brand_source, brand_attribute: where the brand of a product comes from (Yespo_Product_Brand_Source), empty = nothing was
+ *   chosen (the default counts). brand_attribute is the name of the attribute when the source is an attribute by name. Both
+ *   are a setting of the site and survive an account change; the source is stored at the latest when it is locked.
  * Synchronized and failed are never stored: they are counted from the table (get_counters()).
  *
  * Reading an absent option answers the defaults (the sync is off) and writes nothing. The state belongs to one account: when
@@ -71,6 +74,9 @@ class Yespo_Product_Sync_State
 
 			'last_updated_date' => 0,
 			'catalog_language'  => '',
+
+			'brand_source'    => '',
+			'brand_attribute' => '',
 		);
 	}
 
@@ -131,6 +137,27 @@ class Yespo_Product_Sync_State
 		self::reset_if_other_account();
 
 		return self::write( $changes );
+	}
+
+	/**
+	 * Store the source of the brand, only while it is not locked: the lock is checked against the state that is replaced, so a
+	 * save that was on its way when the lock was set changes nothing.
+	 *
+	 * @param string $source    Source of the brand (Yespo_Product_Brand_Source).
+	 * @param string $attribute Name of the attribute for a source by name, else empty.
+	 * @return bool False when the source is locked, or other writes got ahead every time; nothing is written then.
+	 */
+	public static function set_brand_source( $source, $attribute ) {
+		self::reset_if_other_account();
+
+		return self::write(
+			array(
+				'brand_source'    => $source,
+				'brand_attribute' => $attribute,
+			),
+			null,
+			true
+		);
 	}
 
 	/**
@@ -230,7 +257,7 @@ class Yespo_Product_Sync_State
 	/**
 	 * The site starts product sync again with another account (another orgId, or a takeover of the account of another site):
 	 * the rows of the table and the actions of the sync are removed, the sync is off and idle, the run and the cursor are
-	 * forgotten, the state is bound to the account the site has now. What stays: the lock of the brand source, ever_enabled and
+	 * forgotten, the state is bound to the account the site has now. What stays: the brand source and its lock, ever_enabled and
 	 * last_updated_date.
 	 * Nothing is sent to the new account until the administrator turns the sync on. A state that was never written stays
 	 * absent. Called by Yespo_Account::reset_run_state() and by get() when it finds another account.
@@ -253,6 +280,8 @@ class Yespo_Product_Sync_State
 			$state['org_id']        = self::read_org_id();
 
 			$state['last_updated_date'] = $stored['last_updated_date'];
+			$state['brand_source']      = $stored['brand_source'];
+			$state['brand_attribute']   = $stored['brand_attribute'];
 
 			if ( self::replace( $raw, $state ) ) {
 				break;
@@ -290,11 +319,12 @@ class Yespo_Product_Sync_State
 	 * Write the changes onto the state the database holds now. When another write gets in between, the state is read and the
 	 * changes are applied again.
 	 *
-	 * @param array      $changes Changes, see update().
-	 * @param array|null $started Run and account of the caller (see update_if_current()), checked against every state read.
+	 * @param array      $changes       Changes, see update().
+	 * @param array|null $started       Run and account of the caller (see update_if_current()), checked against every state read.
+	 * @param bool       $unlocked_only Write only while the brand source is not locked, checked against every state read.
 	 * @return bool
 	 */
-	private static function write( array $changes, $started = null ) {
+	private static function write( array $changes, $started = null, $unlocked_only = false ) {
 		$changes = self::prepare( $changes );
 
 		if ( false === $changes ) {
@@ -312,6 +342,12 @@ class Yespo_Product_Sync_State
 				return false;
 			}
 
+			if ( $unlocked_only && '' !== $state['locked_org_id'] ) {
+				self::forget_cached();
+
+				return false;
+			}
+
 			$state = array_merge( $state, $changes );
 
 			if ( $state['enabled'] ) {
@@ -320,6 +356,11 @@ class Yespo_Product_Sync_State
 
 			if ( '' === $state['org_id'] ) {
 				$state['org_id'] = self::read_org_id();
+			}
+
+			// A locked source has to be one that is stored: the default may change with the version of WooCommerce.
+			if ( '' !== $state['locked_org_id'] && '' === $state['brand_source'] ) {
+				$state['brand_source'] = Yespo_Product_Brand_Source::get_default();
 			}
 
 			if ( self::replace( $raw, $state ) ) {
@@ -354,6 +395,8 @@ class Yespo_Product_Sync_State
 				case 'locked_org_id':
 				case 'error_code':
 				case 'catalog_language':
+				case 'brand_source':
+				case 'brand_attribute':
 					if ( ! is_string( $value ) ) {
 						return false;
 					}
@@ -419,6 +462,9 @@ class Yespo_Product_Sync_State
 
 		$state['last_updated_date'] = max( 0, (int) $state['last_updated_date'] );
 		$state['catalog_language']  = (string) $state['catalog_language'];
+
+		$state['brand_source']    = (string) $state['brand_source'];
+		$state['brand_attribute'] = (string) $state['brand_attribute'];
 
 		return $state;
 	}

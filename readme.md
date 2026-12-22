@@ -501,9 +501,9 @@ The class Yespo\_Migration brings the data of a site from version 1.2.2 to the c
 
 The product sync is off for every connection, a new one and an existing one after a plugin update: nothing is sent to the Products API until an administrator turns it on. The classes live in integrations/products/ (namespace Yespo\\Integrations\\Products); they register no hook and do nothing on load.
 
-* **Option yespo\_product\_sync** (per site, autoload off), class Yespo\_Product\_Sync\_State: enabled, ever\_enabled (it was on once; only the notice "the sync is off" uses it), org\_id (the account the state belongs to), locked\_org\_id (the account the brand source was locked for after the first Enable; a lock stays when the account changes), run (idle, in\_progress, complete, error), run\_id, total (the estimate at the start of a pass), error\_code (only for an error the administrator can retry), cursor (where the pass goes on), last\_updated\_date (the newest updatedDate given to a request, Unix time; kept when the account changes), catalog\_language (the pinned languageCode of the catalog, empty = not pinned; cleared when the account changes, see [Product mapping and catalog rules](#product-mapping-and-catalog-rules)). Synchronized and failed are not stored: they are counted from the table. Reading the option when it does not exist answers the defaults (off, idle) and writes nothing  
+* **Option yespo\_product\_sync** (per site, autoload off), class Yespo\_Product\_Sync\_State: enabled, ever\_enabled (it was on once; only the notice "the sync is off" uses it), org\_id (the account the state belongs to), locked\_org\_id (the account the brand source was locked for after the first Enable; a lock stays when the account changes), run (idle, in\_progress, complete, error), run\_id, total (the estimate at the start of a pass), error\_code (only for an error the administrator can retry), cursor (where the pass goes on), last\_updated\_date (the newest updatedDate given to a request, Unix time; kept when the account changes), catalog\_language (the pinned languageCode of the catalog, empty = not pinned; cleared when the account changes, see [Product mapping and catalog rules](#product-mapping-and-catalog-rules)), brand\_source and brand\_attribute (see [Brand source](#brand-source); kept when the account changes). Synchronized and failed are not stored: they are counted from the table. Reading the option when it does not exist answers the defaults (off, idle) and writes nothing  
 * **Counters:** while a pass is in progress, the products of the pass counted by run\_id (a batch sent twice counts once) and a total that is at least what is counted; otherwise the table as it is now: accepted rows, failed rows, all rows  
-* **Account change:** the state belongs to one account. When the orgId of the site is another one than the state's, the next read resets the state; the same reset runs when a key of another account is saved and when the site takes over an account of another site (Yespo\_Account::reset\_run\_state(), method reset\_for\_account()): the rows of the table and the pending actions of the group yespo-products are removed, the sync is off and idle, the state is bound to the new account, the lock of the brand source and ever\_enabled stay. Nothing is sent to the new account until the administrator turns the sync on. A key of the same account changes nothing  
+* **Account change:** the state belongs to one account. When the orgId of the site is another one than the state's, the next read resets the state; the same reset runs when a key of another account is saved and when the site takes over an account of another site (Yespo\_Account::reset\_run\_state(), method reset\_for\_account()): the rows of the table and the pending actions of the group yespo-products are removed, the sync is off and idle, the state is bound to the new account, the brand source, its lock and ever\_enabled stay. Nothing is sent to the new account until the administrator turns the sync on. A key of the same account changes nothing  
 * **A request on its way when the state is reset** writes its result only while its run\_id and org\_id are still the state's (update\_if\_current(); a result that does not match is dropped)  
 * **Table:** the repository Yespo\_Products\_Sync\_Table writes rows (a pending row before the request; accepted with the hash; failed without a hash), reads them by id, by parent and by status, walks all ids in pages and counts them. It is created by the activation and by the step 1.4.0.2, and created again by a write that finds it missing  
 * Multisite: the table and the option are per site; deleting a site drops its table, the uninstallation drops the tables of every site. The option yespo\_product\_sync is not removed by the uninstallation yet  
@@ -571,11 +571,11 @@ add_filter( 'yespo_product_is_eligible', function ( $eligible, $product ) {
 | oldPrice | regular price, the same way; only when it is higher than price |
 | currency | store currency |
 | categories | product categories (of the parent for a variation): id, name, path (from the root to the category), type "category"; {name: "Uncategorized", type: "category"} without categories |
-| brand | no brand source yet: not sent |
+| brand | brand from the chosen source, at most 256 characters, see [Brand source](#brand-source) |
 | description | description of the variation, otherwise of the parent, as plain text, at most 10000 characters. Yespo rejects a product whose description holds a tag, so a tag written as text (&amp;lt;name&amp;gt;) is cut out too; a single <, >, <= and & stay |
 | tags | visible attributes, {"color": ["Black"]}; for a variation its own values ("Any …" has none) and the visible attributes of the parent that are not used for variations. The key is the slug of the attribute without "pa\_" (of a custom attribute the slug made from its name), in ASCII: Ukrainian and Russian Cyrillic and accented letters written in Latin, any other run of characters but letters, digits, "\_", "." and "-" as one "-" (pa\_color is color, pa\_колір is kolir, "Розмір товару" is rozmir-tovaru). Yespo rejects the whole product for another key. A name with nothing left is not sent; attributes with the same key are one tag |
 | translations | [{language: {name, url, description, categories}}] from the translation provider; none by default |
-| remove | fields: oldPrice and description when the product has none (brand too once a brand source is in use); tags: keys of the last accepted send that are gone |
+| remove | fields: oldPrice and description when the product has none (brand too while a brand source is in use, see [Brand source](#brand-source)); tags: keys of the last accepted send that are gone |
 
 The envelope's languageCode (Yespo\_Product\_Mapper::get\_language\_code()) is the main language of the site, from the translation provider or else the locale of the site: uk\_UA is uk, en\_US is en, pt\_BR is pt-BR, zh\_CN is zh-CN. Yespo keeps one catalog per language, so the language can be pinned per site: while the key catalog\_language of the option yespo\_product\_sync is set (Yespo\_Product\_Sync\_State::set\_catalog\_language(); nothing sets it yet), it is the languageCode whatever the language of the site; the reset of an account change clears it.
 
@@ -584,6 +584,42 @@ The hash of a payload (kept in the table of the sync to skip unchanged products)
 **Translations.** A multilingual plugin is connected by a class implementing Yespo\_Translation\_Provider (get\_default\_language(), get\_translations($product)), set with the filter **yespo\_translation\_provider**. The default provider knows no translations.
 
 **Use.** Yespo\_Product\_Mapper::prime\_caches($ids) reads the data of many products at once before they are mapped. A product is mapped in a request of its own site (Multisite: permalink settings and attribute taxonomies do not follow switch\_to\_blog()).
+
+## Brand source
+
+**Purpose.** The administrator chooses where the brand of a product comes from. The setting is per site, stored in the option yespo\_product\_sync (not in yespo\_options, so a key save does not replace it): brand\_source and, for an attribute by name, brand\_attribute.
+
+| brand\_source | Source | Offered |
+| :---- | :---- | :---- |
+| product\_brand | Brands of WooCommerce (9.6+) | when the taxonomy exists |
+| pwb-brand | Perfect Brands | when the taxonomy exists |
+| yith\_product\_brand | YITH Brands | when the taxonomy exists |
+| pa\_… | a global attribute of the store | every global attribute |
+| attribute\_name | an attribute of the products themselves, found by its name | always |
+| none | do not send | always |
+
+While nothing is stored the source is product\_brand where that taxonomy exists, otherwise none.
+
+**Saving.** AJAX action **yespo\_save\_product\_sync\_settings** (POST, nonce yespo\_save\_product\_sync\_settings\_nonce, on the plugin page as yespoVars.yespoSaveProductSyncSettingsNonce; capability manage\_options): brand\_source and brand\_attribute. A value that is not offered, an empty name, a name longer than 200 characters (counted after sanitizing) and a locked source are refused with {status, message} (status forbidden, invalid\_nonce, invalid\_source, invalid\_attribute, locked, not\_saved) and nothing is stored; a success answers the data below. A change sends nothing and queues nothing.
+
+**Data for the page.** Yespo\_Product\_Brand\_Source::get\_settings\_data(): sources (value and label of everything offered now), source and attribute in force, locked, unavailable (the source in force is gone, for example its plugin was turned off).
+
+**Lock.** After the first Enable (locked\_org\_id is set) the source is view only, also after Disable and after an account change. The source in force is stored when the lock is set, so a later change of the default does not change it.
+
+**Brand of a product** (Yespo\_Product\_Brand\_Resolver::get()):
+
+* a taxonomy of brands: from the product, for a variation from its parent; of several brands the first by name; of a hierarchy the assigned term, not its parent  
+* a global attribute or an attribute by name: the value of the variation, otherwise (no value of its own, "Any …") the first value of the parent (global attribute: the first by name). The name of an attribute is compared without letter case  
+* the attribute stays in tags as well  
+* while the source is in use, a product without a brand has remove.fields "brand". With none, or while the source is gone, no brand is sent and none is removed
+
+The filter **yespo\_product\_brand** (string|null $brand, WC\_Product $product, string $source) changes the brand; it runs only while a source is in use.
+
+```php
+add_filter( 'yespo_product_brand', function ( $brand, $product, $source ) {
+	return $brand ?: 'No name';
+}, 10, 3 );
+```
 
 ## Multisite: one account per site
 

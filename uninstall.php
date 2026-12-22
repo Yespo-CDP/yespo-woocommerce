@@ -95,6 +95,7 @@ function yespo_uninstall() { // phpcs:ignore
 		'yespo_removed_users',
 		'yespo_errors',
 		'yespo_pending_deletes',
+		'yespo_products_sync',
 	);
 
 	foreach ( $tables as $table ) {
@@ -277,6 +278,7 @@ function yespo_uninstall_network() {
 		'yespo_removed_users',
 		'yespo_errors',
 		'yespo_pending_deletes',
+		'yespo_products_sync',
 	);
 
 	// phpcs:ignore WordPress.DB.DirectDatabaseQuery

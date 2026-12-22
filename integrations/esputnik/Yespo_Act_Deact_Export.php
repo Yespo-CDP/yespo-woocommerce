@@ -28,9 +28,15 @@ class Yespo_Act_Deact_Export
 		'yespo_queue_orders',
 		'yespo_curl_json',
 		'yespo_auth_log',
-		'yespo_removed_users',
 		'yespo_errors',
 		'yespo_pending_deletes',
+		'yespo_products_sync',
+	);
+
+	// Tables of earlier versions that nothing creates, reads or writes any more: dropped by the step that retires them, and
+	// with the tables of a deleted site (a site that was never updated still has them).
+	const LEGACY_TABLES = array(
+		'yespo_removed_users',
 	);
 
 	// Cron events of a site that has a key: hook => recurrence.

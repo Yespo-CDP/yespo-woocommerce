@@ -935,7 +935,7 @@ add_action( 'yespo_migration_batch', array( '\Yespo\Integrations\Esputnik\Yespo_
 function yespo_drop_site_tables_function( $tables, $site_id ) {
 	global $wpdb;
 
-	foreach ( \Yespo\Integrations\Esputnik\Yespo_Act_Deact_Export::TABLES as $table ) {
+	foreach ( array_merge( \Yespo\Integrations\Esputnik\Yespo_Act_Deact_Export::TABLES, \Yespo\Integrations\Esputnik\Yespo_Act_Deact_Export::LEGACY_TABLES ) as $table ) {
 		$tables[] = $wpdb->get_blog_prefix( (int) $site_id ) . $table;
 	}
 

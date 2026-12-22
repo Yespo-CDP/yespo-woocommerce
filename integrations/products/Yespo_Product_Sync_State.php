@@ -1,0 +1,468 @@
+<?php
+
+namespace Yespo\Integrations\Products;
+
+use Yespo\Integrations\Esputnik\Yespo_Marks;
+
+/**
+ * State of the product sync of the current site: the option "yespo_product_sync" (autoload off) and the counters, which are
+ * counted from the table of the sync (Yespo_Products_Sync_Table).
+ *
+ * - enabled: the administrator turned the sync on (it is off for every connection until then, also after an update).
+ * - ever_enabled: it was on at least once (only the notice "the sync is off" uses it).
+ * - org_id: the Yespo account (orgId) the state belongs to; empty until the first write.
+ * - locked_org_id: the orgId the brand source was locked for (after the first Enable); it survives an account change.
+ * - run: idle, in_progress, complete or error; run_id: the full pass in progress or the last one (0 = none); total: the
+ *   estimate of the pass at its start; error_code: only for a section error the administrator can retry; cursor: where the
+ *   pass goes on (the pass chooses its form).
+ * Synchronized and failed are never stored: they are counted from the table (get_counters()).
+ *
+ * Reading an absent option answers the defaults (the sync is off) and writes nothing. The state belongs to one account: when
+ * the account of the site (the orgId in the options) is another one than the state's, the state is reset on the next read;
+ * a state that has no org_id yet is never reset. The account change and a takeover call reset_for_account() themselves.
+ *
+ * Writes of several processes do not overwrite each other: whatever writes reads the option from the database, not from the
+ * cache of the request, and replaces it only while it still holds the value that was read (compare-and-set).
+ *
+ * The class has no constructor and calls no WooCommerce function: Initialize and the class loader may touch it on every
+ * request.
+ */
+class Yespo_Product_Sync_State
+{
+	const OPTION_NAME = 'yespo_product_sync';
+
+	const RUN_IDLE        = 'idle';
+	const RUN_IN_PROGRESS = 'in_progress';
+	const RUN_COMPLETE    = 'complete';
+	const RUN_ERROR       = 'error';
+
+	const RUNS = array(
+		self::RUN_IDLE,
+		self::RUN_IN_PROGRESS,
+		self::RUN_COMPLETE,
+		self::RUN_ERROR,
+	);
+
+	// Action Scheduler group of the actions of the product sync.
+	const ACTION_GROUP = 'yespo-products';
+
+	// Tries of a write that other processes keep getting ahead of.
+	const WRITE_ATTEMPTS = 10;
+
+	/**
+	 * State of a site that never turned the sync on.
+	 *
+	 * @return array
+	 */
+	public static function get_defaults() {
+		return array(
+			'enabled'       => false,
+			'ever_enabled'  => false,
+			'org_id'        => '',
+			'locked_org_id' => '',
+			'run'           => self::RUN_IDLE,
+			'run_id'        => 0,
+			'total'         => 0,
+			'error_code'    => '',
+			'cursor'        => null,
+		);
+	}
+
+	/**
+	 * The state of the site. A state that belongs to another account than the site's is reset first.
+	 *
+	 * @return array See get_defaults().
+	 */
+	public static function get() {
+		$stored = self::parse( get_option( self::OPTION_NAME, false ) );
+
+		if ( null === $stored ) {
+			return self::get_defaults();
+		}
+
+		if ( self::is_other_account( $stored['org_id'], Yespo_Marks::get_org_id() ) ) {
+			// The cached copies may be old: the reset is decided on what the database holds.
+			self::reset_if_other_account();
+
+			return self::read_fresh() ?? self::get_defaults();
+		}
+
+		return $stored;
+	}
+
+	/**
+	 * @return bool
+	 */
+	public static function is_enabled() {
+		return self::get()['enabled'];
+	}
+
+	/**
+	 * @return bool The sync was on at least once.
+	 */
+	public static function has_ever_enabled() {
+		return self::get()['ever_enabled'];
+	}
+
+	/**
+	 * Is the source of the brand locked: after the first Enable it cannot be changed. A state of another account never gets
+	 * here (get() resets it), and the lock survives that reset: an account change does not unlock the source.
+	 *
+	 * @return bool
+	 */
+	public static function is_brand_locked() {
+		return '' !== self::get()['locked_org_id'];
+	}
+
+	/**
+	 * Change fields of the state. The first write binds the state to the account of the site (org_id). Turning the sync on
+	 * also marks it as ever enabled.
+	 *
+	 * @param array $changes Any fields of get_defaults(), except those the counters replace.
+	 * @return bool False when a field is unknown or does not fit, or other writes got ahead every time; nothing is written then.
+	 */
+	public static function update( array $changes ) {
+		self::reset_if_other_account();
+
+		return self::write( $changes );
+	}
+
+	/**
+	 * Change fields of the state only while the run and the account are still the ones the caller started with: a request that
+	 * was on its way when the state was reset or the account changed does not write its result.
+	 *
+	 * @param int    $run_id  Run of the caller (0 when it works outside a run).
+	 * @param string $org_id  Account of the caller.
+	 * @param array  $changes As in update().
+	 * @return bool False when the run or the account changed meanwhile, or a field does not fit, or other writes got ahead
+	 *              every time; nothing is written then.
+	 */
+	public static function update_if_current( $run_id, $org_id, array $changes ) {
+		return self::write( $changes, array( $run_id, $org_id ) );
+	}
+
+	/**
+	 * Is the state still the one of the run and the account a request started with (its result may be written).
+	 *
+	 * @param int    $run_id Run of the caller (0 when it works outside a run).
+	 * @param string $org_id Account of the caller.
+	 * @return bool
+	 */
+	public static function is_current( $run_id, $org_id ) {
+		return self::matches( self::read_fresh() ?? self::get_defaults(), $run_id, $org_id );
+	}
+
+	/**
+	 * The counters of the section. During a run: the products of the run, counted by its run_id (a batch sent twice counts
+	 * once); the total is the estimate of the start, at least what is counted. Otherwise: the table as it is now.
+	 *
+	 * @return array{total: int, synchronized: int, failed: int}
+	 */
+	public static function get_counters() {
+		$state = self::get();
+
+		if ( self::RUN_IN_PROGRESS === $state['run'] && $state['run_id'] > 0 ) {
+			$counts = Yespo_Products_Sync_Table::count_by_status( $state['run_id'] );
+			$done   = $counts[ Yespo_Products_Sync_Table::STATUS_ACCEPTED ] + $counts[ Yespo_Products_Sync_Table::STATUS_FAILED ];
+
+			return array(
+				'total'        => max( $state['total'], $done ),
+				'synchronized' => $counts[ Yespo_Products_Sync_Table::STATUS_ACCEPTED ],
+				'failed'       => $counts[ Yespo_Products_Sync_Table::STATUS_FAILED ],
+			);
+		}
+
+		$counts = Yespo_Products_Sync_Table::count_by_status();
+
+		return array(
+			'total'        => array_sum( $counts ),
+			'synchronized' => $counts[ Yespo_Products_Sync_Table::STATUS_ACCEPTED ],
+			'failed'       => $counts[ Yespo_Products_Sync_Table::STATUS_FAILED ],
+		);
+	}
+
+	/**
+	 * The site starts product sync again with another account (another orgId, or a takeover of the account of another site):
+	 * the rows of the table and the actions of the sync are removed, the sync is off and idle, the run and the cursor are
+	 * forgotten, the state is bound to the account the site has now. What stays: the lock of the brand source and ever_enabled.
+	 * Nothing is sent to the new account until the administrator turns the sync on. A state that was never written stays
+	 * absent. Called by Yespo_Account::reset_run_state() and by get() when it finds another account.
+	 *
+	 * @return void
+	 */
+	public static function reset_for_account() {
+		// The state first: a request that is on its way finds another run and account and drops its result.
+		for ( $attempt = 0; $attempt < self::WRITE_ATTEMPTS; $attempt++ ) {
+			$raw    = self::read_raw( self::OPTION_NAME );
+			$stored = self::parse( maybe_unserialize( $raw ) );
+
+			if ( null === $stored ) {
+				break;
+			}
+
+			$state                  = self::get_defaults();
+			$state['ever_enabled']  = $stored['ever_enabled'];
+			$state['locked_org_id'] = $stored['locked_org_id'];
+			$state['org_id']        = self::read_org_id();
+
+			if ( self::replace( $raw, $state ) ) {
+				break;
+			}
+		}
+
+		Yespo_Products_Sync_Table::delete_all();
+		self::unschedule_actions();
+	}
+
+	/**
+	 * Cancel the pending actions of the product sync of the current site.
+	 *
+	 * @return void
+	 */
+	private static function unschedule_actions() {
+		if ( ! function_exists( 'as_unschedule_all_actions' ) || ! did_action( 'action_scheduler_init' ) ) {
+			return;
+		}
+
+		as_unschedule_all_actions( '', array(), self::ACTION_GROUP );
+	}
+
+	/**
+	 * @param array  $state  State as it is stored.
+	 * @param int    $run_id Run of the caller.
+	 * @param string $org_id Account of the caller.
+	 * @return bool
+	 */
+	private static function matches( array $state, $run_id, $org_id ) {
+		return (int) $run_id === $state['run_id'] && (string) $org_id === $state['org_id'];
+	}
+
+	/**
+	 * Write the changes onto the state the database holds now. When another write gets in between, the state is read and the
+	 * changes are applied again.
+	 *
+	 * @param array      $changes Changes, see update().
+	 * @param array|null $started Run and account of the caller (see update_if_current()), checked against every state read.
+	 * @return bool
+	 */
+	private static function write( array $changes, $started = null ) {
+		$changes = self::prepare( $changes );
+
+		if ( false === $changes ) {
+			return false;
+		}
+
+		for ( $attempt = 0; $attempt < self::WRITE_ATTEMPTS; $attempt++ ) {
+			$raw   = self::read_raw( self::OPTION_NAME );
+			$state = self::parse( maybe_unserialize( $raw ) ) ?? self::get_defaults();
+
+			if ( null !== $started && ! self::matches( $state, $started[0], $started[1] ) ) {
+				// The caller is behind: its later reads see the state as it is now.
+				self::forget_cached();
+
+				return false;
+			}
+
+			$state = array_merge( $state, $changes );
+
+			if ( $state['enabled'] ) {
+				$state['ever_enabled'] = true;
+			}
+
+			if ( '' === $state['org_id'] ) {
+				$state['org_id'] = self::read_org_id();
+			}
+
+			if ( self::replace( $raw, $state ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * @param array $changes Fields as the caller gave them.
+	 * @return array|false The fields with their types; false when one is unknown or does not fit.
+	 */
+	private static function prepare( array $changes ) {
+		$defaults = self::get_defaults();
+
+		foreach ( $changes as $name => $value ) {
+			if ( ! array_key_exists( $name, $defaults ) ) {
+				return false;
+			}
+
+			switch ( $name ) {
+				case 'enabled':
+				case 'ever_enabled':
+					if ( ! is_bool( $value ) ) {
+						return false;
+					}
+					break;
+
+				case 'org_id':
+				case 'locked_org_id':
+				case 'error_code':
+					if ( ! is_string( $value ) ) {
+						return false;
+					}
+					break;
+
+				case 'run':
+					if ( ! in_array( $value, self::RUNS, true ) ) {
+						return false;
+					}
+					break;
+
+				case 'run_id':
+				case 'total':
+					if ( ! is_numeric( $value ) || (int) $value < 0 ) {
+						return false;
+					}
+
+					$changes[ $name ] = (int) $value;
+					break;
+
+				case 'cursor':
+					if ( null !== $value && ! is_scalar( $value ) && ! is_array( $value ) ) {
+						return false;
+					}
+					break;
+			}
+		}
+
+		return $changes;
+	}
+
+	/**
+	 * The state as the database holds it now.
+	 *
+	 * @return array|null Null when the option does not exist (nothing is written by this call).
+	 */
+	private static function read_fresh() {
+		return self::parse( maybe_unserialize( self::read_raw( self::OPTION_NAME ) ) );
+	}
+
+	/**
+	 * A stored value with every field present and typed.
+	 *
+	 * @param mixed $stored Value of the option.
+	 * @return array|null Null when it is no state.
+	 */
+	private static function parse( $stored ) {
+		if ( ! is_array( $stored ) ) {
+			return null;
+		}
+
+		$state = array_merge( self::get_defaults(), array_intersect_key( $stored, self::get_defaults() ) );
+
+		$state['enabled']       = (bool) $state['enabled'];
+		$state['ever_enabled']  = (bool) $state['ever_enabled'];
+		$state['org_id']        = (string) $state['org_id'];
+		$state['locked_org_id'] = (string) $state['locked_org_id'];
+		$state['run']           = in_array( $state['run'], self::RUNS, true ) ? $state['run'] : self::RUN_IDLE;
+		$state['run_id']        = max( 0, (int) $state['run_id'] );
+		$state['total']         = max( 0, (int) $state['total'] );
+		$state['error_code']    = (string) $state['error_code'];
+
+		return $state;
+	}
+
+	/**
+	 * An option of the current site as it is in the table, past the cache of the request.
+	 *
+	 * @param string $name Option name.
+	 * @return string|null The stored (serialized) value; null when there is no such option.
+	 */
+	private static function read_raw( $name ) {
+		global $wpdb;
+
+		// Not get_var(): it answers null for an empty value too, and such a row is not an absent one.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$row = $wpdb->get_row( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1", $name ) );
+
+		return null === $row ? null : (string) $row->option_value;
+	}
+
+	/**
+	 * Store the state only if the option is still what was read: the same bytes (the collation of the column would take
+	 * values that differ in letter case as equal), or still absent (add_option() would overwrite a row created meanwhile).
+	 *
+	 * @param string|null $raw   Value read_raw() gave.
+	 * @param array       $state New state.
+	 * @return bool False when another write got in between (or the query failed).
+	 */
+	private static function replace( $raw, array $state ) {
+		global $wpdb;
+
+		$value = maybe_serialize( $state );
+
+		if ( null === $raw ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$written = $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", self::OPTION_NAME, $value ) );
+		} elseif ( $value === $raw ) {
+			// Nothing to change: an update would report no row, as for a conflict.
+			$written = 1;
+		} else {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$written = $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND CAST(option_value AS BINARY) = CAST(%s AS BINARY)", $value, self::OPTION_NAME, $raw ) );
+		}
+
+		self::forget_cached();
+
+		return 1 === $written;
+	}
+
+	/**
+	 * Drop the cached copies of the option: they may hold an old value.
+	 *
+	 * @return void
+	 */
+	private static function forget_cached() {
+		wp_cache_delete( self::OPTION_NAME, 'options' );
+		wp_cache_delete( 'alloptions', 'options' );
+		wp_cache_delete( 'notoptions', 'options' );
+	}
+
+	/**
+	 * orgId of the account of the current site as the database holds it now: a long process may still have the one of the
+	 * account before in its cache, and would take a state of the new account for another one.
+	 *
+	 * @return string Empty when the site has no orgId.
+	 */
+	private static function read_org_id() {
+		$options = maybe_unserialize( self::read_raw( Yespo_Marks::OPTIONS_NAME ) );
+
+		if ( ! is_array( $options ) || empty( $options[ Yespo_Marks::ORG_ID_KEY ] ) ) {
+			return '';
+		}
+
+		return (string) $options[ Yespo_Marks::ORG_ID_KEY ];
+	}
+
+	/**
+	 * An empty orgId on either side is not an account change: the site has no account yet, or the state was never bound.
+	 *
+	 * @param string $state_org_id orgId the state belongs to.
+	 * @param string $site_org_id  orgId of the account of the site.
+	 * @return bool
+	 */
+	private static function is_other_account( $state_org_id, $site_org_id ) {
+		return '' !== $site_org_id && '' !== $state_org_id && $site_org_id !== $state_org_id;
+	}
+
+	/**
+	 * Reset a stored state that belongs to another account than the site's.
+	 *
+	 * @return void
+	 */
+	private static function reset_if_other_account() {
+		// The state first, then the account: a key save stores the account before it resets the state.
+		$stored = self::read_fresh();
+
+		if ( null !== $stored && self::is_other_account( $stored['org_id'], self::read_org_id() ) ) {
+			self::reset_for_account();
+		}
+	}
+}

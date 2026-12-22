@@ -40,48 +40,6 @@ class Yespo_Product_Mapper
 	// Names Yespo takes as the key of a tag; it rejects the whole product for any other one.
 	const TAG_KEY_PATTERN = '/^[A-Za-z0-9_.-]+$/D';
 
-	// Ukrainian and Russian letters of a slug (lowercase) in Latin ones. A letter of both languages is written as in
-	// Ukrainian.
-	const CYRILLIC_LETTERS = array(
-		'а' => 'a',
-		'б' => 'b',
-		'в' => 'v',
-		'г' => 'h',
-		'ґ' => 'g',
-		'д' => 'd',
-		'е' => 'e',
-		'є' => 'ye',
-		'ё' => 'e',
-		'ж' => 'zh',
-		'з' => 'z',
-		'и' => 'y',
-		'і' => 'i',
-		'ї' => 'yi',
-		'й' => 'y',
-		'к' => 'k',
-		'л' => 'l',
-		'м' => 'm',
-		'н' => 'n',
-		'о' => 'o',
-		'п' => 'p',
-		'р' => 'r',
-		'с' => 's',
-		'т' => 't',
-		'у' => 'u',
-		'ф' => 'f',
-		'х' => 'kh',
-		'ц' => 'ts',
-		'ч' => 'ch',
-		'ш' => 'sh',
-		'щ' => 'shch',
-		'ъ' => '',
-		'ы' => 'y',
-		'ь' => '',
-		'э' => 'e',
-		'ю' => 'yu',
-		'я' => 'ya',
-	);
-
 	/**
 	 * @var array<int, string> "updatedDate" of this mapper by blog id.
 	 */
@@ -451,28 +409,20 @@ class Yespo_Product_Mapper
 	}
 
 	/**
-	 * Key of the tag of an attribute: its slug (without "pa_" for a global attribute, made from the name for a custom one) in
-	 * ASCII. Cyrillic and accented letters are written in Latin ones, every other run of characters Yespo does not take in a
-	 * key becomes one "-".
+	 * Key of the tag of an attribute: its label as it is - of a global attribute the label the shop shows, of a custom one
+	 * its name - as plain text (HTML entities decoded, ends trimmed). Nothing is transliterated or replaced: a key Yespo does
+	 * not take (TAG_KEY_PATTERN) is not sent.
 	 *
 	 * The one place that says what the key is.
 	 *
 	 * @param \WC_Product_Attribute $attribute Attribute.
 	 * @param \WC_Product           $holder    Product of the attribute.
-	 * @return string Empty when nothing is left of the slug.
+	 * @return string
 	 */
 	private function get_tag_key( \WC_Product_Attribute $attribute, \WC_Product $holder ) {
-		// A fixed locale here and below: with the one of the site a change of its language would change the keys.
-		$slug = $attribute->is_taxonomy()
-			? (string) preg_replace( '/^pa_/', '', urldecode( $attribute->get_name() ) )
-			: urldecode( sanitize_title( remove_accents( $attribute->get_name(), 'en_US' ) ) );
+		$label = $attribute->is_taxonomy() ? wc_attribute_label( $attribute->get_name(), $holder ) : $attribute->get_name();
 
-		$slug = remove_accents( $slug, 'en_US' );
-		// The apostrophe inside a Ukrainian word is not written in Latin.
-		$slug = (string) preg_replace( '/(?<=\p{Cyrillic})[\'’ʼ](?=\p{Cyrillic})/u', '', $slug );
-		$key  = (string) preg_replace( '/[^A-Za-z0-9_.-]+/u', '-', strtr( $slug, self::CYRILLIC_LETTERS ) );
-
-		return trim( (string) preg_replace( '/-{2,}/', '-', $key ), '-' );
+		return $this->clean_text( $label );
 	}
 
 	/**

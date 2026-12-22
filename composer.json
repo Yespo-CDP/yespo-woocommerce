@@ -33,7 +33,8 @@
       "Yespo\\Engine\\": "engine/",
       "Yespo\\Integrations\\Esputnik\\": "integrations/esputnik/",
 	  "Yespo\\Integrations\\Webtracking\\": "integrations/webtracking/",
-      "Yespo\\Integrations\\Webpush\\": "integrations/webpush/"
+      "Yespo\\Integrations\\Webpush\\": "integrations/webpush/",
+      "Yespo\\Integrations\\Products\\": "integrations/products/"
     }
   }
 }

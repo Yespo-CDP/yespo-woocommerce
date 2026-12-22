@@ -37,6 +37,51 @@ class Yespo_Product_Mapper
 	// Languages whose region is a part of the language of the catalog; every other catalog is named by the language alone.
 	const REGIONAL_LANGUAGES = array( 'pt', 'zh' );
 
+	// Names Yespo takes as the key of a tag; it rejects the whole product for any other one.
+	const TAG_KEY_PATTERN = '/^[A-Za-z0-9_.-]+$/D';
+
+	// Ukrainian and Russian letters of a slug (lowercase) in Latin ones. A letter of both languages is written as in
+	// Ukrainian.
+	const CYRILLIC_LETTERS = array(
+		'а' => 'a',
+		'б' => 'b',
+		'в' => 'v',
+		'г' => 'h',
+		'ґ' => 'g',
+		'д' => 'd',
+		'е' => 'e',
+		'є' => 'ye',
+		'ё' => 'e',
+		'ж' => 'zh',
+		'з' => 'z',
+		'и' => 'y',
+		'і' => 'i',
+		'ї' => 'yi',
+		'й' => 'y',
+		'к' => 'k',
+		'л' => 'l',
+		'м' => 'm',
+		'н' => 'n',
+		'о' => 'o',
+		'п' => 'p',
+		'р' => 'r',
+		'с' => 's',
+		'т' => 't',
+		'у' => 'u',
+		'ф' => 'f',
+		'х' => 'kh',
+		'ц' => 'ts',
+		'ч' => 'ch',
+		'ш' => 'sh',
+		'щ' => 'shch',
+		'ъ' => '',
+		'ы' => 'y',
+		'ь' => '',
+		'э' => 'e',
+		'ю' => 'yu',
+		'я' => 'ya',
+	);
+
 	/**
 	 * @var array<int, string> "updatedDate" of this mapper by blog id.
 	 */
@@ -312,9 +357,15 @@ class Yespo_Product_Mapper
 	private function get_description( \WC_Product $product, $parent ) {
 		foreach ( array_filter( array( $product, $parent ) ) as $source ) {
 			$html = wp_check_invalid_utf8( (string) $source->get_description(), true );
+			// A "<" that starts no tag ("<=", "<3") is text; strip_tags() would take it for one and cut what follows.
+			$html = (string) preg_replace( '#<(?![A-Za-z/!?\s])#', '&lt;', $html );
 			// A space where a block ends, or the words of two blocks would stick together.
 			$html = (string) preg_replace( '#<(?:br|/p|/div|/h[1-6]|/li|/ul|/ol|/tr|/td|/th|/table|/blockquote)(?=[\s/>])[^>]*>#i', '$0 ', $html );
-			$text = $this->clean_text( $html );
+			// Yespo rejects a description with a tag, also one that was written as entities and is a tag only now. Only
+			// "<name…>" is cut out here: a second strip_tags() would also cut the text after "&lt;b" and "&lt;=". An unclosed
+			// "<letter" stored as it is still takes the rest of the text with it in the first stripping (wp_strip_all_tags()).
+			$text = (string) preg_replace( '#<[A-Za-z/!?][^>]*>#', ' ', $this->clean_text( $html ) );
+			$text = $this->collapse_spaces( $text );
 
 			if ( '' !== $text ) {
 				return rtrim( mb_substr( $text, 0, self::DESCRIPTION_LIMIT, 'UTF-8' ), ' ' );
@@ -330,7 +381,7 @@ class Yespo_Product_Mapper
 	 *
 	 * @param \WC_Product      $product Product or variation.
 	 * @param \WC_Product|null $parent  Parent of a variation.
-	 * @return array<string, string[]> Attribute name => values.
+	 * @return array<string, string[]> Key of the attribute (get_tag_key()) => values.
 	 */
 	private function get_tags( \WC_Product $product, $parent ) {
 		$tags   = array();
@@ -400,6 +451,31 @@ class Yespo_Product_Mapper
 	}
 
 	/**
+	 * Key of the tag of an attribute: its slug (without "pa_" for a global attribute, made from the name for a custom one) in
+	 * ASCII. Cyrillic and accented letters are written in Latin ones, every other run of characters Yespo does not take in a
+	 * key becomes one "-".
+	 *
+	 * The one place that says what the key is.
+	 *
+	 * @param \WC_Product_Attribute $attribute Attribute.
+	 * @param \WC_Product           $holder    Product of the attribute.
+	 * @return string Empty when nothing is left of the slug.
+	 */
+	private function get_tag_key( \WC_Product_Attribute $attribute, \WC_Product $holder ) {
+		// A fixed locale here and below: with the one of the site a change of its language would change the keys.
+		$slug = $attribute->is_taxonomy()
+			? (string) preg_replace( '/^pa_/', '', urldecode( $attribute->get_name() ) )
+			: urldecode( sanitize_title( remove_accents( $attribute->get_name(), 'en_US' ) ) );
+
+		$slug = remove_accents( $slug, 'en_US' );
+		// The apostrophe inside a Ukrainian word is not written in Latin.
+		$slug = (string) preg_replace( '/(?<=\p{Cyrillic})[\'’ʼ](?=\p{Cyrillic})/u', '', $slug );
+		$key  = (string) preg_replace( '/[^A-Za-z0-9_.-]+/u', '-', strtr( $slug, self::CYRILLIC_LETTERS ) );
+
+		return trim( (string) preg_replace( '/-{2,}/', '-', $key ), '-' );
+	}
+
+	/**
 	 * @param array                 $tags      Tags, by reference.
 	 * @param \WC_Product_Attribute $attribute Attribute the values belong to.
 	 * @param \WC_Product           $holder    Product of the attribute.
@@ -407,14 +483,15 @@ class Yespo_Product_Mapper
 	 * @return void
 	 */
 	private function add_tag( array &$tags, \WC_Product_Attribute $attribute, \WC_Product $holder, array $values ) {
-		$name   = $this->clean_text( wc_attribute_label( $attribute->get_name(), $holder ) );
+		$key    = $this->get_tag_key( $attribute, $holder );
 		$values = array_values( array_filter( array_map( array( $this, 'clean_text' ), $values ), 'strlen' ) );
 
-		if ( '' === $name || empty( $values ) ) {
+		if ( ! preg_match( self::TAG_KEY_PATTERN, $key ) || empty( $values ) ) {
 			return;
 		}
 
-		$tags[ $name ] = array_values( array_unique( array_merge( isset( $tags[ $name ] ) ? $tags[ $name ] : array(), $values ) ) );
+		// Attributes with the same key are one tag.
+		$tags[ $key ] = array_values( array_unique( array_merge( isset( $tags[ $key ] ) ? $tags[ $key ] : array(), $values ) ) );
 	}
 
 	/**
@@ -484,6 +561,14 @@ class Yespo_Product_Mapper
 	private function clean_text( $text ) {
 		$text = html_entity_decode( wp_strip_all_tags( (string) $text ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
 
-		return trim( (string) preg_replace( '/[\s\x{00A0}]+/u', ' ', wp_check_invalid_utf8( $text, true ) ), ' ' );
+		return $this->collapse_spaces( wp_check_invalid_utf8( $text, true ) );
+	}
+
+	/**
+	 * @param string $text Plain text.
+	 * @return string The text on one line, with single spaces.
+	 */
+	private function collapse_spaces( $text ) {
+		return trim( (string) preg_replace( '/[\s\x{00A0}]+/u', ' ', $text ), ' ' );
 	}
 }

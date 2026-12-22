@@ -92,49 +92,6 @@ class ActDeact extends Base {
 	}
 
 	/**
-	 * Add admin capabilities
-	 *
-	 * @return void
-	 */
-	public static function add_capabilities() {
-		// Add the capabilites to all the roles
-		$caps  = array(
-			'create_plugins',
-			'read_demo',
-			'read_private_demoes',
-			'edit_demo',
-			'edit_demoes',
-			'edit_private_demoes',
-			'edit_published_demoes',
-			'edit_others_demoes',
-			'publish_demoes',
-			'delete_demo',
-			'delete_demoes',
-			'delete_private_demoes',
-			'delete_published_demoes',
-			'delete_others_demoes',
-			'manage_demoes',
-		);
-		$roles = array(
-			\get_role( 'administrator' ),
-			\get_role( 'editor' ),
-			\get_role( 'author' ),
-			\get_role( 'contributor' ),
-			\get_role( 'subscriber' ),
-		);
-
-		foreach ( $roles as $role ) {
-			foreach ( $caps as $cap ) {
-				if ( \is_null( $role ) ) {
-					continue;
-				}
-
-				$role->add_cap( $cap );
-			}
-		}
-	}
-
-	/**
 	 * Upgrade procedure: stores the plugin version once it is newer than the stored one. Hooked on init from the main file, so
 	 * every load compares them (a site that is updated and never opened in the admin gets the version too).
 	 *
@@ -293,16 +250,6 @@ class ActDeact extends Base {
 		dbDelta($sqlYespoAuth);
 
 
-		$table_yespo_removed = $wpdb->prefix . 'yespo_removed_users';
-		$sqlYespoRemoved = "CREATE TABLE IF NOT EXISTS $table_yespo_removed (
-			id mediumint(9) NOT NULL AUTO_INCREMENT,
-			email varchar(255) default NULL,
-			time datetime default NULL,
-			PRIMARY KEY  (id)
-		) $charset_collate;";
-		dbDelta($sqlYespoRemoved);
-
-
 		$table_yespo_errors = $wpdb->prefix . 'yespo_errors';
 		$sqlYespoErrors = "CREATE TABLE IF NOT EXISTS $table_yespo_errors (
 			id mediumint(9) NOT NULL AUTO_INCREMENT,
@@ -313,6 +260,7 @@ class ActDeact extends Base {
 		dbDelta($sqlYespoErrors);
 
 		self::create_pending_deletes_table($wpdb);
+		self::create_products_sync_table($wpdb);
 
 	}
 
@@ -336,6 +284,33 @@ class ActDeact extends Base {
 			created_at datetime NOT NULL,
 			updated_at datetime NOT NULL,
 			PRIMARY KEY  (type,external_id)
+		) " . $wpdb->get_charset_collate() . ";";
+		dbDelta($sql);
+	}
+
+	/**
+	 * Create the table of the product sync: one row per product, the state of its last send (dbDelta format: no IF NOT EXISTS,
+	 * so that dbDelta reads the table name and compares an existing table; a second call changes nothing).
+	 *
+	 * @param \wpdb $wpdb Database object; the table gets the prefix of the current site.
+	 * @return void
+	 */
+	public static function create_products_sync_table($wpdb){
+
+		require_once(ABSPATH . 'wp-admin/includes/upgrade.php');
+
+		$table_name = $wpdb->prefix . 'yespo_products_sync';
+		$sql = "CREATE TABLE $table_name (
+			product_id bigint(20) unsigned NOT NULL,
+			parent_id bigint(20) unsigned NOT NULL default 0,
+			status varchar(20) NOT NULL default 'pending',
+			payload_hash char(40) default NULL,
+			tag_keys text default NULL,
+			run_id bigint(20) unsigned NOT NULL default 0,
+			retries tinyint(3) unsigned NOT NULL default 0,
+			PRIMARY KEY  (product_id),
+			KEY parent_id (parent_id),
+			KEY run_status (run_id,status)
 		) " . $wpdb->get_charset_collate() . ";";
 		dbDelta($sql);
 	}

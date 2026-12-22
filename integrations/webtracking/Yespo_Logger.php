@@ -96,11 +96,4 @@ class Yespo_Logger
 		$new_content = implode(PHP_EOL, $new_blocks) . PHP_EOL;
 		file_put_contents($log_file, $new_content, LOCK_EX);
 	}
-
-	public function get_user_IP() {
-		return isset( $_SERVER['REMOTE_ADDR'] )
-			? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) )
-			: '';
-	}
-
 }

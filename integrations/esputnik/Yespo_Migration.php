@@ -22,19 +22,63 @@ use Yespo\Integrations\Webtracking\Yespo_Logger;
  *   queued: it makes the first step of the export at once (the export cron goes on from it and would start it by itself at its
  *   next run).
  * - A lock (an option that holds the time it expires) keeps two requests from migrating the same site, or the network, at once.
+ * - Every change of the data layout is a step of the registry STEPS: the key is a version (up to four parts), the steps run in
+ *   the order of the keys and the key of the last finished step is the data version of the site. The step '1.3.1' is all of
+ *   the above (the legacy step: the export waits for it, the re-export follows, the network step is its part). A step of the
+ *   kind "ddl" is one idempotent change that runs at once, neither pauses the export nor triggers a re-export; when it fails,
+ *   the version stays, one line goes to the local log and the next attempt waits (the time is kept in the migration state), so
+ *   the database is not asked for it on every page view. A site that is on a higher version than a step skips the step.
  *
  * The class has no constructor: Initialize may instantiate it on every request.
  */
 class Yespo_Migration
 {
-	// Version of the data layout the migration produces; the stored version of a site is compared with it.
-	const DATA_VERSION = '1.3.1';
+	// Version of the data layout the migration produces (the key of the last step of STEPS); the stored version of a site is
+	// compared with it.
+	const DATA_VERSION = '1.4.0.2';
+
+	// Key of the legacy step: the migration of the layout of version 1.2.2 (order marks, network step, re-export). Its version
+	// is what the network version and the progress of the network step hold; DATA_VERSION is never used for them.
+	const LEGACY_VERSION = '1.3.1';
+
+	// Kinds of a step: "ddl" runs at once and is idempotent, "data" works in Action Scheduler batches.
+	const KIND_DDL  = 'ddl';
+	const KIND_DATA = 'data';
+
+	/**
+	 * The registry of the steps, in the order of the keys (a new key is always the highest). A step declares its kind, whether
+	 * the export waits while it is pending and whether it triggers the re-export; a "ddl" step names the method that does it.
+	 */
+	const STEPS = array(
+		'1.3.1'   => array(
+			'kind'          => self::KIND_DATA,
+			'pauses_export' => true,
+			'reexport'      => true,
+		),
+		'1.4.0.1' => array(
+			'kind'          => self::KIND_DDL,
+			'pauses_export' => false,
+			'reexport'      => false,
+			'run'           => 'step_drop_removed_users_table',
+		),
+		'1.4.0.2' => array(
+			'kind'          => self::KIND_DDL,
+			'pauses_export' => false,
+			'reexport'      => false,
+			'run'           => 'step_create_products_sync_table',
+		),
+	);
+
+	// Seconds a failed step waits before the next attempt: after the first, the second, the third and every later failure.
+	const STEP_BACKOFF = array( 60, 300, 900, 3600 );
 
 	// Site option: data version of the site. Network option (sitemeta): data version of the network.
 	const DB_VERSION_OPTION      = 'yespo_db_version';
 	const NETWORK_VERSION_OPTION = 'yespo_network_version';
 
-	// Site option: progress of the migration (phase, orgId captured at the start of the order marks, cursor, time).
+	// Site option: progress of the migration (phase, orgId captured at the start of the order marks, cursor, time) and, while a
+	// "ddl" step keeps failing, the key of that step (failed_step), the failed attempts in a row (failed_attempts) and the time
+	// of the next attempt (retry_at).
 	const STATE_OPTION = 'yespo_migration_state';
 
 	// Site option: the full export of the site has to start again (the time the migration ended).
@@ -115,29 +159,50 @@ class Yespo_Migration
 	 * @return void
 	 */
 	public static function check() {
-		if ( wp_installing() || ! self::is_pending() ) {
+		if ( wp_installing() ) {
 			return;
 		}
 
-		$state = self::read_state( false );
+		$version = self::get_stored_version( false );
 
-		if ( ! empty( $state ) ) {
-			self::resume( $state );
+		if ( ! self::has_pending_step( $version ) ) {
 			return;
 		}
 
-		self::start();
+		if ( self::is_step_pending( self::LEGACY_VERSION, $version ) ) {
+			$state = self::read_state( false );
+
+			if ( ! empty( $state ) ) {
+				self::resume( $state );
+			} else {
+				self::start();
+			}
+
+			// The legacy step is under way (the batches go on) or could not start: the steps after it wait.
+			if ( self::is_step_pending( self::LEGACY_VERSION, self::get_stored_version( false ) ) ) {
+				return;
+			}
+		}
+
+		self::run_steps();
 	}
 
 	/**
-	 * Is the current site still being migrated: its data version is not the current one. The export waits for it.
+	 * Does a pending step make the export wait: the current site has a step that is not finished and that declares it. A step
+	 * that only changes the schema never does.
 	 *
 	 * @return bool
 	 */
 	public static function is_pending() {
-		$version = get_option( self::DB_VERSION_OPTION, '' );
+		$version = self::get_stored_version( false );
 
-		return '' === $version || version_compare( (string) $version, self::DATA_VERSION, '<' );
+		foreach ( self::STEPS as $key => $step ) {
+			if ( $step['pauses_export'] && self::is_step_pending( $key, $version ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -670,7 +735,7 @@ class Yespo_Migration
 	}
 
 	/**
-	 * The migration of the site is finished: the re-export is announced (the site has a key) and the data version stored.
+	 * The legacy step is finished: the re-export is announced (the site has a key) and its key stored as the data version.
 	 *
 	 * @param bool $from_batch True when called by a running batch: the action that runs is not counted as queued, so the action
 	 *                         that starts the export is queued without looking. From a page request the usual check
@@ -679,11 +744,12 @@ class Yespo_Migration
 	 */
 	private static function complete( $from_batch = false ) {
 		// The announcement goes first: a request that dies in between repeats the migration, which is harmless.
-		if ( Yespo_Site_State::has_key() ) {
+		if ( self::STEPS[ self::LEGACY_VERSION ]['reexport'] && Yespo_Site_State::has_key() ) {
 			update_option( self::REEXPORT_OPTION, array( 'since' => time() ), false );
 		}
 
-		update_option( self::DB_VERSION_OPTION, self::DATA_VERSION );
+		// The legacy step is finished, not the registry: the steps after it store their own keys.
+		update_option( self::DB_VERSION_OPTION, self::LEGACY_VERSION );
 		delete_option( self::STATE_OPTION );
 
 		// The export has waited for the migration: one more action of the batch hook starts it at once, in the queue run that
@@ -733,7 +799,7 @@ class Yespo_Migration
 				return false;
 			}
 
-			update_network_option( get_current_network_id(), self::NETWORK_VERSION_OPTION, self::DATA_VERSION );
+			update_network_option( get_current_network_id(), self::NETWORK_VERSION_OPTION, self::LEGACY_VERSION );
 
 			return true;
 		} finally {
@@ -762,7 +828,7 @@ class Yespo_Migration
 			self::remove_unused_user_meta();
 
 			$progress = array(
-				'version' => self::DATA_VERSION,
+				'version' => self::LEGACY_VERSION,
 				'last'    => 0,
 				'notice'  => array(),
 				'started' => time(),
@@ -835,21 +901,226 @@ class Yespo_Migration
 			$version = get_network_option( get_current_network_id(), self::NETWORK_VERSION_OPTION, '' );
 		}
 
-		return empty( $version ) || version_compare( (string) $version, self::DATA_VERSION, '<' );
+		// The network step belongs to the legacy step only.
+		return empty( $version ) || version_compare( (string) $version, self::LEGACY_VERSION, '<' );
 	}
 
 	/**
-	 * Is the data version of the site behind, read from the database.
+	 * Is the legacy step of the site not finished, read from the database.
 	 *
 	 * @return bool
 	 */
 	private static function is_pending_fresh() {
+		return self::is_step_pending( self::LEGACY_VERSION, self::get_stored_version( true ) );
+	}
+
+	/**
+	 * Data version of the site: the key of the last finished step, empty when none is (a site of version 1.2.2).
+	 *
+	 * @param bool $fresh Read it from the database, not from the cache.
+	 * @return string
+	 */
+	private static function get_stored_version( $fresh ) {
 		global $wpdb;
 
-		// phpcs:ignore WordPress.DB
-		$version = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1", self::DB_VERSION_OPTION ) );
+		if ( ! $fresh ) {
+			return (string) get_option( self::DB_VERSION_OPTION, '' );
+		}
 
-		return empty( $version ) || version_compare( (string) $version, self::DATA_VERSION, '<' );
+		// phpcs:ignore WordPress.DB
+		return (string) $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1", self::DB_VERSION_OPTION ) );
+	}
+
+	/**
+	 * Is a step not finished on a site of the given data version. A site on a higher version than the key skips the step; an
+	 * empty version is a site of 1.2.2 (no step is skipped).
+	 *
+	 * @param string $key     Key of the step.
+	 * @param string $version Data version of the site.
+	 * @return bool
+	 */
+	private static function is_step_pending( $key, $version ) {
+		return '' === $version || version_compare( $version, (string) $key, '<' );
+	}
+
+	/**
+	 * @param string $version Data version of the site.
+	 * @return bool True when at least one step of the registry is not finished.
+	 */
+	private static function has_pending_step( $version ) {
+		return self::is_step_pending( self::DATA_VERSION, $version );
+	}
+
+	/**
+	 * Run the "ddl" steps the site has not finished, in the order of the keys, after the legacy step. One request does it: the
+	 * lock of the site is taken first, the others return. A step that fails keeps the version and the steps after it; the next
+	 * attempt waits (see STEP_BACKOFF).
+	 *
+	 * @return void
+	 */
+	private static function run_steps() {
+		if ( self::get_retry_time( false ) > time() || ! self::acquire_lock( self::LOCK_OPTION, false ) ) {
+			return;
+		}
+
+		try {
+			// Another request may have failed the step while this one waited for the lock.
+			if ( self::get_retry_time( true ) > time() ) {
+				return;
+			}
+
+			foreach ( self::STEPS as $key => $step ) {
+				if ( ! self::is_step_pending( $key, self::get_stored_version( true ) ) ) {
+					continue;
+				}
+
+				// The legacy step is done by its own batches, a "data" step by the task that adds it.
+				if ( self::LEGACY_VERSION === $key || self::KIND_DDL !== $step['kind'] ) {
+					return;
+				}
+
+				$error = self::run_step( $step['run'] );
+
+				if ( '' !== $error ) {
+					self::record_step_failure( $key, $error );
+					return;
+				}
+
+				update_option( self::DB_VERSION_OPTION, $key );
+				self::clear_step_failure();
+			}
+		} finally {
+			self::release_lock( self::LOCK_OPTION, false );
+		}
+	}
+
+	/**
+	 * Run one "ddl" step. An exception counts as a failure; the errors of the database are kept out of the page (the step
+	 * reports them itself).
+	 *
+	 * @param string $method Name of the method of the step.
+	 * @return string Empty when the step succeeded, otherwise what went wrong.
+	 */
+	private static function run_step( $method ) {
+		global $wpdb;
+
+		$suppress = $wpdb->suppress_errors( true );
+
+		try {
+			return (string) self::$method();
+		} catch ( \Throwable $e ) {
+			return 'an exception: ' . $e->getMessage();
+		} finally {
+			$wpdb->suppress_errors( $suppress );
+		}
+	}
+
+	/**
+	 * Step '1.4.0.1': the table of the deleted customers' emails of version 1.2.2 is dropped (nothing reads or writes it since
+	 * the guard that used it was removed).
+	 *
+	 * @return string Empty on success.
+	 */
+	private static function step_drop_removed_users_table() {
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$result = $wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i', $wpdb->prefix . 'yespo_removed_users' ) );
+
+		return false === $result ? 'the table yespo_removed_users could not be dropped: ' . $wpdb->last_error : '';
+	}
+
+	/**
+	 * Step '1.4.0.2': the table of the product sync (dbDelta: an existing table is compared, never recreated). dbDelta reports
+	 * nothing, so the table is looked for afterwards.
+	 *
+	 * @return string Empty on success.
+	 */
+	private static function step_create_products_sync_table() {
+		global $wpdb;
+
+		\Yespo\Backend\ActDeact::create_products_sync_table( $wpdb );
+
+		// The error of dbDelta is read before the next query replaces it.
+		$error = $wpdb->last_error;
+
+		if ( ! self::table_exists( $wpdb->prefix . 'yespo_products_sync' ) ) {
+			return 'the table yespo_products_sync could not be created' . ( '' !== $error ? ': ' . $error : '' );
+		}
+
+		return '';
+	}
+
+	/**
+	 * Time of the next attempt of a failed step.
+	 *
+	 * @param bool $fresh Read it from the database, not from the cache.
+	 * @return int Zero when no step failed.
+	 */
+	private static function get_retry_time( $fresh ) {
+		$state = self::read_step_failure( $fresh );
+
+		return isset( $state['retry_at'] ) ? (int) $state['retry_at'] : 0;
+	}
+
+	/**
+	 * Stored failure of a step (see STATE_OPTION).
+	 *
+	 * @param bool $fresh Read it from the database, not from the cache.
+	 * @return array Empty when no step failed.
+	 */
+	private static function read_step_failure( $fresh ) {
+		global $wpdb;
+
+		if ( $fresh ) {
+			// phpcs:ignore WordPress.DB
+			$value = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1", self::STATE_OPTION ) );
+			$state = null === $value ? array() : maybe_unserialize( $value );
+		} else {
+			$state = get_option( self::STATE_OPTION, array() );
+		}
+
+		if ( ! is_array( $state ) || empty( $state['failed_step'] ) ) {
+			return array();
+		}
+
+		return $state;
+	}
+
+	/**
+	 * A step failed: count the attempt, set the time of the next one and write one line to the local log.
+	 *
+	 * @param string $key   Key of the step.
+	 * @param string $error What went wrong.
+	 * @return void
+	 */
+	private static function record_step_failure( $key, $error ) {
+		$previous = self::read_step_failure( true );
+		$attempts = ( isset( $previous['failed_step'] ) && $key === $previous['failed_step'] ? (int) $previous['failed_attempts'] : 0 ) + 1;
+		$delay    = self::STEP_BACKOFF[ min( $attempts, count( self::STEP_BACKOFF ) ) - 1 ];
+
+		update_option(
+			self::STATE_OPTION,
+			array(
+				'failed_step'     => $key,
+				'failed_attempts' => $attempts,
+				'retry_at'        => time() + $delay,
+			),
+			false
+		);
+
+		self::log_error( 'the step ' . $key . ' failed (attempt ' . $attempts . ', the next one in ' . $delay . ' s): ' . $error );
+	}
+
+	/**
+	 * A step succeeded: its failure is forgotten.
+	 *
+	 * @return void
+	 */
+	private static function clear_step_failure() {
+		if ( ! empty( self::read_step_failure( false ) ) ) {
+			delete_option( self::STATE_OPTION );
+		}
 	}
 
 	/**
@@ -1046,7 +1317,7 @@ class Yespo_Migration
 		$value    = $wpdb->get_var( $wpdb->prepare( "SELECT meta_value FROM {$wpdb->sitemeta} WHERE site_id = %d AND meta_key = %s ORDER BY meta_id ASC LIMIT 1", get_current_network_id(), self::NETWORK_PROGRESS_OPTION ) );
 		$progress = is_string( $value ) ? maybe_unserialize( $value ) : array();
 
-		if ( ! is_array( $progress ) || ! isset( $progress['version'], $progress['last'] ) || self::DATA_VERSION !== $progress['version'] ) {
+		if ( ! is_array( $progress ) || ! isset( $progress['version'], $progress['last'] ) || self::LEGACY_VERSION !== $progress['version'] ) {
 			return array();
 		}
 

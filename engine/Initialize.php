@@ -50,28 +50,11 @@ class Initialize {
 		$this->content  = new Engine\Context;
 		$this->composer = $composer;
 
-		$this->get_classes( 'Internals' );
-		$this->get_classes( 'Integrations' );
-
-		if ( $this->content->request( 'rest' ) ) {
-			$this->get_classes( 'Rest' );
-		}
-
-		if ( $this->content->request( 'cli' ) ) {
-			$this->get_classes( 'Cli' );
-		}
-
-		if ( $this->content->request( 'ajax' ) ) {
-			$this->get_classes( 'Ajax' );
-		}
-
-
+		// Only the Backend classes have an initialize() to run. The classes under Integrations are plain classes (no
+		// initialize()), loaded on demand by the autoloader and wired by explicit hooks in functions/functions.php; they are
+		// not constructed here. The other namespaces of the boilerplate (Internals, Rest, Cli, Ajax, Frontend) are not mapped.
 		if ( $this->content->request( 'backend' ) ) {
 			$this->get_classes( 'Backend' );
-		}
-
-		if ( $this->content->request( 'frontend' ) ) {
-			$this->get_classes( 'Frontend' );
 		}
 
 		$this->load_classes();

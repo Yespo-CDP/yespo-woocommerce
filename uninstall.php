@@ -95,6 +95,7 @@ function yespo_uninstall() { // phpcs:ignore
 		'yespo_removed_users',
 		'yespo_errors',
 		'yespo_pending_deletes',
+		'yespo_products_sync',
 	);
 
 	foreach ( $tables as $table ) {
@@ -143,14 +144,16 @@ function yespo_uninstall() { // phpcs:ignore
 		delete_option( $option );
 	}
 
-	// Options with a variable part: the attempt counters of the retry jobs and the transients of the plugin.
+	// Options with a variable part: the attempt counters of the retry jobs, the transients of the plugin and the translation notice
+	// options that versions up to 1.3.1 stored (the hidden flag and one per locale).
 	// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	$names = $wpdb->get_col(
 		$wpdb->prepare(
-			"SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s OR option_name LIKE %s OR option_name LIKE %s",
+			"SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s OR option_name LIKE %s OR option_name LIKE %s OR option_name LIKE %s",
 			$wpdb->esc_like( 'yespo_send_attempt_' ) . '%',
 			$wpdb->esc_like( '_transient_yespo_' ) . '%',
-			$wpdb->esc_like( '_transient_timeout_yespo_' ) . '%'
+			$wpdb->esc_like( '_transient_timeout_yespo_' ) . '%',
+			$wpdb->esc_like( 'i18n_notice_yespo-cdp_' ) . '%'
 		)
 	);
 
@@ -275,6 +278,7 @@ function yespo_uninstall_network() {
 		'yespo_removed_users',
 		'yespo_errors',
 		'yespo_pending_deletes',
+		'yespo_products_sync',
 	);
 
 	// phpcs:ignore WordPress.DB.DirectDatabaseQuery

@@ -14,7 +14,6 @@ namespace Yespo\Backend;
 
 use Inpsyde\Assets\Asset;
 use Inpsyde\Assets\AssetManager;
-use Inpsyde\Assets\Script;
 use Inpsyde\Assets\Style;
 use Yespo\Engine\Base;
 
@@ -47,20 +46,12 @@ class Enqueue extends Base {
 	 * @return void
 	 */
 	public function enqueue_assets( AssetManager $asset_manager ) {
-		// Load admin style sheet and JavaScript.
+		// Load the admin style sheet (the script of the page is enqueued with its localization by the plugin's functions).
 		$assets = $this->enqueue_admin_styles();
 
 		if ( !empty( $assets ) ) {
 			foreach ( $assets as $asset ) {
 				$asset_manager->register( $asset );
-			}
-		}
-
-		$assets = $this->enqueue_admin_scripts();
-
-		if (!empty($assets)) {
-			foreach ($assets as $asset) {
-				$asset_manager->register($asset);
 			}
 		}
 
@@ -73,46 +64,13 @@ class Enqueue extends Base {
 	 * @return array
 	 */
 	public function enqueue_admin_styles() {
-		$admin_page = \get_current_screen();
-		$styles     = array();
+		$styles = array();
 
-		if ( !\is_null( $admin_page ) && 'toplevel_page_yespo' === $admin_page->id ) {
-			$styles[0] = new Style( YESPO_TEXTDOMAIN . '-settings-style', \plugins_url( 'assets/build/plugin-settings.css', YESPO_PLUGIN_ABSOLUTE ) );
-			$styles[0]->forLocation( Asset::BACKEND )->withVersion( YESPO_VERSION );
-			$styles[0]->withDependencies( 'dashicons' );
-		}
-
-		$styles[1] = new Style( YESPO_TEXTDOMAIN . '-admin-style', \plugins_url( 'assets/build/plugin-admin.css', YESPO_PLUGIN_ABSOLUTE ) );
-		$styles[1]->forLocation( Asset::BACKEND )->withVersion( YESPO_VERSION );
-		$styles[1]->withDependencies( 'dashicons' );
+		$styles[0] = new Style( YESPO_TEXTDOMAIN . '-admin-style', \plugins_url( 'assets/build/plugin-admin.css', YESPO_PLUGIN_ABSOLUTE ) );
+		$styles[0]->forLocation( Asset::BACKEND )->withVersion( YESPO_VERSION );
+		$styles[0]->withDependencies( 'dashicons' );
 
 		return $styles;
-	}
-
-	/**
-	 * Register and enqueue admin-specific JavaScript.
-	 *
-	 * @since 1.0.0
-	 * @return array
-	 */
-	public function enqueue_admin_scripts() {
-		$admin_page = \get_current_screen();
-		$scripts    = array();
-
-		if ( !\is_null( $admin_page ) && 'toplevel_page_yespo' === $admin_page->id ) {
-			$scripts[0] = new Script( YESPO_TEXTDOMAIN . '-settings-script', \plugins_url( 'assets/build/plugin-settings.js', YESPO_PLUGIN_ABSOLUTE ) );
-			$scripts[0]->forLocation( Asset::BACKEND )->withVersion( YESPO_VERSION );
-			$scripts[0]->withDependencies( 'jquery-ui-tabs' );
-			$scripts[0]->canEnqueue(
-				function() {
-					return \current_user_can( 'manage_options' );
-				}
-			);
-		}
-
-		// plugin-admin.js is enqueued by yespo_enqueue_scripts_localization() (the plugin page only), with its localization.
-
-		return $scripts;
 	}
 
 }

@@ -27,7 +27,6 @@ if ( !defined( 'ABSPATH' ) ) {
 
 define( 'YESPO_VERSION', '1.3.1' );
 define( 'YESPO_TEXTDOMAIN', 'yespo-cdp' );
-define( 'YESPO_MAIN_PLUGIN_FOLDER', 'yespo-cdp' );
 define( 'YESPO_NAME', 'Yespo' );
 define( 'YESPO_PLUGIN_ROOT', plugin_dir_path( __FILE__ ) );
 define( 'YESPO_PLUGIN_ABSOLUTE', __FILE__ );
@@ -80,7 +79,6 @@ if ( version_compare( PHP_VERSION, YESPO_MIN_PHP_VERSION, '<=' ) ) {
 $yespo_libraries = require YESPO_PLUGIN_ROOT . 'vendor/autoload.php'; //phpcs:ignore
 
 require_once YESPO_PLUGIN_ROOT . 'functions/functions.php';
-require_once YESPO_PLUGIN_ROOT . 'functions/debug.php';
 
 $yespo_requirements = new \Micropackage\Requirements\Requirements(
 	'Yespo',

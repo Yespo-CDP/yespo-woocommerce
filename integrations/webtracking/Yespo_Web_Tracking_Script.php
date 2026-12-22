@@ -28,11 +28,6 @@ class Yespo_Web_Tracking_Script
 		$this->started_with_key = (is_array($this->options) && isset($this->options['yespo_api_key'])) ? (string) $this->options['yespo_api_key'] : '';
 	}
 
-	public function check_script_code_cron(){
-		if(!$this->is_script_in_options()){
-			$this->make_tracking_script();
-		}
-	}
 	public function get_script_from_options(){
 		if($this->is_script_in_options()) {
 			return json_decode( $this->options['yespo_tracking_script'] );

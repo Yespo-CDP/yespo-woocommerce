@@ -58,19 +58,6 @@ class Yespo_Account_Registry
 	}
 
 	/**
-	 * Does the account of the site point to the site.
-	 *
-	 * @param int $blog_id Blog id, 0 for the current site.
-	 * @return bool False without a row or without an orgId.
-	 */
-	public static function holds( $blog_id = 0 ) {
-		$blog_id = self::resolve_blog_id( $blog_id );
-		$org_id  = Yespo_Marks::get_org_id( $blog_id );
-
-		return '' !== $org_id && self::get_holder( $org_id ) === $blog_id;
-	}
-
-	/**
 	 * Is the account of the site held by another site. A site without an orgId and an account without a row are not taken.
 	 *
 	 * @param int $blog_id Blog id, 0 for the current site.

@@ -35,13 +35,6 @@ class Yespo_Export_Run
 	const DAILY_INTERVAL = 86400;
 
 	/**
-	 * Why the last try_start() did not start a run.
-	 *
-	 * @var string
-	 */
-	private static $refusal = '';
-
-	/**
 	 * Start a run of the current site. A run is not started while the data of the site is migrated, the site cannot send, the
 	 * site has no orgId, another run is open (running or paused) or another process holds the lock; a start that is not asked
 	 * for by the pending state needs something to export and the last run to be older than a day (the page follows the same rule as the
@@ -54,18 +47,16 @@ class Yespo_Export_Run
 	 * @return bool True when this call started a run.
 	 */
 	public static function try_start( $reason ) {
-		self::$refusal = '';
-
 		if ( Yespo_Migration::is_pending() ) {
-			return self::refuse( 'migrating' );
+			return false; // migrating
 		}
 
 		if ( ! Yespo_Site_State::can_send() ) {
-			return self::refuse( 'idle' );
+			return false; // idle
 		}
 
 		if ( '' === Yespo_Marks::get_org_id() ) {
-			return self::refuse( 'no_org_id' );
+			return false; // no_org_id
 		}
 
 		$state = self::get_state();
@@ -76,14 +67,14 @@ class Yespo_Export_Run
 				self::reopen_row( $state['row'] );
 			}
 
-			return self::refuse( 'running' );
+			return false; // running
 		}
 
 		$users = new Yespo_Export_Users();
 
 		if ( ! self::is_pending() ) {
 			if ( 'resume' !== $reason && ! self::is_daily_due() ) {
-				return self::refuse( 'not_due' );
+				return false; // not_due
 			}
 
 			if ( ! $users->has_unexported() && ! ( new Yespo_Export_Orders() )->has_unexported_orders() ) {
@@ -91,7 +82,7 @@ class Yespo_Export_Run
 					update_option( self::LAST_RUN_OPTION, time(), false );
 				}
 
-				return self::refuse( 'nothing' );
+				return false; // nothing
 			}
 		}
 
@@ -99,7 +90,7 @@ class Yespo_Export_Run
 		$total = $users->get_users_export_count();
 
 		if ( ! self::acquire_lock() ) {
-			return self::refuse( 'locked' );
+			return false; // locked
 		}
 
 		// Rows that an earlier version or a failed run left unfinished are closed, the cursors start again.
@@ -109,7 +100,7 @@ class Yespo_Export_Run
 		if ( ! $users->add_run_row( $total ) ) {
 			self::release_lock();
 
-			return self::refuse( 'database' );
+			return false; // database
 		}
 
 		delete_option( Yespo_Migration::REEXPORT_OPTION );
@@ -218,13 +209,6 @@ class Yespo_Export_Run
 		delete_option( self::LOCK_OPTION );
 		delete_option( self::TICK_OPTION );
 		delete_option( Yespo_Migration::REEXPORT_OPTION );
-	}
-
-	/**
-	 * @return string Why the last try_start() refused to start a run, empty after a start.
-	 */
-	public static function get_refusal() {
-		return self::$refusal;
 	}
 
 	/**
@@ -656,15 +640,5 @@ class Yespo_Export_Run
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s", self::TICK_OPTION, $expiry ) );
-	}
-
-	/**
-	 * @param string $why Reason of the refusal.
-	 * @return bool False.
-	 */
-	private static function refuse( $why ) {
-		self::$refusal = $why;
-
-		return false;
 	}
 }

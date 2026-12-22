@@ -688,19 +688,6 @@ add_action( 'yespo_send_retry', 'yespo_send_retry_function', 10, 3 );
 /***
  * EXPORT USERS
  */
-/*** Get total users number ***/
-function yespo_get_all_users_total_function() {
-	if ( ! current_user_can( 'manage_options' ) ) {
-		wp_send_json_error( 'Forbidden', 403 );
-		wp_die();
-	}
-	$users = (new Yespo\Integrations\Esputnik\Yespo_Export_Users)->get_users_total_count();
-	if($users > 0) wp_send_json(intval($users));
-	else wp_send_json( 0 );
-	wp_die();
-}
-add_action('wp_ajax_get_users_total', 'yespo_get_all_users_total_function');
-
 /*** The initial export as the page shows it: a run is started when one is due (the page counts nothing), then the current or the last run ***/
 function yespo_get_all_users_total_export_function() {
 
@@ -824,19 +811,6 @@ add_action( \Yespo\Integrations\Esputnik\Yespo_Pending_Deletes::HOOK, 'yespo_sen
 /***
  * EXPORT ORDERS
  */
-/*** Get total orders number ***/
-function yespo_get_all_orders_total_function() {
-	if ( ! current_user_can( 'manage_options' ) ) {
-		wp_send_json_error( 'Forbidden', 403 );
-		wp_die();
-	}
-	$orders = (new Yespo\Integrations\Esputnik\Yespo_Export_Orders)->get_total_orders();
-	if($orders > 0) wp_send_json($orders);
-	else wp_send_json(0);
-	wp_die();
-}
-add_action('wp_ajax_get_orders_total', 'yespo_get_all_orders_total_function');
-
 /*** set label of creation time to order ***/
 function yespo_add_order_time($order_id) {
 	if (!$order_id || !class_exists('WooCommerce')) {
@@ -934,14 +908,12 @@ function yespo_export_data_cron_function(){
 	(new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->schedule_export_orders($limit_ends);
 	(new \Yespo\Integrations\Esputnik\Yespo_Contact())->send_pending_deletes($limit_ends); //deletes and erasures recorded for the account
 	\Yespo\Integrations\Esputnik\Yespo_Pending_Deletes::send_in_cron($limit_ends); //order deletions recorded for the account
-	//(new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->check_script_code_cron();
 	(new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->check_exist_label_500();
 	(new \Yespo\Integrations\Webpush\Yespo_Web_Push())->check_exist_label_500();
 }
 add_action('yespo_export_data_cron', 'yespo_export_data_cron_function');
 
 function yespo_script_cron_event_function(){
-	//(new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->check_script_code_cron();
 	(new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->remove_old_json_log_entries();
 	// The site address against the one the tracking domain and web push were registered for (gated: an idle site does nothing).
 	\Yespo\Integrations\Webtracking\Yespo_Site_Url::watch();
@@ -963,7 +935,7 @@ add_action( 'yespo_migration_batch', array( '\Yespo\Integrations\Esputnik\Yespo_
 function yespo_drop_site_tables_function( $tables, $site_id ) {
 	global $wpdb;
 
-	foreach ( \Yespo\Integrations\Esputnik\Yespo_Act_Deact_Export::TABLES as $table ) {
+	foreach ( array_merge( \Yespo\Integrations\Esputnik\Yespo_Act_Deact_Export::TABLES, \Yespo\Integrations\Esputnik\Yespo_Act_Deact_Export::LEGACY_TABLES ) as $table ) {
 		$tables[] = $wpdb->get_blog_prefix( (int) $site_id ) . $table;
 	}
 

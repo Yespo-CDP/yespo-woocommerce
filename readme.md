@@ -228,7 +228,7 @@ User mapping is performed in the Yespo\_Contact\_Mapping class. The following fi
 * **address** – received from billing\_address\_1, fallback shipping\_address\_1, fallback billing\_address\_2, fallback shipping\_address\_2, empty if absent  
 * **\*sms**– received from billing\_phone, fallback shipping\_phone, empty if absent  
 * **postcode** – received from billing\_postcode, fallback shipping\_postcode, empty if absent  
-* **languageCode** – received from locale meta field, fallback blog language, empty if absent
+* **languageCode** – received from locale meta field, fallback the main language of the site (Yespo\_Contact\_Mapping::get\_site\_language(): the translation provider, otherwise the locale of the site, not of the user of the request; see [Product mapping and catalog rules](#product-mapping-and-catalog-rules)), empty if absent
 
 First and last names are checked by the class Yespo\_Contact\_Validation with the same rules as Yespo: 1 to 40 characters (leading and trailing spaces ignored), letters of any script, at most 3 digits in total and a letter in every word, an underscore, an apostrophe or hyphen only inside a word, a dot only at the end of a short word (Jr.); digits only, emoji, other special characters, tabs and no-break spaces are refused. A name that fails the check is sent as a space for a contact (Yespo would reject the whole contact request with it) and is left out of an order.
 
@@ -501,7 +501,7 @@ The class Yespo\_Migration brings the data of a site from version 1.2.2 to the c
 
 The product sync is off for every connection, a new one and an existing one after a plugin update: nothing is sent to the Products API until an administrator turns it on. The classes live in integrations/products/ (namespace Yespo\\Integrations\\Products); they register no hook and do nothing on load.
 
-* **Option yespo\_product\_sync** (per site, autoload off), class Yespo\_Product\_Sync\_State: enabled, ever\_enabled (it was on once; only the notice "the sync is off" uses it), org\_id (the account the state belongs to), locked\_org\_id (the account the brand source was locked for after the first Enable; a lock stays when the account changes), run (idle, in\_progress, complete, error), run\_id, total (the estimate at the start of a pass), error\_code (only for an error the administrator can retry), cursor (where the pass goes on). Synchronized and failed are not stored: they are counted from the table. Reading the option when it does not exist answers the defaults (off, idle) and writes nothing  
+* **Option yespo\_product\_sync** (per site, autoload off), class Yespo\_Product\_Sync\_State: enabled, ever\_enabled (it was on once; only the notice "the sync is off" uses it), org\_id (the account the state belongs to), locked\_org\_id (the account the brand source was locked for after the first Enable; a lock stays when the account changes), run (idle, in\_progress, complete, error), run\_id, total (the estimate at the start of a pass), error\_code (only for an error the administrator can retry), cursor (where the pass goes on), last\_updated\_date (the newest updatedDate given to a request, Unix time; kept when the account changes), catalog\_language (the pinned languageCode of the catalog, empty = not pinned; cleared when the account changes, see [Product mapping and catalog rules](#product-mapping-and-catalog-rules)). Synchronized and failed are not stored: they are counted from the table. Reading the option when it does not exist answers the defaults (off, idle) and writes nothing  
 * **Counters:** while a pass is in progress, the products of the pass counted by run\_id (a batch sent twice counts once) and a total that is at least what is counted; otherwise the table as it is now: accepted rows, failed rows, all rows  
 * **Account change:** the state belongs to one account. When the orgId of the site is another one than the state's, the next read resets the state; the same reset runs when a key of another account is saved and when the site takes over an account of another site (Yespo\_Account::reset\_run\_state(), method reset\_for\_account()): the rows of the table and the pending actions of the group yespo-products are removed, the sync is off and idle, the state is bound to the new account, the lock of the brand source and ever\_enabled stay. Nothing is sent to the new account until the administrator turns the sync on. A key of the same account changes nothing  
 * **A request on its way when the state is reset** writes its result only while its run\_id and org\_id are still the state's (update\_if\_current(); a result that does not match is dropped)  
@@ -538,6 +538,52 @@ The product sync is off for every connection, a new one and an existing one afte
 **Sync failures.** The client calls after\_request() of Yespo\_Send\_Queue without the remote log: a temporary error sets or lengthens the send pause of the account, which contacts and orders share (see [Pause and retries](#pause-and-retries)), any other answer removes it, and a 401 makes the site idle. The client does not check the pause itself: the caller does not send while it lasts.
 
 **API methods.** POST /api/v1/products (create and update, chosen by the action field of each product), DELETE /api/v1/products (the id of a product Yespo does not have is accepted too). The answer holds summary (received, accepted, rejected) and items (productId, status, code, message; an object for one product, a list for several, in any order). An accepted item means that the request passed the check, not that the values are right: Yespo does not reject a value of a wrong type in price, so the payload has to be typed correctly by the plugin.
+
+## Product mapping and catalog rules
+
+**Purpose.** Decides whether a WooCommerce product belongs to the Yespo catalog and builds its payload for POST /api/v1/products. Nothing calls it yet: it registers no hook and sends nothing.
+
+**Catalog selection** (Yespo\_Product\_Eligibility::check()). In the catalog: published, without a password, catalog visibility other than Hidden, with a price. External products follow the same rules as simple ones. Variable product: only its enabled variations with a price, and only while the parent is published, has no password and is not hidden; the parent itself is not sent. Grouped products are not sent (their children are products of their own). Out of stock products are in the catalog (isInStock 0); the WooCommerce setting "Hide out of stock items" and the visibilities "Shop only" / "Search only" do not matter. A product type added by another plugin has to be purchasable as well.
+
+check() returns eligible or the reason: trash, draft, pending, private, future, password, hidden, no\_price, variation\_disabled, parent\_unavailable, product\_type (variable or grouped), not\_purchasable, filtered.
+
+The filter **yespo\_product\_is\_eligible** (bool $eligible, WC\_Product $product) has the last word, in both directions:
+
+```php
+add_filter( 'yespo_product_is_eligible', function ( $eligible, $product ) {
+	return 'gift-card' === $product->get_sku() ? false : $eligible;
+}, 10, 2 );
+```
+
+**Field Mapping** (Yespo\_Product\_Mapper::map()). A field without a value is left out; null is never sent.
+
+| Field | Source |
+| :---- | :---- |
+| productId | id of the product or variation |
+| itemGroupId | id of the parent; variations only |
+| action | update when the row of the product holds the hash of an accepted send, otherwise create |
+| updatedDate | time of the send, RFC 3339, UTC; one value for all products of a mapper, always later than the one given before (Yespo ignores an update with an older date) |
+| name | product name; for a variation the name WooCommerce builds |
+| imageUrl | image of the variation, otherwise of the parent, otherwise the WooCommerce placeholder |
+| url | permalink |
+| isInStock | 1 or 0; on backorder is 1 |
+| price | price as a visitor sees it (with or without tax by the shop settings, scheduled sales included); the customer of the current request is not taken into account |
+| oldPrice | regular price, the same way; only when it is higher than price |
+| currency | store currency |
+| categories | product categories (of the parent for a variation): id, name, path (from the root to the category), type "category"; {name: "Uncategorized", type: "category"} without categories |
+| brand | no brand source yet: not sent |
+| description | description of the variation, otherwise of the parent, as plain text, at most 10000 characters. Yespo rejects a product whose description holds a tag, so a tag written as text (&amp;lt;name&amp;gt;) is cut out too; a single <, >, <= and & stay |
+| tags | visible attributes, {"color": ["Black"]}; for a variation its own values ("Any …" has none) and the visible attributes of the parent that are not used for variations. The key is the slug of the attribute without "pa\_" (of a custom attribute the slug made from its name), in ASCII: Ukrainian and Russian Cyrillic and accented letters written in Latin, any other run of characters but letters, digits, "\_", "." and "-" as one "-" (pa\_color is color, pa\_колір is kolir, "Розмір товару" is rozmir-tovaru). Yespo rejects the whole product for another key. A name with nothing left is not sent; attributes with the same key are one tag |
+| translations | [{language: {name, url, description, categories}}] from the translation provider; none by default |
+| remove | fields: oldPrice and description when the product has none (brand too once a brand source is in use); tags: keys of the last accepted send that are gone |
+
+The envelope's languageCode (Yespo\_Product\_Mapper::get\_language\_code()) is the main language of the site, from the translation provider or else the locale of the site: uk\_UA is uk, en\_US is en, pt\_BR is pt-BR, zh\_CN is zh-CN. Yespo keeps one catalog per language, so the language can be pinned per site: while the key catalog\_language of the option yespo\_product\_sync is set (Yespo\_Product\_Sync\_State::set\_catalog\_language(); nothing sets it yet), it is the languageCode whatever the language of the site; the reset of an account change clears it.
+
+The hash of a payload (kept in the table of the sync to skip unchanged products) leaves out action, updatedDate and remove.
+
+**Translations.** A multilingual plugin is connected by a class implementing Yespo\_Translation\_Provider (get\_default\_language(), get\_translations($product)), set with the filter **yespo\_translation\_provider**. The default provider knows no translations.
+
+**Use.** Yespo\_Product\_Mapper::prime\_caches($ids) reads the data of many products at once before they are mapped. A product is mapped in a request of its own site (Multisite: permalink settings and attribute taxonomies do not follow switch\_to\_blog()).
 
 ## Multisite: one account per site
 

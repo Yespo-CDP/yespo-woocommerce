@@ -15,6 +15,9 @@ use Yespo\Integrations\Esputnik\Yespo_Marks;
  * - run: idle, in_progress, complete or error; run_id: the full pass in progress or the last one (0 = none); total: the
  *   estimate of the pass at its start; error_code: only for a section error the administrator can retry; cursor: where the
  *   pass goes on (the pass chooses its form).
+ * - last_updated_date: the newest "updatedDate" given to a request (Unix time, 0 = none), see next_updated_date().
+ * - catalog_language: the pinned "languageCode" of the catalog, empty = not pinned (the main language of the site counts).
+ *   Another code would open a second catalog in Yespo. The catalog belongs to the account: an account change unpins it.
  * Synchronized and failed are never stored: they are counted from the table (get_counters()).
  *
  * Reading an absent option answers the defaults (the sync is off) and writes nothing. The state belongs to one account: when
@@ -65,6 +68,9 @@ class Yespo_Product_Sync_State
 			'total'         => 0,
 			'error_code'    => '',
 			'cursor'        => null,
+
+			'last_updated_date' => 0,
+			'catalog_language'  => '',
 		);
 	}
 
@@ -153,6 +159,46 @@ class Yespo_Product_Sync_State
 	}
 
 	/**
+	 * Pin the language of the catalog: every later send of products uses it, whatever the language of the site becomes.
+	 *
+	 * @param string $language_code "languageCode" of the catalog (Yespo_Product_Mapper::get_language_code()); empty unpins.
+	 * @return bool As in update().
+	 */
+	public static function set_catalog_language( $language_code ) {
+		return self::update( array( 'catalog_language' => $language_code ) );
+	}
+
+	/**
+	 * The "updatedDate" of the next request: the current time, but always later than the one given before. Yespo ignores an
+	 * update whose date is older than the one it holds, although it answers "accepted", so the dates of a site only grow.
+	 *
+	 * @return string RFC 3339, UTC.
+	 */
+	public static function next_updated_date() {
+		self::reset_if_other_account();
+
+		$time = time();
+
+		for ( $attempt = 0; $attempt < self::WRITE_ATTEMPTS; $attempt++ ) {
+			$raw   = self::read_raw( self::OPTION_NAME );
+			$state = self::parse( maybe_unserialize( $raw ) ) ?? self::get_defaults();
+			$time  = max( time(), $state['last_updated_date'] + 1 );
+
+			$state['last_updated_date'] = $time;
+
+			if ( '' === $state['org_id'] ) {
+				$state['org_id'] = self::read_org_id();
+			}
+
+			if ( self::replace( $raw, $state ) ) {
+				break;
+			}
+		}
+
+		return gmdate( 'Y-m-d\TH:i:s\Z', $time );
+	}
+
+	/**
 	 * The counters of the section. During a run: the products of the run, counted by its run_id (a batch sent twice counts
 	 * once); the total is the estimate of the start, at least what is counted. Otherwise: the table as it is now.
 	 *
@@ -184,7 +230,8 @@ class Yespo_Product_Sync_State
 	/**
 	 * The site starts product sync again with another account (another orgId, or a takeover of the account of another site):
 	 * the rows of the table and the actions of the sync are removed, the sync is off and idle, the run and the cursor are
-	 * forgotten, the state is bound to the account the site has now. What stays: the lock of the brand source and ever_enabled.
+	 * forgotten, the state is bound to the account the site has now. What stays: the lock of the brand source, ever_enabled and
+	 * last_updated_date.
 	 * Nothing is sent to the new account until the administrator turns the sync on. A state that was never written stays
 	 * absent. Called by Yespo_Account::reset_run_state() and by get() when it finds another account.
 	 *
@@ -204,6 +251,8 @@ class Yespo_Product_Sync_State
 			$state['ever_enabled']  = $stored['ever_enabled'];
 			$state['locked_org_id'] = $stored['locked_org_id'];
 			$state['org_id']        = self::read_org_id();
+
+			$state['last_updated_date'] = $stored['last_updated_date'];
 
 			if ( self::replace( $raw, $state ) ) {
 				break;
@@ -304,6 +353,7 @@ class Yespo_Product_Sync_State
 				case 'org_id':
 				case 'locked_org_id':
 				case 'error_code':
+				case 'catalog_language':
 					if ( ! is_string( $value ) ) {
 						return false;
 					}
@@ -317,6 +367,7 @@ class Yespo_Product_Sync_State
 
 				case 'run_id':
 				case 'total':
+				case 'last_updated_date':
 					if ( ! is_numeric( $value ) || (int) $value < 0 ) {
 						return false;
 					}
@@ -365,6 +416,9 @@ class Yespo_Product_Sync_State
 		$state['run_id']        = max( 0, (int) $state['run_id'] );
 		$state['total']         = max( 0, (int) $state['total'] );
 		$state['error_code']    = (string) $state['error_code'];
+
+		$state['last_updated_date'] = max( 0, (int) $state['last_updated_date'] );
+		$state['catalog_language']  = (string) $state['catalog_language'];
 
 		return $state;
 	}

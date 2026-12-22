@@ -508,6 +508,37 @@ The product sync is off for every connection, a new one and an existing one afte
 * **Table:** the repository Yespo\_Products\_Sync\_Table writes rows (a pending row before the request; accepted with the hash; failed without a hash), reads them by id, by parent and by status, walks all ids in pages and counts them. It is created by the activation and by the step 1.4.0.2, and created again by a write that finds it missing  
 * Multisite: the table and the option are per site; deleting a site drops its table, the uninstallation drops the tables of every site. The option yespo\_product\_sync is not removed by the uninstallation yet  
 
+## Products API client
+
+**Purpose.** Sends products to the Yespo catalog of the account of the current site and deletes them there: POST and DELETE https://yespo.io/api/v1/products. Nothing calls the client yet: it registers no hook, and no product is sent by the plugin on its own.
+
+**Implementation.** Classes in integrations/products/:
+
+* **Yespo\_Products\_Api**: send($products, $language) and delete($items). The request body of send() is {"languageCode": …, "products": […]} (no siteId), of delete() {"products": [{"productId": …, "updatedDate": …}]} with updatedDate in RFC 3339, UTC. The products are sent as the caller built them. One call is at most one request through Yespo\_Api\_Client with a 20 second timeout; it never sleeps and never repeats. The request bodies are written to no log table and no remote log
+* **Yespo\_Products\_Result**: the status of the request, the HTTP code, headers and body, retry\_after (seconds from the Retry-After header, null without one), and items: per productId the status accepted or rejected with code and message
+* **Yespo\_Products\_Batcher**: split() cuts a list into batches of at most 500 products and 10 MB of JSON, in order; a product larger than a whole request goes alone. The filter yespo\_products\_batch\_size changes the number (1 to 1000, default 500). get\_next\_size() gives the size of the next batch: half of the sent one (down to 1) after a 413 or after the third temporary failure in a row (timeout, 5xx, network error) of the same batch, the default after a success. The size and the count of failures are kept by the caller
+* **Yespo\_Products\_Limiter**: at most 60 requests in any 60 seconds per site, POST and DELETE together. The times of the last requests are kept in the site option yespo\_products\_rate\_window (autoload off) and a slot is taken by compare-and-set, so parallel processes do not take the same one. get\_wait() answers how many seconds are left until a slot is free. The option is not removed by the uninstallation yet
+
+**Request status.**
+
+| Status | When | What it means for the products |
+| :---- | :---- | :---- |
+| ok | 2xx, every sent product accepted | done |
+| partial | 2xx, at least one product rejected | see items. A sent product that the answer does not name is rejected with the code missing\_in\_response |
+| bad\_request | 400, a 2xx answer without readable items, any other status not listed here | not to be sent again as it is |
+| too\_large | 413 | send again in smaller batches; a single product is rejected with the code too\_large |
+| forbidden | 403 | not to be sent again as it is; the site is not idle |
+| unauthorized | 401 | the key is rejected, the site is idle from now on (see [Site state](#site-state)) |
+| rate\_limited | 429 | temporary, send again after the pause |
+| server\_error | 5xx | temporary, send again after the pause |
+| network | no response (network error, timeout) | temporary, send again after the pause |
+| wait | the 60 requests per minute are used up; nothing was sent | try again after wait seconds |
+| refused | the list is empty (reason empty) or the site is idle (reason = the idle reason); nothing was sent | — |
+
+**Sync failures.** The client calls after\_request() of Yespo\_Send\_Queue without the remote log: a temporary error sets or lengthens the send pause of the account, which contacts and orders share (see [Pause and retries](#pause-and-retries)), any other answer removes it, and a 401 makes the site idle. The client does not check the pause itself: the caller does not send while it lasts.
+
+**API methods.** POST /api/v1/products (create and update, chosen by the action field of each product), DELETE /api/v1/products (the id of a product Yespo does not have is accepted too). The answer holds summary (received, accepted, rejected) and items (productId, status, code, message; an object for one product, a list for several, in any order). An accepted item means that the request passed the check, not that the values are right: Yespo does not reject a value of a wrong type in price, so the payload has to be typed correctly by the plugin.
+
 ## Multisite: one account per site
 
 * The plugin is activated per site. The activation hook refuses a network activation with wp\_die() before anything is created (under WP-CLI the message adds that the plugin has to be activated again on the current site, where WP-CLI deactivated it); the Network Deactivate of an installation that was network-activated before deactivates every site of the network (in one loop over all sites, without a limit of 100)  

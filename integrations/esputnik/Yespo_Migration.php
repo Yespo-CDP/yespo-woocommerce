@@ -35,7 +35,7 @@ class Yespo_Migration
 {
 	// Version of the data layout the migration produces (the key of the last step of STEPS); the stored version of a site is
 	// compared with it.
-	const DATA_VERSION = '1.4.0.2';
+	const DATA_VERSION = '1.4.0.3';
 
 	// Key of the legacy step: the migration of the layout of version 1.2.2 (order marks, network step, re-export). Its version
 	// is what the network version and the progress of the network step hold; DATA_VERSION is never used for them.
@@ -66,6 +66,12 @@ class Yespo_Migration
 			'pauses_export' => false,
 			'reexport'      => false,
 			'run'           => 'step_create_products_sync_table',
+		),
+		'1.4.0.3' => array(
+			'kind'          => self::KIND_DDL,
+			'pauses_export' => false,
+			'reexport'      => false,
+			'run'           => 'step_create_products_queue_table',
 		),
 	);
 
@@ -1046,6 +1052,26 @@ class Yespo_Migration
 
 		if ( ! self::table_exists( $wpdb->prefix . 'yespo_products_sync' ) ) {
 			return 'the table yespo_products_sync could not be created' . ( '' !== $error ? ': ' . $error : '' );
+		}
+
+		return '';
+	}
+
+	/**
+	 * Step '1.4.0.3': the table of the products that wait to be sent (as the step '1.4.0.2').
+	 *
+	 * @return string Empty on success.
+	 */
+	private static function step_create_products_queue_table() {
+		global $wpdb;
+
+		\Yespo\Backend\ActDeact::create_products_queue_table( $wpdb );
+
+		// The error of dbDelta is read before the next query replaces it.
+		$error = $wpdb->last_error;
+
+		if ( ! self::table_exists( $wpdb->prefix . 'yespo_products_queue' ) ) {
+			return 'the table yespo_products_queue could not be created' . ( '' !== $error ? ': ' . $error : '' );
 		}
 
 		return '';

@@ -256,7 +256,7 @@ class Yespo_Product_Sync_State
 
 	/**
 	 * The site starts product sync again with another account (another orgId, or a takeover of the account of another site):
-	 * the rows of the table and the actions of the sync are removed, the sync is off and idle, the run and the cursor are
+	 * the rows of the table, the queued products and the actions of the sync are removed, the sync is off and idle, the run and the cursor are
 	 * forgotten, the state is bound to the account the site has now. What stays: the brand source and its lock, ever_enabled and
 	 * last_updated_date.
 	 * Nothing is sent to the new account until the administrator turns the sync on. A state that was never written stays
@@ -289,20 +289,8 @@ class Yespo_Product_Sync_State
 		}
 
 		Yespo_Products_Sync_Table::delete_all();
-		self::unschedule_actions();
-	}
-
-	/**
-	 * Cancel the pending actions of the product sync of the current site.
-	 *
-	 * @return void
-	 */
-	private static function unschedule_actions() {
-		if ( ! function_exists( 'as_unschedule_all_actions' ) || ! did_action( 'action_scheduler_init' ) ) {
-			return;
-		}
-
-		as_unschedule_all_actions( '', array(), self::ACTION_GROUP );
+		Yespo_Products_Queue_Runner::discard();
+		Yespo_Products_Queue::unschedule();
 	}
 
 	/**

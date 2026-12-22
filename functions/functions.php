@@ -957,6 +957,18 @@ add_action('yespo_remove_old_logs', 'yespo_remove_old_logs_function');
 /*** One batch of the migration of the order marks after an update (Action Scheduler) ***/
 add_action( 'yespo_migration_batch', array( '\Yespo\Integrations\Esputnik\Yespo_Migration', 'run_batch' ) );
 
+/*** Action Scheduler action: send the queued product changes of the site ***/
+function yespo_products_process_queue_function() {
+	\Yespo\Integrations\Products\Yespo_Products_Queue_Runner::run();
+}
+add_action( \Yespo\Integrations\Products\Yespo_Products_Queue::HOOK, 'yespo_products_process_queue_function' );
+
+/*** Queued products without a waiting action (the site was idle, a run died) get one from the minute cron ***/
+function yespo_products_queue_watch_function() {
+	\Yespo\Integrations\Products\Yespo_Products_Queue::watch();
+}
+add_action( 'yespo_export_data_cron', 'yespo_products_queue_watch_function', 20 );
+
 /***
  * SITE DELETION (Multisite)
  */

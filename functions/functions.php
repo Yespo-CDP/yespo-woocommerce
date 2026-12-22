@@ -870,6 +870,35 @@ function yespo_resume_export_function(){
 add_action('wp_ajax_yespo_resume_export_data', 'yespo_resume_export_function');
 
 /***
+ * Save the settings of the product sync (the source of the brand).
+ */
+function yespo_save_product_sync_settings_function() {
+
+	if ( ! current_user_can( 'manage_options' ) ) {
+		wp_send_json_error( array( 'status' => 'forbidden', 'message' => yespo_get_security_check_message() ), 403 );
+	}
+
+	if ( ! isset( $_POST['yespo_save_product_sync_settings_nonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['yespo_save_product_sync_settings_nonce'] ) ), 'yespo_save_product_sync_settings' ) ) {
+		wp_send_json_error( array( 'status' => 'invalid_nonce', 'message' => yespo_get_security_check_message() ), 403 );
+	}
+
+	$source    = isset( $_POST['brand_source'] ) ? sanitize_text_field( wp_unslash( $_POST['brand_source'] ) ) : '';
+	$attribute = isset( $_POST['brand_attribute'] ) ? sanitize_text_field( wp_unslash( $_POST['brand_attribute'] ) ) : '';
+
+	$result = \Yespo\Integrations\Products\Yespo_Product_Brand_Source::save( $source, $attribute );
+
+	if ( is_wp_error( $result ) ) {
+		$codes = array( 'locked' => 403, 'not_saved' => 500 );
+		$code  = isset( $codes[ $result->get_error_code() ] ) ? $codes[ $result->get_error_code() ] : 400;
+
+		wp_send_json_error( array( 'status' => $result->get_error_code(), 'message' => $result->get_error_message() ), $code );
+	}
+
+	wp_send_json_success( \Yespo\Integrations\Products\Yespo_Product_Brand_Source::get_settings_data() );
+}
+add_action('wp_ajax_yespo_save_product_sync_settings', 'yespo_save_product_sync_settings_function');
+
+/***
  * CRON
  */
 /*** CHANGE PERIOD UPDATING CRON TASKS ***/

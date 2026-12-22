@@ -2,19 +2,28 @@
 
 namespace Yespo\Integrations\Esputnik;
 
+use Yespo\Integrations\Products\Yespo_Product_Sync_State;
+use Yespo\Integrations\Products\Yespo_Products_Api;
+use Yespo\Integrations\Products\Yespo_Products_Batcher;
+use Yespo\Integrations\Products\Yespo_Products_Result;
+use Yespo\Integrations\Products\Yespo_Products_Sync_Table;
 use Yespo\Integrations\Webtracking\Yespo_Logger;
 use Yespo\Integrations\Webtracking\Yespo_Logging_Remote;
 
 /**
  * Deletions that wait to be sent to Yespo: a row of the table {prefix}yespo_pending_deletes per deleted item (type and
- * external id), blog-local like the other tables of the plugin. Only orders are handled so far.
+ * external id), blog-local like the other tables of the plugin. Orders and products are handled.
  *
  * - Recording: a permanently deleted order that was sent to the account of the site is recorded in the hooks that fire before
  *   the order is gone (woocommerce_before_delete_order, and before_delete_post for the deletions that bypass WooCommerce), when
  *   the site has a key and its account is not held by another site. A row of a repeated deletion only gets a new revision.
  *   The row is written also while the site is idle or Yespo is unavailable; the sender waits for the site.
- * - Sending: one sender for all types (a handler map: type to request, history entry and remote log) runs from an Action
- *   Scheduler async action and from the export cron of the site, under one lock of the site, so a row is never sent twice.
+ * - Products: the runner of the product queue records a product or variation that was sent and does not exist any more. The
+ *   sender sends these in one request of the Products API per run (Yespo_Products_Api, at most the batch size; its limit of
+ *   requests per minute counts) before the orders, and removes the rows of the table of the product sync.
+ * - Sending: one sender for all types (orders through a handler map: type to request, history entry and remote log) runs
+ *   from an Action Scheduler action and from the export cron of the site, under one lock of the site, so a row is never sent
+ *   twice.
  *   It checks the site state first, takes at most BATCH rows and stops by its time budget. A row is deleted at its final
  *   answer (2xx or any answer that is not temporary and not 401) when its revision is still the one that was selected, and one
  *   history row is written to yespo_order_log. A temporary error (no response, 429, 5xx) pauses the account as every send does
@@ -29,7 +38,8 @@ class Yespo_Pending_Deletes
 	const TABLE = 'yespo_pending_deletes';
 
 	// Types of the rows.
-	const TYPE_ORDER = 'order';
+	const TYPE_ORDER   = 'order';
+	const TYPE_PRODUCT = 'product';
 
 	// Action Scheduler action of the sender and its group.
 	const HOOK  = 'yespo_send_pending_deletes';
@@ -162,12 +172,13 @@ class Yespo_Pending_Deletes
 	 * Queue the async action of the sender of the current site, unless one waits already (a running one does not count: it may
 	 * be past its rows). The request looks once per site, so a bulk deletion does not repeat the check for every order.
 	 *
+	 * @param bool $once False looks again: for a long process that may have run the sender since it looked.
 	 * @return void
 	 */
-	public static function schedule_send() {
+	public static function schedule_send( $once = true ) {
 		$blog_id = (int) get_current_blog_id();
 
-		if ( isset( self::$scheduled[ $blog_id ] ) ) {
+		if ( $once && isset( self::$scheduled[ $blog_id ] ) ) {
 			return;
 		}
 
@@ -295,17 +306,102 @@ class Yespo_Pending_Deletes
 			return;
 		}
 
-		$more = false;
+		$more           = false;
+		$products_delay = null;
 
 		try {
-			$more = self::send_rows( $queue, $deadline );
+			$products_delay = self::send_products( $queue, $deadline );
+
+			// A 401 of the products request made the site idle.
+			if ( Yespo_Site_State::can_send() ) {
+				$more = self::send_rows( $queue, $deadline );
+			}
 		} finally {
 			self::release_lock( $lock );
 		}
 
 		if ( $from_action && $more ) {
 			self::enqueue_action();
+		} elseif ( null !== $products_delay ) {
+			self::enqueue_action( $products_delay );
 		}
+	}
+
+	/**
+	 * Send the pending product deletes, the oldest first, in one request. Every answer that is not temporary and not 401 is
+	 * final: the pending rows go; the row of an accepted product leaves the table of the sync, a rejected one is marked failed
+	 * there.
+	 *
+	 * @param Yespo_Send_Queue $queue    Send queue of the site.
+	 * @param float            $deadline Time (microtime) the run has to be over at.
+	 * @return int|null Seconds after which product rows that remain can be sent; null when none remain or something else stops
+	 *                  the next run (a temporary error, a 401, an idle site).
+	 */
+	private static function send_products( $queue, $deadline ) {
+		if ( $queue->is_waiting() ) {
+			return null;
+		}
+
+		$rows = self::get_rows( array( self::TYPE_PRODUCT ), Yespo_Products_Batcher::get_default_size() );
+
+		if ( empty( $rows ) ) {
+			return null;
+		}
+
+		if ( microtime( true ) + Yespo_Products_Api::TIMEOUT >= $deadline ) {
+			return 0;
+		}
+
+		$date  = Yespo_Product_Sync_State::next_updated_date();
+		$items = array();
+
+		foreach ( $rows as $row ) {
+			$items[] = array(
+				'productId'   => (string) $row->external_id,
+				'updatedDate' => $date,
+			);
+		}
+
+		// The client keeps the pause and the 401 state of the account itself.
+		$result = ( new Yespo_Products_Api() )->delete( $items );
+
+		if ( Yespo_Products_Result::WAIT === $result->status ) {
+			return $result->wait;
+		}
+
+		if ( Yespo_Products_Result::REFUSED === $result->status || Yespo_Products_Result::UNAUTHORIZED === $result->status ) {
+			return null;
+		}
+
+		if ( $result->is_temporary() ) {
+			foreach ( $rows as $row ) {
+				self::keep_row( $row, $result->code );
+			}
+
+			return null;
+		}
+
+		$accepted = array();
+		$rejected = array();
+
+		foreach ( $rows as $row ) {
+			if ( isset( $result->items[ $row->external_id ] ) && Yespo_Products_Result::ITEM_ACCEPTED === $result->items[ $row->external_id ]['status'] ) {
+				$accepted[] = (int) $row->external_id;
+			} else {
+				$rejected[] = (int) $row->external_id;
+			}
+
+			self::remove_row( $row );
+		}
+
+		Yespo_Products_Sync_Table::delete( $accepted );
+
+		if ( ! empty( $rejected ) ) {
+			Yespo_Products_Sync_Table::update_many( $rejected, array( 'status' => Yespo_Products_Sync_Table::STATUS_FAILED ) );
+			self::log( 'PENDING DELETE', count( $rejected ) . ' products answered ' . $result->code . ', they are not sent again: ' . implode( ', ', array_slice( $rejected, 0, 20 ) ) );
+		}
+
+		return self::has_rows( array( self::TYPE_PRODUCT ) ) ? 0 : null;
 	}
 
 	/**
@@ -471,12 +567,22 @@ class Yespo_Pending_Deletes
 	 * @return void
 	 */
 	private static function finish_row( $row, $code, $handler ) {
+		self::remove_row( $row );
+
+		call_user_func( array( __CLASS__, $handler['history'] ), $row->external_id, $code );
+	}
+
+	/**
+	 * Delete a row, only while it has the revision that was selected.
+	 *
+	 * @param object $row Row of the sender.
+	 * @return void
+	 */
+	private static function remove_row( $row ) {
 		global $wpdb;
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		$wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE type = %s AND external_id = %s AND rev = %d', $wpdb->prefix . self::TABLE, $row->type, $row->external_id, (int) $row->rev ) );
-
-		call_user_func( array( __CLASS__, $handler['history'] ), $row->external_id, $code );
 	}
 
 	/**
@@ -494,17 +600,18 @@ class Yespo_Pending_Deletes
 	}
 
 	/**
-	 * @param string[] $types Types the sender handles.
-	 * @return array Rows (type, external_id, rev) of the current site, the oldest first, at most BATCH.
+	 * @param string[] $types Types of the rows.
+	 * @param int      $limit Rows at most.
+	 * @return array Rows (type, external_id, rev) of the current site, the oldest first.
 	 */
-	private static function get_rows( $types ) {
+	private static function get_rows( $types, $limit = self::BATCH ) {
 		global $wpdb;
 
 		$list = implode( ', ', array_fill( 0, count( $types ), '%s' ) );
 
 		$suppress = $wpdb->suppress_errors( true );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the IN list holds %s placeholders only, the replacements are merged into one array
-		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT type, external_id, rev FROM %i WHERE type IN ({$list}) ORDER BY created_at ASC, external_id ASC LIMIT %d", array_merge( array( $wpdb->prefix . self::TABLE ), $types, array( self::BATCH ) ) ) );
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT type, external_id, rev FROM %i WHERE type IN ({$list}) ORDER BY created_at ASC, external_id ASC LIMIT %d", array_merge( array( $wpdb->prefix . self::TABLE ), $types, array( (int) $limit ) ) ) );
 		$wpdb->suppress_errors( $suppress );
 
 		return is_array( $rows ) ? $rows : array();
@@ -545,11 +652,12 @@ class Yespo_Pending_Deletes
 	}
 
 	/**
-	 * Queue the async action of the sender of the current site when none waits and Action Scheduler is there.
+	 * Queue the action of the sender of the current site when none waits and Action Scheduler is there.
 	 *
+	 * @param int $delay Seconds the action waits, 0 for an async action.
 	 * @return void
 	 */
-	private static function enqueue_action() {
+	private static function enqueue_action( $delay = 0 ) {
 		if ( ! self::can_queue() || ! function_exists( 'as_enqueue_async_action' ) ) {
 			return;
 		}
@@ -558,7 +666,11 @@ class Yespo_Pending_Deletes
 			return;
 		}
 
-		as_enqueue_async_action( self::HOOK, array(), self::GROUP );
+		if ( $delay > 0 ) {
+			as_schedule_single_action( time() + (int) $delay, self::HOOK, array(), self::GROUP );
+		} else {
+			as_enqueue_async_action( self::HOOK, array(), self::GROUP );
+		}
 	}
 
 	/**

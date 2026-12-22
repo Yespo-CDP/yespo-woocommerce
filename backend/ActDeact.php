@@ -133,6 +133,9 @@ class ActDeact extends Base {
 			\Yespo\Integrations\Esputnik\Yespo_Export_Run::set_pending();
 		}
 
+		// With the product sync on, the whole catalog is looked at again: changes made while the plugin was off are not known.
+		\Yespo\Integrations\Products\Yespo_Products_Queue::add_catalog();
+
 		// Clear the permalinks
 		\flush_rewrite_rules();
 
@@ -261,6 +264,7 @@ class ActDeact extends Base {
 
 		self::create_pending_deletes_table($wpdb);
 		self::create_products_sync_table($wpdb);
+		self::create_products_queue_table($wpdb);
 
 	}
 
@@ -311,6 +315,28 @@ class ActDeact extends Base {
 			PRIMARY KEY  (product_id),
 			KEY parent_id (parent_id),
 			KEY run_status (run_id,status)
+		) " . $wpdb->get_charset_collate() . ";";
+		dbDelta($sql);
+	}
+
+	/**
+	 * Create the table of the products that wait to be sent to Yespo (dbDelta format: no IF NOT EXISTS, so that dbDelta reads
+	 * the table name and compares an existing table).
+	 *
+	 * @param \wpdb $wpdb Database object; the table gets the prefix of the current site.
+	 * @return void
+	 */
+	public static function create_products_queue_table($wpdb){
+
+		require_once(ABSPATH . 'wp-admin/includes/upgrade.php');
+
+		$table_name = $wpdb->prefix . 'yespo_products_queue';
+		$sql = "CREATE TABLE $table_name (
+			product_id bigint(20) unsigned NOT NULL,
+			rev int(10) unsigned NOT NULL default 1,
+			queued_at datetime NOT NULL,
+			PRIMARY KEY  (product_id),
+			KEY queued_at (queued_at)
 		) " . $wpdb->get_charset_collate() . ";";
 		dbDelta($sql);
 	}

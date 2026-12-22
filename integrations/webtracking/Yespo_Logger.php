@@ -70,7 +70,7 @@ class Yespo_Logger
 		while (($line = fgets($handle)) !== false) {
 			$current_block[] = rtrim($line, "\r\n");
 
-			if (trim($line) === self::ENTRY_LINE) {
+			if (trim($line, \Yespo\Integrations\Esputnik\Yespo_Api_Client::TRIM_CHARS) === self::ENTRY_LINE) {
 				if (!empty($current_block)) {
 					$first_line = $current_block[0];
 					$datetime = DateTime::createFromFormat('d-m-Y H:i:s', $first_line);

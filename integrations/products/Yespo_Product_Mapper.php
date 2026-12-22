@@ -192,6 +192,32 @@ class Yespo_Product_Mapper
 	}
 
 	/**
+	 * The update of a product that left the catalog and still exists: it is only set out of stock, Yespo keeps the rest.
+	 *
+	 * @param int $product_id Id of the product or variation.
+	 * @param int $parent_id  Id of the parent product of a variation, 0 for any other product.
+	 * @return array{product_id: int, parent_id: int, payload: array, payload_hash: string, tag_keys: null} As map(); the hash
+	 *               is never the one of a full payload, so a product that comes back is sent again, and there are no tag
+	 *               keys: the row keeps its own.
+	 */
+	public function map_out_of_stock( $product_id, $parent_id = 0 ) {
+		$payload = array(
+			'productId'   => (string) (int) $product_id,
+			'action'      => self::ACTION_UPDATE,
+			'updatedDate' => $this->get_updated_date(),
+			'isInStock'   => 0,
+		);
+
+		return array(
+			'product_id'   => (int) $product_id,
+			'parent_id'    => (int) $parent_id,
+			'payload'      => $payload,
+			'payload_hash' => sha1( (string) wp_json_encode( array_diff_key( $payload, array_flip( self::UNHASHED_FIELDS ) ) ) ),
+			'tag_keys'     => null,
+		);
+	}
+
+	/**
 	 * @return string The date of this mapper for the current site, taken on the first call.
 	 */
 	private function get_updated_date() {

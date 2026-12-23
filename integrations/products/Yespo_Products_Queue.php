@@ -184,13 +184,19 @@ class Yespo_Products_Queue
 	}
 
 	/**
-	 * The minute cron of the site: rows without a waiting action get one. That is the case after the site was idle, after a
-	 * run that died and for rows queued while Action Scheduler was not there.
+	 * The minute cron of the site: rows, or a pass over the catalog (visible or nightly) in progress, without a waiting action
+	 * get one. That is the case after the site was idle, after a run that died and for rows queued while Action Scheduler was
+	 * not there. While the sync is on the daily action of the nightly pass is brought back too.
 	 *
 	 * @return void
 	 */
 	public static function watch() {
-		if ( ! self::has_rows() || ! Yespo_Site_State::can_send() ) {
+		if ( Yespo_Product_Sync_State::is_enabled() ) {
+			Yespo_Products_Night_Pass::ensure();
+		}
+
+		// A pass over the catalog needs the action also while no changed product waits.
+		if ( ( ! self::has_rows() && ! Yespo_Products_Pass::is_running() && ! Yespo_Products_Night_Pass::is_running() ) || ! Yespo_Site_State::can_send() ) {
 			return;
 		}
 
@@ -201,6 +207,7 @@ class Yespo_Products_Queue
 	 * Queue everything that may have changed unnoticed: every published product and variation and every product of the table
 	 * of the product sync (deleted or no longer in the catalog meanwhile). What did not change is not sent again (the hash of
 	 * the accepted data). Ids are read and written in pages, no product is loaded. Nothing happens while the sync is off.
+	 * With a pass over the catalog unfinished only what it is past is queued: it reaches the rest itself.
 	 *
 	 * @return void
 	 */
@@ -211,12 +218,14 @@ class Yespo_Products_Queue
 			return;
 		}
 
-		$now   = gmdate( 'Y-m-d H:i:s' );
-		$after = 0;
+		$now    = gmdate( 'Y-m-d H:i:s' );
+		$after  = 0;
+		$cursor = Yespo_Products_Pass::get_cursor( Yespo_Product_Sync_State::get() );
+		$up_to  = null !== $cursor && Yespo_Products_Pass::PHASE_CATALOG === $cursor['phase'] ? $cursor['after'] : PHP_INT_MAX;
 
 		do {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-			$ids = $wpdb->get_col( $wpdb->prepare( "SELECT ID FROM %i WHERE post_type IN ('product', 'product_variation') AND post_status = 'publish' AND ID > %d ORDER BY ID ASC LIMIT %d", $wpdb->posts, $after, self::CHUNK_SIZE ) );
+			$ids = $wpdb->get_col( $wpdb->prepare( "SELECT ID FROM %i WHERE post_type IN ('product', 'product_variation') AND post_status = 'publish' AND ID > %d AND ID <= %d ORDER BY ID ASC LIMIT %d", $wpdb->posts, $after, $up_to, self::CHUNK_SIZE ) );
 
 			if ( ! empty( $ids ) ) {
 				self::insert( $ids, $now );
@@ -227,17 +236,29 @@ class Yespo_Products_Queue
 		$after = 0;
 
 		do {
-			$ids = Yespo_Products_Sync_Table::get_ids( self::CHUNK_SIZE, $after );
+			$ids  = Yespo_Products_Sync_Table::get_ids( self::CHUNK_SIZE, $after );
+			$read = count( $ids );
+			$ids  = array_values(
+				array_filter(
+					$ids,
+					static function ( $id ) use ( $up_to ) {
+						return $id <= $up_to;
+					}
+				)
+			);
 
 			if ( ! empty( $ids ) ) {
 				self::insert( $ids, $now );
 				$after = (int) end( $ids );
 			}
-		} while ( count( $ids ) === self::CHUNK_SIZE );
+		} while ( self::CHUNK_SIZE === $read && count( $ids ) === $read );
 
-		if ( self::has_rows() ) {
+		if ( self::has_rows() || Yespo_Products_Pass::is_running() ) {
 			self::schedule();
 		}
+
+		// The deactivation cancelled the daily action of the nightly pass.
+		Yespo_Products_Night_Pass::ensure();
 	}
 
 	/**

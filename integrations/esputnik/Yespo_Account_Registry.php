@@ -217,6 +217,24 @@ class Yespo_Account_Registry
 	}
 
 	/**
+	 * As is_taken_by_other() for the current site, read from the database: the remembered holder does not change while a
+	 * process runs, so a long one does not see that another site has taken the account over. What is remembered stays.
+	 *
+	 * @return bool
+	 */
+	public static function is_taken_now() {
+		$org_id = Yespo_Marks::get_org_id();
+
+		if ( '' === $org_id || ! is_multisite() ) {
+			return false;
+		}
+
+		$holder = self::read_holder( $org_id );
+
+		return $holder > 0 && $holder !== (int) get_current_blog_id();
+	}
+
+	/**
 	 * Does the holder still occupy the account: its site exists (an archived, spam or deactivated site keeps the account: those
 	 * flags can be taken back), the plugin is active there and the site has the same orgId.
 	 *

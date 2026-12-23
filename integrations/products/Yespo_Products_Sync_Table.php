@@ -297,6 +297,26 @@ class Yespo_Products_Sync_Table
 	}
 
 	/**
+	 * Ids of the rows a pass did not see, in the order of the ids, a page at a time.
+	 *
+	 * @param int $run_id   The pass.
+	 * @param int $limit    Ids per call.
+	 * @param int $after_id Only ids above this one.
+	 * @return int[]|null Null when the table could not be read: that is not the end of the rows.
+	 */
+	public static function get_ids_outside_run( $run_id, $limit = self::CHUNK_SIZE, $after_id = 0 ) {
+		global $wpdb;
+
+		$suppress = $wpdb->suppress_errors( true );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$ids    = $wpdb->get_col( $wpdb->prepare( 'SELECT product_id FROM %i WHERE run_id <> %d AND product_id > %d ORDER BY product_id ASC LIMIT %d', self::get_table_name(), absint( $run_id ), absint( $after_id ), max( 1, (int) $limit ) ) );
+		$failed = '' !== $wpdb->last_error;
+		$wpdb->suppress_errors( $suppress );
+
+		return $failed ? null : array_map( 'intval', $ids );
+	}
+
+	/**
 	 * Check the fields of a write and bring them to what the table stores.
 	 *
 	 * @param array $fields Fields as the caller gave them.

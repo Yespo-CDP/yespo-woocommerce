@@ -71,7 +71,11 @@ class Yespo_Localization
 			'yespoStopExportDataToYespoNonce' => wp_create_nonce('yespo_stop_export_data_to_yespo'),
 			'yespoResumeExportDataNonce' => wp_create_nonce('yespo_resume_export_data'),
 
-			'yespoSaveProductSyncSettingsNonce' => wp_create_nonce('yespo_save_product_sync_settings')
+			'yespoSaveProductSyncSettingsNonce' => wp_create_nonce('yespo_save_product_sync_settings'),
+			'yespoProductSyncEnableNonce' => wp_create_nonce('yespo_product_sync_enable'),
+			'yespoProductSyncDisableNonce' => wp_create_nonce('yespo_product_sync_disable'),
+			'yespoProductSyncRetryNonce' => wp_create_nonce('yespo_product_sync_retry'),
+			'yespoProductSyncStatusNonce' => wp_create_nonce('yespo_product_sync_status')
 
 		));
 	}

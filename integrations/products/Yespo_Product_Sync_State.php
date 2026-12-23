@@ -15,6 +15,8 @@ use Yespo\Integrations\Esputnik\Yespo_Marks;
  * - run: idle, in_progress, complete or error; run_id: the full pass in progress or the last one (0 = none); total: the
  *   estimate of the pass at its start; error_code: only for a section error the administrator can retry; cursor: where the
  *   pass goes on (the pass chooses its form).
+ * - night_run_id, night_cursor: the same for the nightly pass (Yespo_Products_Night_Pass): the one unfinished or the last one,
+ *   and where it goes on, null when none is unfinished. Nothing of it shows in the section.
  * - last_updated_date: the newest "updatedDate" given to a request (Unix time, 0 = none), see next_updated_date().
  * - catalog_language: the pinned "languageCode" of the catalog, empty = not pinned (the main language of the site counts).
  *   Another code would open a second catalog in Yespo. The catalog belongs to the account: an account change unpins it.
@@ -72,6 +74,8 @@ class Yespo_Product_Sync_State
 			'total'         => 0,
 			'error_code'    => '',
 			'cursor'        => null,
+			'night_run_id'  => 0,
+			'night_cursor'  => null,
 
 			'last_updated_date' => 0,
 			'catalog_language'  => '',
@@ -227,16 +231,19 @@ class Yespo_Product_Sync_State
 	}
 
 	/**
-	 * The counters of the section. During a run: the products of the run, counted by its run_id (a batch sent twice counts
-	 * once); the total is the estimate of the start, at least what is counted. Otherwise: the table as it is now.
+	 * The counters of the section. During a run, also while it is stopped with an error: the products of the run, counted by
+	 * its run_id (a batch sent twice counts once); the total is the estimate of the start, at least what is counted.
+	 * Otherwise: the table as it is now.
 	 *
 	 * @return array{total: int, synchronized: int, failed: int}
 	 */
 	public static function get_counters() {
 		$state = self::get();
 
-		if ( self::RUN_IN_PROGRESS === $state['run'] && $state['run_id'] > 0 ) {
-			$counts = Yespo_Products_Sync_Table::count_by_status( $state['run_id'] );
+		$run_id = self::get_unfinished_run_id( $state );
+
+		if ( $run_id > 0 ) {
+			$counts = Yespo_Products_Sync_Table::count_by_status( $run_id );
 			$done   = $counts[ Yespo_Products_Sync_Table::STATUS_ACCEPTED ] + $counts[ Yespo_Products_Sync_Table::STATUS_FAILED ];
 
 			return array(
@@ -332,6 +339,177 @@ class Yespo_Product_Sync_State
 	}
 
 	/**
+	 * The state as the database holds it now, past the cache of the request: a long process sees what another one changed
+	 * (the sync was turned off, a new pass was started). A state of another account is reset first, as in get().
+	 *
+	 * @return array See get_defaults().
+	 */
+	public static function get_fresh() {
+		self::reset_if_other_account();
+
+		return self::read_fresh() ?? self::get_defaults();
+	}
+
+	/**
+	 * Turn the sync on and start a pass, only while no pass was started: the sync is off, or it is on and idle. Of several
+	 * calls at the same time one writes.
+	 *
+	 * @param array $changes As in update().
+	 * @return bool False when a pass was started already, or other writes got ahead every time.
+	 */
+	public static function start_run( array $changes ) {
+		self::reset_if_other_account();
+
+		return self::write(
+			$changes,
+			null,
+			false,
+			static function ( array $state ) {
+				return ! $state['enabled'] || self::RUN_IDLE === $state['run'];
+			}
+		);
+	}
+
+	/**
+	 * Change fields only while the sync is on (turning it off).
+	 *
+	 * @param array $changes As in update().
+	 * @return bool False when the sync is off, or other writes got ahead every time.
+	 */
+	public static function update_if_enabled( array $changes ) {
+		self::reset_if_other_account();
+
+		return self::write(
+			$changes,
+			null,
+			false,
+			static function ( array $state ) {
+				return $state['enabled'];
+			}
+		);
+	}
+
+	/**
+	 * Change fields only while the sync is on and the pass stopped with an error (trying again).
+	 *
+	 * @param array $changes As in update().
+	 * @return bool False when there is no such error, or other writes got ahead every time.
+	 */
+	public static function update_if_failed( array $changes ) {
+		self::reset_if_other_account();
+
+		return self::write(
+			$changes,
+			null,
+			false,
+			static function ( array $state ) {
+				return $state['enabled'] && self::RUN_ERROR === $state['run'];
+			}
+		);
+	}
+
+	/**
+	 * Change fields of a pass in progress, only while it is still the pass and the account the caller works on.
+	 *
+	 * @param int    $run_id  Run of the caller.
+	 * @param string $org_id  Account of the caller.
+	 * @param array  $changes As in update().
+	 * @return bool False when the pass is over, was turned off or replaced, the account changed, or other writes got ahead.
+	 */
+	public static function update_run( $run_id, $org_id, array $changes ) {
+		return self::write(
+			$changes,
+			array( $run_id, $org_id ),
+			false,
+			static function ( array $state ) {
+				return $state['enabled'] && self::RUN_IN_PROGRESS === $state['run'];
+			}
+		);
+	}
+
+	/**
+	 * Start a nightly pass: only while the sync is on, no pass of the administrator is unfinished and no nightly one is.
+	 *
+	 * @param array $changes As in update().
+	 * @return bool False when one of these does not hold, or other writes got ahead every time; nothing is written then.
+	 */
+	public static function start_night( array $changes ) {
+		self::reset_if_other_account();
+
+		return self::write(
+			$changes,
+			null,
+			false,
+			static function ( array $state ) {
+				return $state['enabled'] && null === $state['night_cursor'] && 0 === self::get_unfinished_run_id( $state );
+			}
+		);
+	}
+
+	/**
+	 * Change fields of an unfinished nightly pass, only while it is still the pass and the account the caller works on.
+	 *
+	 * @param int    $night_run_id Nightly pass of the caller.
+	 * @param string $org_id       Account of the caller.
+	 * @param array  $changes      As in update().
+	 * @return bool False when the pass is over, was turned off or replaced, the account changed, or other writes got ahead.
+	 */
+	public static function update_night( $night_run_id, $org_id, array $changes ) {
+		return self::write(
+			$changes,
+			null,
+			false,
+			static function ( array $state ) use ( $night_run_id, $org_id ) {
+				return $state['enabled'] && null !== $state['night_cursor'] && $state['night_run_id'] === (int) $night_run_id && $state['org_id'] === (string) $org_id;
+			}
+		);
+	}
+
+	/**
+	 * The plugin options whose key belongs to the account: the key and its orgId are read in one go, past the cache of the
+	 * request. What was built for one account and is sent with these options never reaches another one, also when a key is
+	 * saved at the same moment.
+	 *
+	 * @param string $org_id Account of the caller.
+	 * @return array|null Null when the stored key is not known to be a key of this account.
+	 */
+	public static function get_account_options( $org_id ) {
+		$options = maybe_unserialize( self::read_raw( Yespo_Marks::OPTIONS_NAME ) );
+
+		if ( ! is_array( $options ) || empty( $options['yespo_api_key'] ) || empty( $options[ Yespo_Marks::ORG_ID_KEY ] ) ) {
+			return null;
+		}
+
+		return (string) $options[ Yespo_Marks::ORG_ID_KEY ] === (string) $org_id ? $options : null;
+	}
+
+	/**
+	 * The pass the results of a send are counted for: the one in progress, also while it is stopped with an error.
+	 *
+	 * @param array $state State of the sync.
+	 * @return int Its run_id, 0 when no pass is unfinished.
+	 */
+	public static function get_unfinished_run_id( array $state ) {
+		return self::RUN_IN_PROGRESS === $state['run'] || self::RUN_ERROR === $state['run'] ? $state['run_id'] : 0;
+	}
+
+	/**
+	 * The run_id a result sets on a row, so the reconciliation of the unfinished pass, visible or nightly, takes it as seen.
+	 *
+	 * @param array $state State of the sync.
+	 * @return int 0 when no pass is unfinished.
+	 */
+	public static function get_write_run_id( array $state ) {
+		$run_id = self::get_unfinished_run_id( $state );
+
+		if ( 0 === $run_id && null !== $state['night_cursor'] ) {
+			return $state['night_run_id'];
+		}
+
+		return $run_id;
+	}
+
+	/**
 	 * @param array  $state  State as it is stored.
 	 * @param int    $run_id Run of the caller.
 	 * @param string $org_id Account of the caller.
@@ -345,12 +523,14 @@ class Yespo_Product_Sync_State
 	 * Write the changes onto the state the database holds now. When another write gets in between, the state is read and the
 	 * changes are applied again.
 	 *
-	 * @param array      $changes       Changes, see update().
-	 * @param array|null $started       Run and account of the caller (see update_if_current()), checked against every state read.
-	 * @param bool       $unlocked_only Write only while the brand source is not locked, checked against every state read.
+	 * @param array         $changes       Changes, see update().
+	 * @param array|null    $started       Run and account of the caller (see update_if_current()), checked against every state
+	 *                                     read.
+	 * @param bool          $unlocked_only Write only while the brand source is not locked, checked against every state read.
+	 * @param callable|null $allowed       Called with every state read; write only while it answers true.
 	 * @return bool
 	 */
-	private static function write( array $changes, $started = null, $unlocked_only = false ) {
+	private static function write( array $changes, $started = null, $unlocked_only = false, $allowed = null ) {
 		$changes = self::prepare( $changes );
 
 		if ( false === $changes ) {
@@ -369,6 +549,12 @@ class Yespo_Product_Sync_State
 			}
 
 			if ( $unlocked_only && '' !== $state['locked_org_id'] ) {
+				self::forget_cached();
+
+				return false;
+			}
+
+			if ( null !== $allowed && ! call_user_func( $allowed, $state ) ) {
 				self::forget_cached();
 
 				return false;
@@ -435,6 +621,7 @@ class Yespo_Product_Sync_State
 					break;
 
 				case 'run_id':
+				case 'night_run_id':
 				case 'total':
 				case 'last_updated_date':
 					if ( ! is_numeric( $value ) || (int) $value < 0 ) {
@@ -446,6 +633,12 @@ class Yespo_Product_Sync_State
 
 				case 'cursor':
 					if ( null !== $value && ! is_scalar( $value ) && ! is_array( $value ) ) {
+						return false;
+					}
+					break;
+
+				case 'night_cursor':
+					if ( null !== $value && ! is_array( $value ) ) {
 						return false;
 					}
 					break;
@@ -485,6 +678,8 @@ class Yespo_Product_Sync_State
 		$state['run_id']        = max( 0, (int) $state['run_id'] );
 		$state['total']         = max( 0, (int) $state['total'] );
 		$state['error_code']    = (string) $state['error_code'];
+		$state['night_run_id']  = max( 0, (int) $state['night_run_id'] );
+		$state['night_cursor']  = is_array( $state['night_cursor'] ) ? $state['night_cursor'] : null;
 
 		$state['last_updated_date'] = max( 0, (int) $state['last_updated_date'] );
 		$state['catalog_language']  = (string) $state['catalog_language'];

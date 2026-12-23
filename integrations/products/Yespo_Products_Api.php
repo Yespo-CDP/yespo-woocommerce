@@ -34,31 +34,34 @@ class Yespo_Products_Api
 	/**
 	 * Create or update products.
 	 *
-	 * @param array  $products Products, each with "productId".
-	 * @param string $language Language of the catalog ("languageCode").
+	 * @param array      $products Products, each with "productId".
+	 * @param string     $language Language of the catalog ("languageCode").
+	 * @param array|null $options  Plugin options with the key to use, null for the stored ones (Yespo_Api_Client::request()).
 	 * @return Yespo_Products_Result
 	 */
-	public function send( array $products, string $language ): Yespo_Products_Result {
-		return $this->call( 'POST', array( 'languageCode' => $language ), array_values( $products ) );
+	public function send( array $products, string $language, $options = null ): Yespo_Products_Result {
+		return $this->call( 'POST', array( 'languageCode' => $language ), array_values( $products ), $options );
 	}
 
 	/**
 	 * Delete products. Yespo accepts the id of a product it does not have.
 	 *
-	 * @param array $items Items with "productId" and "updatedDate" (RFC 3339, UTC).
+	 * @param array      $items   Items with "productId" and "updatedDate" (RFC 3339, UTC).
+	 * @param array|null $options As in send().
 	 * @return Yespo_Products_Result
 	 */
-	public function delete( array $items ): Yespo_Products_Result {
-		return $this->call( 'DELETE', array(), array_values( $items ) );
+	public function delete( array $items, $options = null ): Yespo_Products_Result {
+		return $this->call( 'DELETE', array(), array_values( $items ), $options );
 	}
 
 	/**
-	 * @param string $method   HTTP method.
-	 * @param array  $envelope Fields of the request body besides the products.
-	 * @param array  $products List of products.
+	 * @param string     $method   HTTP method.
+	 * @param array      $envelope Fields of the request body besides the products.
+	 * @param array      $products List of products.
+	 * @param array|null $options  As in send().
 	 * @return Yespo_Products_Result
 	 */
-	private function call( $method, array $envelope, array $products ) {
+	private function call( $method, array $envelope, array $products, $options = null ) {
 		if ( empty( $products ) ) {
 			return $this->refused( Yespo_Products_Result::REASON_EMPTY );
 		}
@@ -84,7 +87,15 @@ class Yespo_Products_Api
 			return $result;
 		}
 
-		$response = ( new Yespo_Api_Client() )->request( $method, self::PATH, $body, array( 'timeout' => self::TIMEOUT ) );
+		$response = ( new Yespo_Api_Client() )->request(
+			$method,
+			self::PATH,
+			$body,
+			array(
+				'timeout' => self::TIMEOUT,
+				'options' => $options,
+			)
+		);
 
 		// The send pause and the 401 state of the account; no remote log of the answer.
 		( new Yespo_Send_Queue() )->after_request( $response, '', 0, false, false, false );

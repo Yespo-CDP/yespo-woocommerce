@@ -328,9 +328,9 @@ class Yespo_Pending_Deletes
 	}
 
 	/**
-	 * Send the pending product deletes, the oldest first, in one request. Every answer that is not temporary and not 401 is
-	 * final: the pending rows go; the row of an accepted product leaves the table of the sync, a rejected one is marked failed
-	 * there.
+	 * Send the pending product deletes, the oldest first, in one request, while the product sync is on. Every answer that is
+	 * not temporary and not 401 is final: the pending rows go; the row of an accepted product leaves the table of the sync, a
+	 * rejected one is marked failed there.
 	 *
 	 * @param Yespo_Send_Queue $queue    Send queue of the site.
 	 * @param float            $deadline Time (microtime) the run has to be over at.
@@ -338,7 +338,14 @@ class Yespo_Pending_Deletes
 	 *                  the next run (a temporary error, a 401, an idle site).
 	 */
 	private static function send_products( $queue, $deadline ) {
+		// While the product sync is off nothing is deleted in Yespo: the rows wait until it is on again.
 		if ( $queue->is_waiting() ) {
+			return null;
+		}
+
+		$state = Yespo_Product_Sync_State::get_fresh();
+
+		if ( ! $state['enabled'] ) {
 			return null;
 		}
 
@@ -362,8 +369,15 @@ class Yespo_Pending_Deletes
 			);
 		}
 
+		// The key has to be one of the account the sync is on for: it may have been changed while the rows were read.
+		$options = Yespo_Product_Sync_State::get_account_options( $state['org_id'] );
+
+		if ( null === $options || Yespo_Site_State::has_stopped_sending() ) {
+			return null;
+		}
+
 		// The client keeps the pause and the 401 state of the account itself.
-		$result = ( new Yespo_Products_Api() )->delete( $items );
+		$result = ( new Yespo_Products_Api() )->delete( $items, $options );
 
 		if ( Yespo_Products_Result::WAIT === $result->status ) {
 			return $result->wait;
@@ -397,7 +411,15 @@ class Yespo_Pending_Deletes
 		Yespo_Products_Sync_Table::delete( $accepted );
 
 		if ( ! empty( $rejected ) ) {
-			Yespo_Products_Sync_Table::update_many( $rejected, array( 'status' => Yespo_Products_Sync_Table::STATUS_FAILED ) );
+			// A rejection during a pass over the catalog counts for it.
+			$run_id = Yespo_Product_Sync_State::get_write_run_id( Yespo_Product_Sync_State::get_fresh() );
+			$fields = array( 'status' => Yespo_Products_Sync_Table::STATUS_FAILED );
+
+			if ( $run_id > 0 ) {
+				$fields['run_id'] = $run_id;
+			}
+
+			Yespo_Products_Sync_Table::update_many( $rejected, $fields );
 			self::log( 'PENDING DELETE', count( $rejected ) . ' products answered ' . $result->code . ', they are not sent again: ' . implode( ', ', array_slice( $rejected, 0, 20 ) ) );
 		}
 

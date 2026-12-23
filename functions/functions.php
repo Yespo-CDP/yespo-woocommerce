@@ -969,6 +969,9 @@ function yespo_products_queue_watch_function() {
 }
 add_action( 'yespo_export_data_cron', 'yespo_products_queue_watch_function', 20 );
 
+/*** Changes of products, variations and their terms are put into the queue of the product sync ***/
+\Yespo\Integrations\Products\Yespo_Product_Hooks::register();
+
 /***
  * SITE DELETION (Multisite)
  */

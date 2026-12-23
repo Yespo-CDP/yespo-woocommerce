@@ -509,7 +509,7 @@ The class Yespo\_Migration brings the data of a site from version 1.2.2 to the c
 
 ## Product sync state
 
-The product sync is off for every connection, a new one and an existing one after a plugin update: nothing is sent to the Products API until an administrator turns it on. The classes live in integrations/products/ (namespace Yespo\\Integrations\\Products); they register no hook themselves and do nothing on load (the hooks of the [product queue](#product-queue) are added in functions/functions.php).
+The product sync is off for every connection, a new one and an existing one after a plugin update: nothing is sent to the Products API until an administrator turns it on. The classes live in integrations/products/ (namespace Yespo\\Integrations\\Products); they do nothing on load (the hooks of the [product queue](#product-queue) are added in functions/functions.php, those of product changes by Yespo\_Product\_Hooks::register(), called there).
 
 * **Option yespo\_product\_sync** (per site, autoload off), class Yespo\_Product\_Sync\_State: enabled, ever\_enabled (it was on once; only the notice "the sync is off" uses it), org\_id (the account the state belongs to), locked\_org\_id (the account the brand source was locked for after the first Enable; a lock stays when the account changes), run (idle, in\_progress, complete, error), run\_id, total (the estimate at the start of a pass), error\_code (only for an error the administrator can retry), cursor (where the pass goes on), last\_updated\_date (the newest updatedDate given to a request, Unix time; kept when the account changes), catalog\_language (the pinned languageCode of the catalog, empty = not pinned; cleared when the account changes, see [Product mapping and catalog rules](#product-mapping-and-catalog-rules)), brand\_source and brand\_attribute (see [Brand source](#brand-source); kept when the account changes). Synchronized and failed are not stored: they are counted from the table. Reading the option when it does not exist answers the defaults (off, idle) and writes nothing  
 * **Counters:** while a pass is in progress, the products of the pass counted by run\_id (a batch sent twice counts once) and a total that is at least what is counted; otherwise the table as it is now: accepted rows, failed rows, all rows  
@@ -520,7 +520,7 @@ The product sync is off for every connection, a new one and an existing one afte
 
 ## Products API client
 
-**Purpose.** Sends products to the Yespo catalog of the account of the current site and deletes them there: POST and DELETE https://yespo.io/api/v1/products. Nothing calls the client yet: it registers no hook, and no product is sent by the plugin on its own.
+**Purpose.** Sends products to the Yespo catalog of the account of the current site and deletes them there: POST and DELETE https://yespo.io/api/v1/products. The client registers no hook; the plugin calls it from the [product queue](#product-queue) and from the sender of the pending deletions.
 
 **Implementation.** Classes in integrations/products/:
 
@@ -551,7 +551,7 @@ The product sync is off for every connection, a new one and an existing one afte
 
 ## Product mapping and catalog rules
 
-**Purpose.** Decides whether a WooCommerce product belongs to the Yespo catalog and builds its payload for POST /api/v1/products. Nothing calls it yet: it registers no hook and sends nothing.
+**Purpose.** Decides whether a WooCommerce product belongs to the Yespo catalog and builds its payload for POST /api/v1/products. It registers no hook and sends nothing by itself; the [product queue](#product-queue) calls it.
 
 **Catalog selection** (Yespo\_Product\_Eligibility::check()). In the catalog: published, without a password, catalog visibility other than Hidden, with a price. External products follow the same rules as simple ones. Variable product: only its enabled variations with a price, and only while the parent is published, has no password and is not hidden; the parent itself is not sent. Grouped products are not sent (their children are products of their own). Out of stock products are in the catalog (isInStock 0); the WooCommerce setting "Hide out of stock items" and the visibilities "Shop only" / "Search only" do not matter. A product type added by another plugin has to be purchasable as well.
 
@@ -637,9 +637,29 @@ add_filter( 'yespo_product_brand', function ( $brand, $product, $source ) {
 
 **Implementation.**
 
-* **Queuing** (Yespo\_Products\_Queue::add($ids)): one row per product in the table yespo\_products\_queue, so several changes of one product are one send with the data it has at that moment. Ids are accepted only while the product sync is on. An Action Scheduler action of the hook yespo\_products\_process\_queue (group yespo-products) is queued when none of the site waits; the number of products does not change the number of actions. Product changes are not queued automatically yet.
+* **Queuing** (Yespo\_Products\_Queue::add($ids)): one row per product in the table yespo\_products\_queue, so several changes of one product are one send with the data it has at that moment. Ids are accepted only while the product sync is on. An Action Scheduler action of the hook yespo\_products\_process\_queue (group yespo-products) is queued when none of the site waits; the number of products does not change the number of actions. Product changes are queued by the hooks below.
 * **Watcher:** every minute the export cron calls watch(): rows without a waiting action get one (after the site was idle or a key was rejected, after a run that died, for rows queued while WooCommerce was off); while the account is paused the action is dated to the end of the pause.
 * **Run** (Yespo\_Products\_Queue\_Runner): needs WooCommerce active on the site. One run at a time per site: the lock is the site option yespo\_products\_queue\_lock (the time it expires, 300 seconds, written with INSERT IGNORE; a stale lock is taken over). The rows are taken in portions of the batch size (500, filter **yespo\_products\_batch\_size**, 1 to 1000), the oldest first; the object cache of the process is cleared between portions. A further request is started only while its 20 second timeout fits into the 25 seconds of the run; while rows remain the next action is queued, delayed when the limit of requests per minute is used up. A row queued again while its product is being sent stays.
+
+**What queues a product** (classes Yespo\_Product\_Hooks and Yespo\_Products\_Term\_Expansion, hooked in functions/functions.php). Only while the product sync is on; no request to Yespo is made and no catalog is read in the request that changes something. Several changes of a product in a request are one row.
+
+| Change | WordPress and WooCommerce hooks |
+| :---- | :---- |
+| create or save of a product or variation (admin, quick and bulk edit, REST API, WP-CLI, CSV import, scheduled sale) | woocommerce\_new\_product, woocommerce\_update\_product, woocommerce\_new\_product\_variation, woocommerce\_update\_product\_variation |
+| start and end of a scheduled sale of a product or variation (Action Scheduler actions of WooCommerce, where it has them; the hooks above cover the daily sales pass) | wc\_product\_start\_scheduled\_sale, wc\_product\_end\_scheduled\_sale |
+| stock and availability, also after an order | woocommerce\_product\_set\_stock, woocommerce\_variation\_set\_stock, woocommerce\_product\_set\_stock\_status, woocommerce\_variation\_set\_stock\_status |
+| publication, scheduled publication, trash and restore, also by code that uses WordPress only | transition\_post\_status (not for the auto-draft of a new product) |
+| permanent deletion | before\_delete\_post (reads the variations), deleted\_post (queues the ids) |
+| category, brand, attribute value, product type or catalog visibility added to a product or taken from it, also by the deletion of the term | added\_term\_relationship, deleted\_term\_relationships |
+| name, slug or parent of a category, of a term of the brand taxonomy in use or of an attribute value | edit\_terms, edited\_term |
+| deletion of a category that has child categories (their path changes) | pre\_delete\_term, delete\_term |
+| an attribute renamed (name or slug) | woocommerce\_attribute\_updated |
+
+* **With the variations:** a product brings all its variations, in any status; a variation only itself. A variable product is never sent itself. WooCommerce saves the parent after some changes of one variation (price range, stock status): then all its variations are queued and the unchanged ones are not sent again.
+* **Writing:** the ids are kept in memory per site and written at the end of the request (shutdown), after an Action Scheduler action (action\_scheduler\_after\_execute) and whenever 500 are collected on a site; the variations are read then, with one query. On a network they go to the queue of the site they were changed on, also after switch\_to\_blog(); not for a site that does not have the plugin active.
+* **Changed terms:** the request only queues an action of the hook **yespo\_products\_expand\_term** (group yespo-products; arguments taxonomy, term id or 0 for every term of the taxonomy, product id to go on after). It queues the products of the term, for a category also those of the categories under it, and their variations, 500 products per query and at most 20 seconds per run, then queues its continuation. A term has one waiting pass from the start; a continuation stops when one waits. It does nothing while the product sync is off, without WooCommerce or when the taxonomy is gone. An attribute taxonomy that the running process has not registered (the attribute was created or renamed after it started) while the attribute is in the WooCommerce table is not gone: the action is queued again with a delay of 60 seconds, for a later process.
+* **Not caught:** changes written straight to the database or to the post meta without saving the product, changes made while the plugin is not active on the site (the activation queues the catalog again), changes of shop settings that alter every product (currency, taxes, permalinks), a product image deleted from the media library, and set\_post\_thumbnail() or delete\_post\_thumbnail() called without saving the product.
+* **WooCommerce off:** only the WordPress hooks fire; the ids wait in the queue until WooCommerce is active again. A term renamed meanwhile is not expanded later, so its products are not queued for it.
 
 **What is sent.**
 
@@ -656,7 +676,7 @@ add_filter( 'yespo_product_brand', function ( $brand, $product, $source ) {
 
 **Turning off and other events.**
 
-* Product sync off: the queue accepts nothing and is emptied by the next run.
+* Product sync off: the hooks collect nothing, the queue accepts nothing and is emptied by the next run.
 * Deactivation of the plugin: the actions of the group are cancelled, the rows stay. Activation with the product sync on: every published product and variation and every product of yespo\_products\_sync is queued again, so deletions and changes made meanwhile are found; unchanged products are not sent.
 * New account (see [Product sync state](#product-sync-state)): the queue and the actions are removed. A key save of another account or a takeover of an account (Yespo\_Account::reset\_run\_state()) also drops the pending deletions, of products and orders; when only a read of the state notices another orgId (reset\_for\_account()), the pending deletions stay.
 * Multisite: every site has its own queue, actions and lock. The queue of a copied site is not sent while the copy is idle and is dropped when the copy gets its own account.

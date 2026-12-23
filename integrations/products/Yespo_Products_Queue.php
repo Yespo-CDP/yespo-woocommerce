@@ -254,6 +254,18 @@ class Yespo_Products_Queue
 	}
 
 	/**
+	 * Action Scheduler is started and WooCommerce is active on the current site (a site of a network without it has no
+	 * Action Scheduler tables).
+	 *
+	 * @return bool
+	 */
+	public static function can_schedule() {
+		return ( new Yespo_Send_Queue() )->can_queue()
+			&& function_exists( 'as_enqueue_async_action' )
+			&& Yespo_Site_State::is_plugin_active_on_site( 'woocommerce/woocommerce.php' );
+	}
+
+	/**
 	 * Insert the ids, or give the rows that are there a new revision. A missing table (a site that was not migrated yet, a
 	 * site created meanwhile) is created and the insert is repeated once.
 	 *
@@ -288,18 +300,6 @@ class Yespo_Products_Queue
 		$wpdb->suppress_errors( $suppress );
 
 		return false !== $result;
-	}
-
-	/**
-	 * Action Scheduler is started and WooCommerce is active on the current site (a site of a network without it has no
-	 * Action Scheduler tables).
-	 *
-	 * @return bool
-	 */
-	private static function can_schedule() {
-		return ( new Yespo_Send_Queue() )->can_queue()
-			&& function_exists( 'as_enqueue_async_action' )
-			&& Yespo_Site_State::is_plugin_active_on_site( 'woocommerce/woocommerce.php' );
 	}
 
 	/**

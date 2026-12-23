@@ -15,6 +15,9 @@ namespace Yespo\Integrations\Products;
  * check() answers the reason, not only yes or no: what happens to a product that was sent and left the catalog depends on
  * the reason. The filter "yespo_product_is_eligible" (bool, WC_Product) has the last word.
  *
+ * What happens then is one map, UNAVAILABLE_ACTIONS (reason => action), and the filter
+ * "yespo_product_unavailable_action" (get_unavailable_action()).
+ *
  * The class has no constructor and keeps no state: every call reads the product as it is.
  */
 class Yespo_Product_Eligibility
@@ -31,12 +34,39 @@ class Yespo_Product_Eligibility
 	const REASON_NO_PRICE           = 'no_price';
 	const REASON_VARIATION_DISABLED = 'variation_disabled';
 	const REASON_PARENT_UNAVAILABLE = 'parent_unavailable';
-	// A variable or a grouped product: it has no place of its own in the catalog.
+	// A variable or a grouped product: it has no place of its own in the catalog. Also a variation whose product is gone or is
+	// of a type without variations now.
 	const REASON_PRODUCT_TYPE = 'product_type';
 	// A product of another plugin's type that cannot be bought.
 	const REASON_NOT_PURCHASABLE = 'not_purchasable';
 	// Left out by the filter.
 	const REASON_FILTERED = 'filtered';
+
+	// What happens to a product that was sent and is not of the catalog now: Yespo gets it as out of stock, deletes it, or is
+	// told nothing and keeps it as it was.
+	const ACTION_OUT_OF_STOCK = 'out_of_stock';
+	const ACTION_DELETE       = 'delete';
+	const ACTION_KEEP         = 'keep';
+
+	const ACTIONS = array( self::ACTION_OUT_OF_STOCK, self::ACTION_DELETE, self::ACTION_KEEP );
+
+	// The default action of every reason. A product that can come back is only set out of stock; an id that is not a product
+	// of its own any more is deleted. A product that does not exist at all is always deleted and is not decided here.
+	const UNAVAILABLE_ACTIONS = array(
+		self::REASON_TRASH              => self::ACTION_OUT_OF_STOCK,
+		self::REASON_DRAFT              => self::ACTION_OUT_OF_STOCK,
+		self::REASON_PENDING            => self::ACTION_OUT_OF_STOCK,
+		self::REASON_PRIVATE            => self::ACTION_OUT_OF_STOCK,
+		self::REASON_FUTURE             => self::ACTION_OUT_OF_STOCK,
+		self::REASON_PASSWORD           => self::ACTION_OUT_OF_STOCK,
+		self::REASON_HIDDEN             => self::ACTION_OUT_OF_STOCK,
+		self::REASON_NO_PRICE           => self::ACTION_OUT_OF_STOCK,
+		self::REASON_VARIATION_DISABLED => self::ACTION_OUT_OF_STOCK,
+		self::REASON_PARENT_UNAVAILABLE => self::ACTION_OUT_OF_STOCK,
+		self::REASON_PRODUCT_TYPE       => self::ACTION_DELETE,
+		self::REASON_NOT_PURCHASABLE    => self::ACTION_OUT_OF_STOCK,
+		self::REASON_FILTERED           => self::ACTION_OUT_OF_STOCK,
+	);
 
 	/**
 	 * @param \WC_Product      $product Product or variation.
@@ -60,6 +90,54 @@ class Yespo_Product_Eligibility
 		}
 
 		return $filtered ? self::ELIGIBLE : self::REASON_FILTERED;
+	}
+
+	/**
+	 * @param string      $reason  One of the REASON_* constants, as check() answered it.
+	 * @param \WC_Product $product Product or variation that was sent and is not of the catalog.
+	 * @return string One of the ACTION_* constants.
+	 */
+	public static function get_unavailable_action( $reason, \WC_Product $product ) {
+		$default = isset( self::UNAVAILABLE_ACTIONS[ $reason ] ) ? self::UNAVAILABLE_ACTIONS[ $reason ] : self::ACTION_OUT_OF_STOCK;
+
+		/**
+		 * What happens in Yespo to a product or variation that was sent and left the catalog.
+		 *
+		 * @param string      $action  "out_of_stock", "delete" or "keep"; any other value counts as the default.
+		 * @param string      $reason  Why it is not of the catalog.
+		 * @param \WC_Product $product Product or variation.
+		 */
+		$action = apply_filters( 'yespo_product_unavailable_action', $default, $reason, $product );
+
+		return in_array( $action, self::ACTIONS, true ) ? $action : $default;
+	}
+
+	/**
+	 * Can the variations that were sent for a product still be its variations. Not when the product is gone, or is of a type
+	 * without variations now. A type of a plugin that is turned off is not a change of the type: WooCommerce reads such a
+	 * product as a simple one.
+	 *
+	 * @param int              $product_id Id of the parent product.
+	 * @param \WC_Product|null $product    That product, when the caller has loaded it already.
+	 * @return bool
+	 */
+	public static function has_variations( $product_id, $product = null ) {
+		$product_id = (int) $product_id;
+
+		if ( $product_id <= 0 || 'product' !== get_post_type( $product_id ) ) {
+			return false;
+		}
+
+		if ( null === $product ) {
+			$product = wc_get_product( $product_id );
+		}
+
+		// A product that cannot be read says nothing about its type.
+		if ( ! $product instanceof \WC_Product || $product instanceof \WC_Product_Variable ) {
+			return true;
+		}
+
+		return $product->get_type() !== \WC_Product_Factory::get_product_type( $product_id );
 	}
 
 	/**
@@ -93,6 +171,18 @@ class Yespo_Product_Eligibility
 	 * @return string
 	 */
 	private static function get_variation_reason( \WC_Product_Variation $variation, $parent ) {
+		$parent_id = $variation->get_parent_id();
+
+		if ( null === $parent && $parent_id > 0 ) {
+			$parent = wc_get_product( $parent_id );
+			$parent = $parent ? $parent : null;
+		}
+
+		// Asked first: a variation that is not one any more is that whatever its own status is.
+		if ( ! self::has_variations( $parent_id, $parent ) ) {
+			return self::REASON_PRODUCT_TYPE;
+		}
+
 		$status = $variation->get_status();
 
 		if ( 'trash' === $status ) {
@@ -101,10 +191,6 @@ class Yespo_Product_Eligibility
 
 		if ( 'publish' !== $status ) {
 			return self::REASON_VARIATION_DISABLED;
-		}
-
-		if ( null === $parent ) {
-			$parent = wc_get_product( $variation->get_parent_id() );
 		}
 
 		if ( ! $parent instanceof \WC_Product_Variable || '' !== self::get_publication_reason( $parent ) ) {

@@ -5,6 +5,7 @@ namespace Yespo\Integrations\Esputnik;
 use Yespo\Integrations\Products\Yespo_Product_Sync_State;
 use Yespo\Integrations\Products\Yespo_Products_Api;
 use Yespo\Integrations\Products\Yespo_Products_Batcher;
+use Yespo\Integrations\Products\Yespo_Products_Queue_Runner;
 use Yespo\Integrations\Products\Yespo_Products_Result;
 use Yespo\Integrations\Products\Yespo_Products_Sync_Table;
 use Yespo\Integrations\Webtracking\Yespo_Logger;
@@ -12,22 +13,28 @@ use Yespo\Integrations\Webtracking\Yespo_Logging_Remote;
 
 /**
  * Deletions that wait to be sent to Yespo: a row of the table {prefix}yespo_pending_deletes per deleted item (type and
- * external id), blog-local like the other tables of the plugin. Orders and products are handled.
+ * external id), blog-local like the other tables of the plugin. Contacts, orders and products are handled.
  *
  * - Recording: a permanently deleted order that was sent to the account of the site is recorded in the hooks that fire before
  *   the order is gone (woocommerce_before_delete_order, and before_delete_post for the deletions that bypass WooCommerce), when
  *   the site has a key and its account is not held by another site. A row of a repeated deletion only gets a new revision.
  *   The row is written also while the site is idle or Yespo is unavailable; the sender waits for the site.
- * - Products: the runner of the product queue records a product or variation that was sent and does not exist any more. The
+ * - Contacts: a deleted user that was sent to the account of the site is recorded as a restorable delete (record_contact_delete(),
+ *   also for another site of the network, whose table is created when it is missing), an erased user as an erasure
+ *   (record_contact_erase()), with or without the mark: the contact may have reached Yespo with an order. The external id is the
+ *   user id; a user can have one row of each of the two types.
+ * - Products: the runner of the product queue records a product or variation that was sent and is to be deleted (it does not
+ *   exist any more, or is not a product of its own any more), and drops the row of one that is wanted again (cancel()). The
  *   sender sends these in one request of the Products API per run (Yespo_Products_Api, at most the batch size; its limit of
- *   requests per minute counts) before the orders, and removes the rows of the table of the product sync.
- * - Sending: one sender for all types (orders through a handler map: type to request, history entry and remote log) runs
- *   from an Action Scheduler action and from the export cron of the site, under one lock of the site, so a row is never sent
- *   twice.
- *   It checks the site state first, takes at most BATCH rows and stops by its time budget. A row is deleted at its final
- *   answer (2xx or any answer that is not temporary and not 401) when its revision is still the one that was selected, and one
- *   history row is written to yespo_order_log. A temporary error (no response, 429, 5xx) pauses the account as every send does
- *   and keeps the row; a 401 makes the site idle and keeps the row.
+ *   requests per minute counts) before the orders, and removes the rows of the table of the product sync. While it does, it
+ *   holds the lock of the runner: no product is sent meanwhile.
+ * - Sending: one sender for all types (contacts and orders through a handler map: type to request, history entry and remote
+ *   log) runs from an Action Scheduler action and from the export cron of the site, under one lock of the site, so a row is
+ *   never sent twice.
+ *   It checks the site state first, takes at most BATCH rows of contacts and orders together, the oldest first, and stops by
+ *   its time budget. A row is deleted at its final answer (2xx or any answer that is not temporary and not 401) when its
+ *   revision is still the one that was selected; an order also gets one history row in yespo_order_log. A temporary error (no
+ *   response, 429, 5xx) pauses the account as every send does and keeps the row; a 401 makes the site idle and keeps the row.
  * - A key of another account drops the rows (see Yespo_Account::reset_run_state()).
  *
  * The class has no constructor: Initialize may instantiate it on every request.
@@ -40,6 +47,9 @@ class Yespo_Pending_Deletes
 	// Types of the rows.
 	const TYPE_ORDER   = 'order';
 	const TYPE_PRODUCT = 'product';
+	// A restorable delete of a contact (erase=false) and a GDPR erasure (erase=true).
+	const TYPE_CONTACT_DELETE = 'contact_delete';
+	const TYPE_CONTACT_ERASE  = 'contact_erase';
 
 	// Action Scheduler action of the sender and its group.
 	const HOOK  = 'yespo_send_pending_deletes';
@@ -52,6 +62,8 @@ class Yespo_Pending_Deletes
 
 	// Rows sent by one run.
 	const BATCH = 100;
+	// Seconds until the next try of the product deletes while a run of the product queue is at work.
+	const PRODUCTS_BUSY_DELAY = 10;
 	// Seconds a run may take (the batch limit of Action Scheduler is 30 seconds).
 	const BUDGET = 25;
 	// Seconds kept for the remote log entry of a failed delete, besides the timeout of a request.
@@ -127,7 +139,7 @@ class Yespo_Pending_Deletes
 	 * a site). The plugin being active on the site is not checked: a deletion caught by a process of another site of the
 	 * network is sent when the site can send again.
 	 *
-	 * @param string $type        Type of the item (TYPE_ORDER).
+	 * @param string $type        Type of the item (one of the TYPE_* constants).
 	 * @param string $external_id Id of the item in Yespo.
 	 * @param int    $blog_id     Blog id of the site, 0 for the current site.
 	 * @return bool The row was written.
@@ -155,8 +167,8 @@ class Yespo_Pending_Deletes
 		$wpdb->suppress_errors( $suppress );
 
 		// The table is missing (a site that was not migrated yet, a site of a network created meanwhile): create it and try again.
-		if ( false === $written && $blog_id === (int) get_current_blog_id() && ! self::table_exists( $table ) ) {
-			\Yespo\Backend\ActDeact::create_pending_deletes_table( $wpdb );
+		if ( false === $written && ! self::table_exists( $table ) ) {
+			\Yespo\Backend\ActDeact::create_pending_deletes_table( $wpdb, $wpdb->get_blog_prefix( $blog_id ) );
 			$written = self::upsert( $table, $type, $external_id );
 		}
 
@@ -217,6 +229,9 @@ class Yespo_Pending_Deletes
 		$suppress = $wpdb->suppress_errors( true );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		$wpdb->query( $wpdb->prepare( 'DELETE FROM %i', $wpdb->prefix . self::TABLE ) );
+		// Contact deletes of an earlier version that were not moved yet (a failed migration step) belong to the old account too.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$wpdb->query( $wpdb->prepare( "DELETE FROM %i WHERE action IN ('delete', 'erase') AND yespo = 0", $wpdb->prefix . 'yespo_contact_log' ) );
 		$wpdb->suppress_errors( $suppress );
 
 		delete_option( self::LOCK_OPTION );
@@ -245,6 +260,88 @@ class Yespo_Pending_Deletes
 	 */
 	public static function run_action() {
 		self::run( microtime( true ) + self::BUDGET, true );
+	}
+
+	/**
+	 * @param string $type         Type of the items.
+	 * @param int[]  $external_ids Ids of the items.
+	 * @return int[] Those of them that have a pending row on the current site.
+	 */
+	public static function get_waiting( $type, array $external_ids ) {
+		global $wpdb;
+
+		if ( empty( $external_ids ) ) {
+			return array();
+		}
+
+		$in   = implode( ', ', array_fill( 0, count( $external_ids ), '%s' ) );
+		$args = array_merge( array( $wpdb->prefix . self::TABLE, $type ), array_map( 'strval', $external_ids ) );
+
+		$suppress = $wpdb->suppress_errors( true );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the IN list holds %s placeholders only
+		$found = $wpdb->get_col( $wpdb->prepare( "SELECT external_id FROM %i WHERE type = %s AND external_id IN ({$in})", $args ) );
+		$wpdb->suppress_errors( $suppress );
+
+		return array_map( 'intval', (array) $found );
+	}
+
+	/**
+	 * Drop pending rows of the current site: the items are wanted in Yespo again.
+	 *
+	 * @param string $type         Type of the items.
+	 * @param int[]  $external_ids Ids of the items.
+	 * @return void
+	 */
+	public static function cancel( $type, array $external_ids ) {
+		global $wpdb;
+
+		if ( empty( $external_ids ) ) {
+			return;
+		}
+
+		$in   = implode( ', ', array_fill( 0, count( $external_ids ), '%s' ) );
+		$args = array_merge( array( $wpdb->prefix . self::TABLE, $type ), array_map( 'strval', $external_ids ) );
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the IN list holds %s placeholders only
+		$wpdb->query( $wpdb->prepare( "DELETE FROM %i WHERE type = %s AND external_id IN ({$in})", $args ) );
+	}
+
+	/**
+	 * A user is being deleted: record a restorable delete of the contact for a site that sent it to its account. Called while
+	 * the user and the mark are still there.
+	 *
+	 * @param int $user_id User id (the externalCustomerId of the contact).
+	 * @param int $blog_id Blog id of the site, 0 for the current site.
+	 * @return void
+	 */
+	public static function record_contact_delete( $user_id, $blog_id = 0 ) {
+		// A failure here must never stop the deletion of the user.
+		try {
+			$blog_id = absint( $blog_id ) > 0 ? absint( $blog_id ) : (int) get_current_blog_id();
+
+			if ( Yespo_Marks::is_contact_marked( $user_id, $blog_id ) ) {
+				self::record_contact( self::TYPE_CONTACT_DELETE, $user_id, $blog_id );
+			}
+		} catch ( \Throwable $e ) {
+			self::log( 'PENDING DELETE FAILED', 'contact ' . absint( $user_id ) . ': ' . $e->getMessage() );
+		}
+	}
+
+	/**
+	 * The personal data of a user was erased: record an erasure of the contact for the account of the current site. The mark
+	 * is not asked: the contact may have reached Yespo with an order.
+	 *
+	 * @param int $user_id User id of an existing user.
+	 * @return void
+	 */
+	public static function record_contact_erase( $user_id ) {
+		try {
+			if ( get_userdata( $user_id ) ) {
+				self::record_contact( self::TYPE_CONTACT_ERASE, $user_id, (int) get_current_blog_id() );
+			}
+		} catch ( \Throwable $e ) {
+			self::log( 'PENDING DELETE FAILED', 'erasure of contact ' . absint( $user_id ) . ': ' . $e->getMessage() );
+		}
 	}
 
 	/**
@@ -279,6 +376,21 @@ class Yespo_Pending_Deletes
 		self::$recorded[ $key ] = true;
 
 		self::schedule_send();
+	}
+
+	/**
+	 * Record a pending contact row and, on the current site, queue the sender. Another site of the network is served by its own
+	 * cron.
+	 *
+	 * @param string $type    TYPE_CONTACT_DELETE or TYPE_CONTACT_ERASE.
+	 * @param int    $user_id User id.
+	 * @param int    $blog_id Blog id of the site.
+	 * @return void
+	 */
+	private static function record_contact( $type, $user_id, $blog_id ) {
+		if ( self::add( $type, (string) absint( $user_id ), $blog_id ) && (int) get_current_blog_id() === $blog_id ) {
+			self::schedule_send();
+		}
 	}
 
 	/**
@@ -328,9 +440,7 @@ class Yespo_Pending_Deletes
 	}
 
 	/**
-	 * Send the pending product deletes, the oldest first, in one request, while the product sync is on. Every answer that is
-	 * not temporary and not 401 is final: the pending rows go; the row of an accepted product leaves the table of the sync, a
-	 * rejected one is marked failed there.
+	 * Send the pending product deletes while the product sync is on and no run of the product queue is at work.
 	 *
 	 * @param Yespo_Send_Queue $queue    Send queue of the site.
 	 * @param float            $deadline Time (microtime) the run has to be over at.
@@ -349,14 +459,40 @@ class Yespo_Pending_Deletes
 			return null;
 		}
 
-		$rows = self::get_rows( array( self::TYPE_PRODUCT ), Yespo_Products_Batcher::get_default_size() );
-
-		if ( empty( $rows ) ) {
+		if ( ! self::has_rows( array( self::TYPE_PRODUCT ) ) ) {
 			return null;
 		}
 
 		if ( microtime( true ) + Yespo_Products_Api::TIMEOUT >= $deadline ) {
 			return 0;
+		}
+
+		$lock = Yespo_Products_Queue_Runner::hold();
+
+		if ( '' === $lock ) {
+			return self::PRODUCTS_BUSY_DELAY;
+		}
+
+		try {
+			return self::send_product_rows( $state );
+		} finally {
+			Yespo_Products_Queue_Runner::resume( $lock );
+		}
+	}
+
+	/**
+	 * Send the pending product deletes, the oldest first, in one request. Every answer that is not temporary and not 401 is
+	 * final: the pending rows go; the row of an accepted product leaves the table of the sync, a rejected one is marked failed
+	 * there. Called while no product can be sent; the rows are read now, as a run may just have dropped some.
+	 *
+	 * @param array $state State of the sync.
+	 * @return int|null As send_products().
+	 */
+	private static function send_product_rows( array $state ) {
+		$rows = self::get_rows( array( self::TYPE_PRODUCT ), Yespo_Products_Batcher::get_default_size() );
+
+		if ( empty( $rows ) ) {
+			return null;
 		}
 
 		$date  = Yespo_Product_Sync_State::next_updated_date();
@@ -482,17 +618,26 @@ class Yespo_Pending_Deletes
 	}
 
 	/**
-	 * Handlers by type of the row: request (DELETE of the item), history (the answer is written to the log table of the type)
-	 * and remote_log (the failed answer is written to the remote log); names of methods of this class.
+	 * Handlers by type of the row: request (DELETE of the item), history (the answer is written to the log table of the type;
+	 * left out for a type without one) and remote_log (the failed answer is written to the remote log); names of methods of
+	 * this class.
 	 *
 	 * @return array
 	 */
 	private static function get_handlers() {
 		return array(
-			self::TYPE_ORDER => array(
+			self::TYPE_ORDER          => array(
 				'request'    => 'request_order',
 				'history'    => 'add_order_history',
 				'remote_log' => 'remote_log_order',
+			),
+			self::TYPE_CONTACT_DELETE => array(
+				'request'    => 'request_contact_delete',
+				'remote_log' => 'remote_log_contact',
+			),
+			self::TYPE_CONTACT_ERASE  => array(
+				'request'    => 'request_contact_erase',
+				'remote_log' => 'remote_log_contact',
 			),
 		);
 	}
@@ -505,6 +650,39 @@ class Yespo_Pending_Deletes
 		return ( new Yespo_Api_Client() )->request(
 			'DELETE',
 			Yespo_Order::REMOTE_ORDER_YESPO_URL . '?externalOrderId=' . rawurlencode( $external_id ),
+			null,
+			array(
+				'timeout'    => Yespo_Send_Queue::REQUEST_TIMEOUT,
+				'remote_log' => false,
+			)
+		);
+	}
+
+	/**
+	 * @param string $external_id User id.
+	 * @return array Result of Yespo_Api_Client::request().
+	 */
+	private static function request_contact_delete( $external_id ) {
+		return self::request_contact( $external_id, false );
+	}
+
+	/**
+	 * @param string $external_id User id.
+	 * @return array Result of Yespo_Api_Client::request().
+	 */
+	private static function request_contact_erase( $external_id ) {
+		return self::request_contact( $external_id, true );
+	}
+
+	/**
+	 * @param string $external_id User id (externalCustomerId).
+	 * @param bool   $erase       A GDPR erasure, otherwise the contact can be restored in Yespo.
+	 * @return array Result of Yespo_Api_Client::request().
+	 */
+	private static function request_contact( $external_id, $erase ) {
+		return ( new Yespo_Api_Client() )->request(
+			'DELETE',
+			Yespo_Contact::REMOTE_CONTACT_ESPUTNIK_URL . '?externalCustomerId=' . rawurlencode( $external_id ) . '&erase=' . ( $erase ? 'true' : 'false' ),
 			null,
 			array(
 				'timeout'    => Yespo_Send_Queue::REQUEST_TIMEOUT,
@@ -557,6 +735,17 @@ class Yespo_Pending_Deletes
 	}
 
 	/**
+	 * The remote log entry of a failed delete or erasure of a contact.
+	 *
+	 * @param object $row    Row of the sender.
+	 * @param array  $result Result of Yespo_Api_Client::request().
+	 * @return void
+	 */
+	private static function remote_log_contact( $row, $result ) {
+		Yespo_Logging_Remote::delete_contact_error( $row->external_id, self::TYPE_CONTACT_ERASE === $row->type, $result['raw_body'], (int) $result['code'], $result['error'] );
+	}
+
+	/**
 	 * Write a failed delete to the remote log, in the time that is left of the run (nothing when none is left). A 401 is never
 	 * written.
 	 *
@@ -586,7 +775,7 @@ class Yespo_Pending_Deletes
 
 	/**
 	 * A final answer: the row is deleted, but only while it has the revision that was selected (a deletion recorded again meanwhile
-	 * keeps its row), and the answer goes to the history of the type.
+	 * keeps its row), and the answer goes to the history of the type, when it has one.
 	 *
 	 * @param object $row     Row of the sender.
 	 * @param int    $code    HTTP status of the answer.
@@ -596,7 +785,9 @@ class Yespo_Pending_Deletes
 	private static function finish_row( $row, $code, $handler ) {
 		self::remove_row( $row );
 
-		call_user_func( array( __CLASS__, $handler['history'] ), $row->external_id, $code );
+		if ( isset( $handler['history'] ) ) {
+			call_user_func( array( __CLASS__, $handler['history'] ), $row->external_id, $code );
+		}
 	}
 
 	/**

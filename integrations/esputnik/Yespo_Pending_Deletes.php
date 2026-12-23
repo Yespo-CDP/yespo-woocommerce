@@ -446,6 +446,11 @@ class Yespo_Pending_Deletes
 				return true;
 			}
 
+			// can_send() does not see what happened since the process started: the plugin deactivated here, the account taken over.
+			if ( Yespo_Site_State::has_stopped_sending() ) {
+				return false;
+			}
+
 			$handler = $handlers[ $row->type ];
 			$result  = call_user_func( array( __CLASS__, $handler['request'] ), $row->external_id );
 

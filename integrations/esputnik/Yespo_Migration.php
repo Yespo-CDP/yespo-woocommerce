@@ -27,7 +27,8 @@ use Yespo\Integrations\Webtracking\Yespo_Logger;
  *   the above (the legacy step: the export waits for it, the re-export follows, the network step is its part). A step of the
  *   kind "ddl" is one idempotent change that runs at once, neither pauses the export nor triggers a re-export; when it fails,
  *   the version stays, one line goes to the local log and the next attempt waits (the time is kept in the migration state), so
- *   the database is not asked for it on every page view. A site that is on a higher version than a step skips the step.
+ *   the database is not asked for it on every page view. A site that is on a higher version than a step skips the step. A
+ *   bounded step of the kind "data" (the move of the pending contact deletes) runs and fails in the same way.
  *
  * The class has no constructor: Initialize may instantiate it on every request.
  */
@@ -35,19 +36,20 @@ class Yespo_Migration
 {
 	// Version of the data layout the migration produces (the key of the last step of STEPS); the stored version of a site is
 	// compared with it.
-	const DATA_VERSION = '1.4.0.3';
+	const DATA_VERSION = '1.4.0.4';
 
 	// Key of the legacy step: the migration of the layout of version 1.2.2 (order marks, network step, re-export). Its version
 	// is what the network version and the progress of the network step hold; DATA_VERSION is never used for them.
 	const LEGACY_VERSION = '1.3.1';
 
-	// Kinds of a step: "ddl" runs at once and is idempotent, "data" works in Action Scheduler batches.
+	// Kinds of a step: "ddl" runs at once and is idempotent, "data" works in Action Scheduler batches or, when its work is
+	// bounded, at once as well. A step that runs at once names its method ("run").
 	const KIND_DDL  = 'ddl';
 	const KIND_DATA = 'data';
 
 	/**
 	 * The registry of the steps, in the order of the keys (a new key is always the highest). A step declares its kind, whether
-	 * the export waits while it is pending and whether it triggers the re-export; a "ddl" step names the method that does it.
+	 * the export waits while it is pending and whether it triggers the re-export; a step that runs at once names its method.
 	 */
 	const STEPS = array(
 		'1.3.1'   => array(
@@ -72,6 +74,12 @@ class Yespo_Migration
 			'pauses_export' => false,
 			'reexport'      => false,
 			'run'           => 'step_create_products_queue_table',
+		),
+		'1.4.0.4' => array(
+			'kind'          => self::KIND_DATA,
+			'pauses_export' => false,
+			'reexport'      => false,
+			'run'           => 'step_move_contact_deletes',
 		),
 	);
 
@@ -958,9 +966,9 @@ class Yespo_Migration
 	}
 
 	/**
-	 * Run the "ddl" steps the site has not finished, in the order of the keys, after the legacy step. One request does it: the
-	 * lock of the site is taken first, the others return. A step that fails keeps the version and the steps after it; the next
-	 * attempt waits (see STEP_BACKOFF).
+	 * Run the steps the site has not finished and that run at once, in the order of the keys, after the legacy step. One request
+	 * does it: the lock of the site is taken first, the others return. A step that fails keeps the version and the steps after it;
+	 * the next attempt waits (see STEP_BACKOFF).
 	 *
 	 * @return void
 	 */
@@ -980,8 +988,8 @@ class Yespo_Migration
 					continue;
 				}
 
-				// The legacy step is done by its own batches, a "data" step by the task that adds it.
-				if ( self::LEGACY_VERSION === $key || self::KIND_DDL !== $step['kind'] ) {
+				// The legacy step is done by its own batches; so is any step without a method to run at once.
+				if ( self::LEGACY_VERSION === $key || ! isset( $step['run'] ) ) {
 					return;
 				}
 
@@ -1001,8 +1009,8 @@ class Yespo_Migration
 	}
 
 	/**
-	 * Run one "ddl" step. An exception counts as a failure; the errors of the database are kept out of the page (the step
-	 * reports them itself).
+	 * Run one step that runs at once. An exception counts as a failure; the errors of the database are kept out of the page
+	 * (the step reports them itself).
 	 *
 	 * @param string $method Name of the method of the step.
 	 * @return string Empty when the step succeeded, otherwise what went wrong.
@@ -1075,6 +1083,84 @@ class Yespo_Migration
 		}
 
 		return '';
+	}
+
+	/**
+	 * Step '1.4.0.4': the contact deletes and erasures that wait in yespo_contact_log (status 0) move to the table of the
+	 * pending deletes, one row per user and type with the time of the first of them, and leave the log. Both statements run in
+	 * one transaction and take the rows that were there when it began. A row that is pending already stays as it is, so a
+	 * repeated step (a failure, a table without transactions) records nothing twice. A site without the log table has nothing
+	 * to move.
+	 *
+	 * @return string Empty on success.
+	 */
+	private static function step_move_contact_deletes() {
+		global $wpdb;
+
+		$log   = $wpdb->prefix . 'yespo_contact_log';
+		$table = $wpdb->prefix . Yespo_Pending_Deletes::TABLE;
+
+		if ( ! self::table_exists( $log ) ) {
+			return '';
+		}
+
+		if ( ! self::table_exists( $table ) ) {
+			\Yespo\Backend\ActDeact::create_pending_deletes_table( $wpdb );
+
+			$error = $wpdb->last_error;
+
+			if ( ! self::table_exists( $table ) ) {
+				return 'the table yespo_pending_deletes could not be created' . ( '' !== $error ? ': ' . $error : '' );
+			}
+		}
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		if ( false === $wpdb->query( 'START TRANSACTION' ) ) {
+			return 'no transaction could be started: ' . $wpdb->last_error;
+		}
+
+		$committed = false;
+
+		try {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$last = $wpdb->get_var( $wpdb->prepare( "SELECT MAX(id) FROM %i WHERE action IN ('delete', 'erase') AND yespo = 0", $log ) );
+
+			if ( '' !== $wpdb->last_error ) {
+				return 'the table yespo_contact_log could not be read: ' . $wpdb->last_error;
+			}
+
+			if ( null !== $last ) {
+				$now = gmdate( 'Y-m-d H:i:s' );
+
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+				$moved = $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO %i (type, external_id, code, rev, created_at, updated_at) SELECT CASE action WHEN 'erase' THEN %s ELSE %s END, user_id, 0, 1, MIN(log_date), %s FROM %i WHERE action IN ('delete', 'erase') AND yespo = 0 AND id <= %d GROUP BY action, user_id", $table, Yespo_Pending_Deletes::TYPE_CONTACT_ERASE, Yespo_Pending_Deletes::TYPE_CONTACT_DELETE, $now, $log, (int) $last ) );
+
+				if ( false === $moved ) {
+					return 'the pending contact deletes could not be copied to yespo_pending_deletes: ' . $wpdb->last_error;
+				}
+
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+				$removed = $wpdb->query( $wpdb->prepare( "DELETE FROM %i WHERE action IN ('delete', 'erase') AND yespo = 0 AND id <= %d", $log, (int) $last ) );
+
+				if ( false === $removed ) {
+					return 'the copied contact deletes could not be removed from yespo_contact_log: ' . $wpdb->last_error;
+				}
+			}
+
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			if ( false === $wpdb->query( 'COMMIT' ) ) {
+				return 'the move of the contact deletes could not be committed: ' . $wpdb->last_error;
+			}
+
+			$committed = true;
+
+			return '';
+		} finally {
+			if ( ! $committed ) {
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+				$wpdb->query( 'ROLLBACK' );
+			}
+		}
 	}
 
 	/**

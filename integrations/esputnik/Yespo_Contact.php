@@ -9,7 +9,6 @@ class Yespo_Contact
 	const REMOTE_CONTACT_ESPUTNIK_URL = "https://yespo.io/api/v1/contact";
 	const REMOTE_CONTACTS_ESPUTNIK_URL = "https://yespo.io/api/v1/contacts";
 	const CUSTOM_REQUEST = "POST";
-	const CUSTOM_REQUEST_DELETE = "DELETE";
 	const CUSTOM_REQUEST_GET = "GET";
 	// Result of export_bulk_users() when Yespo did not take the batch for a temporary reason (the account waits).
 	const RESULT_TEMPORARY = 'temporary';
@@ -22,15 +21,6 @@ class Yespo_Contact
 	const RESULT_DATA = 'data';
 	// Result of export_bulk_users() when nothing was sent (the site cannot send, no contacts to send).
 	const RESULT_REFUSED = 'refused';
-	// Actions of the pending deletes in yespo_contact_log: DELETE erase=false (restorable) and DELETE erase=true (GDPR erasure).
-	const DELETE_ACTION = 'delete';
-	const ERASE_ACTION = 'erase';
-	// Pending deletes (yespo = 0) sent by one run of the export cron.
-	const PENDING_DELETE_BATCH = 100;
-	// Seconds kept free before the time limit of the cron run, besides the timeout of one request.
-	const PENDING_DELETE_MARGIN = 5;
-	// Days a row with a final answer stays in yespo_contact_log.
-	const FINAL_DELETE_DAYS = 30;
 	private $wpdb;
 	private $blog_id;
 
@@ -369,121 +359,6 @@ class Yespo_Contact
 	}
 
 	/**
-	 * Record a delete that is sent later by the export cron of the target site: a row of the target's yespo_contact_log with
-	 * the status 0 (pending). Written by SQL with the target's table prefix, so the target site is not switched, and also when
-	 * the target cannot send now (it is idle, deactivated or archived): the row waits for the site. A target without an API
-	 * key gets nothing (it has no contact to delete).
-	 *
-	 * @param int    $user_id User id (the externalCustomerId of the contact).
-	 * @param int    $blog_id Target blog id, the site of the account the contact is deleted from.
-	 * @param string $action  DELETE_ACTION (erase=false) or ERASE_ACTION (erase=true).
-	 * @return bool The row was written.
-	 */
-	public static function add_pending_delete($user_id, $blog_id, $action){
-		global $wpdb;
-
-		$user_id = absint($user_id);
-		$blog_id = absint($blog_id);
-
-		if (!$user_id || !$blog_id || !in_array($action, [self::DELETE_ACTION, self::ERASE_ACTION], true)) return false;
-
-		if (!Yespo_Site_State::has_key($blog_id)) return false;
-
-		$prefix = $wpdb->get_blog_prefix($blog_id);
-		$log_table = $prefix . 'yespo_contact_log';
-
-		if (!self::table_exists($log_table)) {
-			Yespo_Site_State::log_not_sent('pending delete', 'the log table of the site does not exist', 'site ' . $blog_id);
-			return false;
-		}
-
-		// A failure is logged below with its reason; the database error itself stays out of the PHP log.
-		$suppress = $wpdb->suppress_errors(true);
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		$written = $wpdb->query(
-			$wpdb->prepare(
-				"INSERT INTO %i (user_id, action, yespo, log_date) VALUES (%s, %s, %d, %s)",
-				$log_table,
-				(string) $user_id,
-				$action,
-				0,
-				gmdate('Y-m-d H:i:s')
-			)
-		);
-		$wpdb->suppress_errors($suppress);
-
-		if (!$written) {
-			// A full id column or a broken table: the delete is lost, so the local log tells which one.
-			(new \Yespo\Integrations\Webtracking\Yespo_Logger())->write_to_file(
-				'LOG INSERT FAILED',
-				['table' => $log_table, 'blog' => $blog_id],
-				'the ' . $action . ' of user ' . $user_id . ' could not be recorded: ' . $wpdb->last_error
-			);
-			return false;
-		}
-
-		return true;
-	}
-
-	/**
-	 * Send the pending deletes of the current site (called by its export cron, when the site can send): the oldest first, at
-	 * most PENDING_DELETE_BATCH rows a run, and no request starts when less than the request timeout plus
-	 * PENDING_DELETE_MARGIN seconds are left before the time limit of the cron run. The user does not have to exist. Temporary
-	 * errors follow the rules of the retry jobs: while the account waits nothing is sent, and a failure of the request (no
-	 * response, 429, 5xx) sets or lengthens the pause, stops the run and leaves the row pending. A 401 makes the site idle:
-	 * the run stops and the row stays pending until a key works. Any other answer (400 for an unknown id, 404...) is final:
-	 * its code is the new status of the row. A pending row has no attempt limit and no expiry.
-	 *
-	 * @param float $limit_ends Time (microtime) the time limit of the cron run ends at: the moment of its set_time_limit() plus
-	 *                          the limit.
-	 * @return void
-	 */
-	public function send_pending_deletes($limit_ends){
-		if (!Yespo_Site_State::is_built_on_current_site($this->blog_id, 'pending deletes')) return;
-
-		$this->remove_old_final_deletes();
-
-		$queue = new Yespo_Send_Queue();
-
-		foreach ($this->get_pending_deletes() as $row) {
-			if ($queue->is_waiting() || microtime(true) + Yespo_Send_Queue::REQUEST_TIMEOUT + self::PENDING_DELETE_MARGIN >= $limit_ends) return;
-
-			$erase = (self::ERASE_ACTION === $row->action) ? 'true' : 'false';
-			$url = self::REMOTE_CONTACT_ESPUTNIK_URL . '?externalCustomerId=' . rawurlencode($row->user_id) . '&erase=' . $erase;
-
-			// The process may have run for a while: nothing is sent once the plugin is deactivated here or the account taken over.
-			if (Yespo_Site_State::has_stopped_sending()) return;
-
-			$result = $this->request_result($url, self::CUSTOM_REQUEST_DELETE, '', '', 1000000, Yespo_Send_Queue::REQUEST_TIMEOUT, true);
-			$status = Yespo_Send_Queue::classify($result);
-
-			if ($status === Yespo_Send_Queue::TEMPORARY || $status === Yespo_Send_Queue::UNAUTHORIZED) return;
-
-			$this->finish_pending_delete((int) $row->id, (int) $result['code']);
-		}
-	}
-
-	/**
-	 * The site starts again with a new account: the deletes that waited for the old one are dropped.
-	 *
-	 * @return void
-	 */
-	public static function drop_pending_deletes(){
-		global $wpdb;
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		$wpdb->query(
-			$wpdb->prepare(
-				"DELETE FROM %i WHERE action IN (%s, %s) AND yespo = %d",
-				$wpdb->prefix . 'yespo_contact_log',
-				self::DELETE_ACTION,
-				self::ERASE_ACTION,
-				0
-			)
-		);
-	}
-
-	/**
 	 * Send the contact of a registered customer before the first order of the customer on this site (POST /v1/contact). A
 	 * success marks the contact. Nothing is sent for a customer that is already marked, that no longer exists or that has no
 	 * valid e-mail: the order does not wait for such a contact.
@@ -505,76 +380,5 @@ class Yespo_Contact
 		$outcome = $this->send_update(Yespo_Contact_Mapping::woo_to_yes($user), $user_id, $from_job);
 
 		return $outcome['status'];
-	}
-
-	/**
-	 * @return array Rows (id, user_id, action) of the pending deletes of the current site, the oldest first.
-	 */
-	private function get_pending_deletes(){
-		// phpcs:disable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared -- prepared with %i placeholders, the sniff does not follow $this->wpdb
-		$rows = $this->wpdb->get_results(
-			$this->wpdb->prepare(
-				"SELECT id, user_id, action FROM %i WHERE action IN (%s, %s) AND yespo = %d ORDER BY id ASC LIMIT %d",
-				$this->wpdb->prefix . 'yespo_contact_log',
-				self::DELETE_ACTION,
-				self::ERASE_ACTION,
-				0,
-				self::PENDING_DELETE_BATCH
-			)
-		);
-		// phpcs:enable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared
-
-		return is_array($rows) ? $rows : [];
-	}
-
-	/**
-	 * A final answer: the code becomes the status of the row and the answer time its date (the row stays FINAL_DELETE_DAYS days).
-	 *
-	 * @param int $id   Row id.
-	 * @param int $code HTTP status of the answer.
-	 * @return void
-	 */
-	private function finish_pending_delete($id, $code){
-		// phpcs:disable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared -- prepared with %i placeholders, the sniff does not follow $this->wpdb
-		$this->wpdb->query(
-			$this->wpdb->prepare(
-				"UPDATE %i SET yespo = %d, log_date = %s WHERE id = %d AND yespo = %d",
-				$this->wpdb->prefix . 'yespo_contact_log',
-				$code,
-				gmdate('Y-m-d H:i:s'),
-				$id,
-				0
-			)
-		);
-		// phpcs:enable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared
-	}
-
-	/**
-	 * @return void
-	 */
-	private function remove_old_final_deletes(){
-		// phpcs:disable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared -- prepared with %i placeholders, the sniff does not follow $this->wpdb
-		$this->wpdb->query(
-			$this->wpdb->prepare(
-				"DELETE FROM %i WHERE action IN (%s, %s) AND yespo <> %d AND log_date < %s",
-				$this->wpdb->prefix . 'yespo_contact_log',
-				self::DELETE_ACTION,
-				self::ERASE_ACTION,
-				0,
-				gmdate('Y-m-d H:i:s', time() - self::FINAL_DELETE_DAYS * DAY_IN_SECONDS)
-			)
-		);
-		// phpcs:enable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared
-	}
-
-	/**
-	 * @param string $table Table name with the prefix.
-	 * @return bool
-	 */
-	private static function table_exists($table){
-		global $wpdb;
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		return $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($table))) === $table;
 	}
 }

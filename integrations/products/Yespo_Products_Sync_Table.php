@@ -317,6 +317,29 @@ class Yespo_Products_Sync_Table
 	}
 
 	/**
+	 * Rows of the variations of several products.
+	 *
+	 * @param int[] $parent_ids Ids of parent products.
+	 * @return array<int, int> Variation id => parent id.
+	 */
+	public static function get_parent_ids( array $parent_ids ) {
+		global $wpdb;
+
+		$parents = array();
+
+		foreach ( array_chunk( self::sanitize_ids( $parent_ids ), self::CHUNK_SIZE ) as $chunk ) {
+			$in = self::int_placeholders( count( $chunk ) );
+
+			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- the IN list holds %d placeholders only
+			foreach ( self::read( $wpdb->prepare( "SELECT product_id, parent_id FROM %i WHERE parent_id IN ({$in})", array_merge( array( self::get_table_name() ), $chunk ) ) ) as $row ) {
+				$parents[ (int) $row['product_id'] ] = (int) $row['parent_id'];
+			}
+		}
+
+		return $parents;
+	}
+
+	/**
 	 * Check the fields of a write and bring them to what the table stores.
 	 *
 	 * @param array $fields Fields as the caller gave them.

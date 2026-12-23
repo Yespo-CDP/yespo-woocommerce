@@ -272,14 +272,15 @@ class ActDeact extends Base {
 	 * Create the table of the deletions that wait to be sent to Yespo (dbDelta format: no IF NOT EXISTS, so that dbDelta
 	 * reads the table name and compares an existing table).
 	 *
-	 * @param \wpdb $wpdb Database object; the table gets the prefix of the current site.
+	 * @param \wpdb       $wpdb   Database object.
+	 * @param string|null $prefix Table prefix of another site of the network; null for the current site.
 	 * @return void
 	 */
-	public static function create_pending_deletes_table($wpdb){
+	public static function create_pending_deletes_table($wpdb, $prefix = null){
 
 		require_once(ABSPATH . 'wp-admin/includes/upgrade.php');
 
-		$table_name = $wpdb->prefix . 'yespo_pending_deletes';
+		$table_name = ( null === $prefix ? $wpdb->prefix : $prefix ) . 'yespo_pending_deletes';
 		$sql = "CREATE TABLE $table_name (
 			type varchar(20) NOT NULL,
 			external_id varchar(64) NOT NULL,

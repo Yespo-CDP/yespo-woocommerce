@@ -285,6 +285,28 @@ class Yespo_Logging_Remote
 		return self::send_curl_request(self::generate_json($message, $log_level, $data, $errorMessage));
 	}
 
+	/**
+	 * A failed delete or erasure of a contact in Yespo (a temporary error or a final answer), as the Shopify integration names
+	 * it. Added in the sender of the pending deletes.
+	 *
+	 * @param string $external_id   User id (externalCustomerId).
+	 * @param bool   $erase         A GDPR erasure.
+	 * @param string $response_body Response body, empty without a response.
+	 * @param int    $code          HTTP status, 0 without a response.
+	 * @param string $error         Error message of a request that got no response.
+	 * @return mixed
+	 */
+	public static function delete_contact_error($external_id, $erase, $response_body, $code, $error = '')
+	{
+		$message = "CUSTOM_LOG_DELETE_YESPO_CONTACTS_ERROR";
+		$log_level = "ERROR";
+		$data = self::get_data(['externalCustomerId' => (string) $external_id, 'erase' => (bool) $erase], $response_body, (int) $code);
+		$reason = (int) $code > 0 ? (string) (int) $code : 'no response' . ('' !== $error ? ': ' . $error : '');
+		$errorMessage = 'Error deleting contact ' . $external_id . ': ' . $reason;
+
+		return self::send_curl_request(self::generate_json($message, $log_level, $data, $errorMessage));
+	}
+
 	public static function web_tracking_sync_error($errorMessage)
 	{
 		$message = "WEB_TRACKING_FAILED";

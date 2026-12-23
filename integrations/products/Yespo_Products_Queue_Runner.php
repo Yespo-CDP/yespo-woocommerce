@@ -14,9 +14,15 @@ use Yespo\Integrations\Webtracking\Yespo_Logger;
  *
  * What happens with an id is decided from the product as it is now:
  * - it belongs to the catalog (Yespo_Product_Eligibility): it is sent, unless Yespo already accepted the same data;
- * - it does not, it was sent before (it has a row in the table of the sync) and it still exists: it is set out of stock;
- * - it does not exist any more and was sent before: its deletion is recorded in the pending deletes, which send it;
+ * - it does not, it was sent before (it has a row in the table of the sync) and it still exists: the action of the reason
+ *   (Yespo_Product_Eligibility::get_unavailable_action()): it is set out of stock, deleted, or nothing is told to Yespo;
+ * - it does not exist any more and was sent before, or its action is to delete it: its deletion is recorded in the pending
+ *   deletes, which send it;
  * - anything else: nothing.
+ *
+ * The variations that were sent for a product and are not its variations any more (a change of its type) are queued when
+ * the product is taken. A pending deletion of a product that is wanted again is dropped. The sender of the pending deletes
+ * holds the lock of the run while it sends products (hold()), so a deletion and a send of a product never cross.
  *
  * One run works at a time on a site (a lock option). It takes the products in portions of the batch size and stops by its
  * time budget; while products remain, or a pass is in progress, it queues the next action. It waits for the limit of requests per minute and for the send
@@ -177,7 +183,8 @@ class Yespo_Products_Queue_Runner
 	 * @param Yespo_Product_Mapper $mapper     Mapper of the portion.
 	 * @param int                  $product_id Id of the product or variation.
 	 * @param array|null           $row        Its row of the table of the sync.
-	 * @return array|null As Yespo_Product_Mapper::map(); null when there is nothing to send.
+	 * @return array|string|null As Yespo_Product_Mapper::map(); the action of Yespo_Product_Eligibility when the product is to
+	 *                           be deleted or kept as it was sent; null when there is nothing to do.
 	 */
 	private static function map( Yespo_Product_Mapper $mapper, $product_id, $row ) {
 		$product = wc_get_product( $product_id );
@@ -188,12 +195,20 @@ class Yespo_Products_Queue_Runner
 			return null;
 		}
 
-		if ( Yespo_Product_Eligibility::ELIGIBLE === Yespo_Product_Eligibility::check( $product ) ) {
+		$reason = Yespo_Product_Eligibility::check( $product );
+
+		if ( Yespo_Product_Eligibility::ELIGIBLE === $reason ) {
 			return $mapper->map( $product, $row );
 		}
 
 		if ( ! $row ) {
 			return null;
+		}
+
+		$action = Yespo_Product_Eligibility::get_unavailable_action( $reason, $product );
+
+		if ( Yespo_Product_Eligibility::ACTION_OUT_OF_STOCK !== $action ) {
+			return $action;
 		}
 
 		return $mapper->map_out_of_stock( $product_id, $product instanceof \WC_Product_Variation ? $product->get_parent_id() : 0 );
@@ -393,6 +408,26 @@ class Yespo_Products_Queue_Runner
 	public static function discard() {
 		Yespo_Products_Queue::clear();
 		delete_option( self::STATE_OPTION );
+	}
+
+	/**
+	 * Keep the runs of the current site from sending while the caller sends something that must not cross a product send.
+	 *
+	 * @return string The lock to give back to resume(), empty when a run is at work.
+	 */
+	public static function hold() {
+		return self::take_lock();
+	}
+
+	/**
+	 * Give the lock of hold() back. A run that found it taken has queued nothing, so the action is looked after here.
+	 *
+	 * @param string $lock The value hold() returned.
+	 * @return void
+	 */
+	public static function resume( $lock ) {
+		self::release_lock( $lock );
+		Yespo_Products_Queue::watch();
 	}
 
 	/**
@@ -604,7 +639,7 @@ class Yespo_Products_Queue_Runner
 
 	/**
 	 * Decide what each id needs from the product as it is now, and do what needs no request: a skip of an unchanged product,
-	 * the result of a product that cannot be read, the pending deletion of one that is gone.
+	 * the result of a product that cannot be read, the pending deletion of one that is gone or is to be deleted.
 	 *
 	 * "retries" of a rejected row count the nightly re-sends. The nightly pass leaves a row that reached the limit alone and
 	 * adds one when it sends a rejected row again. A changed product (the queue) and the visible pass, which the
@@ -627,7 +662,11 @@ class Yespo_Products_Queue_Runner
 
 		Yespo_Product_Mapper::prime_caches( $existing );
 
+		self::queue_left_variations( $ids );
+
 		$rows      = Yespo_Products_Sync_Table::get_many( $ids );
+		$awaiting  = array_flip( Yespo_Pending_Deletes::get_waiting( Yespo_Pending_Deletes::TYPE_PRODUCT, $ids ) );
+		$wanted    = array();
 		$existing  = array_flip( $existing );
 		$mapper    = new Yespo_Product_Mapper();
 		$items     = array();
@@ -650,12 +689,10 @@ class Yespo_Products_Queue_Runner
 				continue;
 			}
 
-			// Rejected as often as the nightly pass tries: it waits for a change of the product.
-			if ( $night && $failed && $row['retries'] >= Yespo_Products_Night_Pass::MAX_RETRIES ) {
-				$unchanged[] = $id;
-				$done[]      = $id;
-
-				continue;
+			// A deletion that waits may have reached Yespo already (a request without an answer): the data is not skipped as
+			// unchanged.
+			if ( $row && isset( $awaiting[ $id ] ) ) {
+				$row['payload_hash'] = null;
 			}
 
 			// One product that cannot be read must not hold back the others.
@@ -670,8 +707,24 @@ class Yespo_Products_Queue_Runner
 				continue;
 			}
 
+			if ( Yespo_Product_Eligibility::ACTION_DELETE === $mapped ) {
+				$gone[] = $id;
+
+				continue;
+			}
+
+			// Yespo is to have it: a deletion that waits for it must not be sent any more.
+			if ( null !== $mapped && isset( $awaiting[ $id ] ) ) {
+				$wanted[] = $id;
+			}
+
 			if ( null === $mapped ) {
 				$done[] = $id;
+			} elseif ( Yespo_Product_Eligibility::ACTION_KEEP === $mapped || ( $night && $failed && $row['retries'] >= Yespo_Products_Night_Pass::MAX_RETRIES ) ) {
+				// Nothing to send: the product is left as it was sent, or it was rejected as often as the nightly pass tries and
+				// waits for a change. The pass has seen it.
+				$unchanged[] = $id;
+				$done[]      = $id;
 			} elseif ( false === wp_json_encode( $mapped['payload'] ) ) {
 				// A value a request cannot carry (NAN or INF from a filter) would have the whole request refused.
 				self::log( 'PRODUCT NOT SENT', 'product ' . $id . ': its data cannot be encoded as JSON' );
@@ -697,6 +750,12 @@ class Yespo_Products_Queue_Runner
 
 		if ( ! Yespo_Product_Sync_State::is_current( $state['run_id'], $state['org_id'] ) ) {
 			return false;
+		}
+
+		// The hash goes first: the product has to be sent again also when this run does not get to it.
+		if ( ! empty( $wanted ) ) {
+			Yespo_Products_Sync_Table::update_many( $wanted, array( 'payload_hash' => null ) );
+			Yespo_Pending_Deletes::cancel( Yespo_Pending_Deletes::TYPE_PRODUCT, $wanted );
 		}
 
 		$run = self::get_run_fields( $state );
@@ -734,6 +793,49 @@ class Yespo_Products_Queue_Runner
 			'items' => $items,
 			'done'  => $done,
 		);
+	}
+
+	/**
+	 * Queue the variations that were sent for the products among the ids and are not their variations any more, so that each
+	 * is decided as any other id: the type of the product changed, or the variation was removed without a hook. Those that
+	 * are in the portion are decided already.
+	 *
+	 * @param int[] $ids Ids of a portion.
+	 * @return void
+	 */
+	private static function queue_left_variations( array $ids ) {
+		$parents = Yespo_Products_Sync_Table::get_parent_ids( $ids );
+
+		if ( empty( $parents ) ) {
+			return;
+		}
+
+		$current  = array_flip( Yespo_Product_Hooks::get_variation_ids( array_values( array_unique( $parents ) ) ) );
+		$variable = array();
+		$left     = array();
+
+		foreach ( $parents as $id => $parent_id ) {
+			if ( ! isset( $variable[ $parent_id ] ) ) {
+				// A product that cannot be read must not hold back the others.
+				try {
+					$variable[ $parent_id ] = Yespo_Product_Eligibility::has_variations( $parent_id );
+				} catch ( \Throwable $e ) {
+					self::log( 'PRODUCT NOT SENT', 'product ' . $parent_id . ': ' . $e->getMessage() );
+
+					$variable[ $parent_id ] = true;
+				}
+			}
+
+			if ( ! $variable[ $parent_id ] || ! isset( $current[ $id ] ) ) {
+				$left[] = $id;
+			}
+		}
+
+		$left = array_diff( $left, $ids );
+
+		if ( ! empty( $left ) ) {
+			Yespo_Products_Queue::add( $left );
+		}
 	}
 
 	/**

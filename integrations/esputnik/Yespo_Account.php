@@ -102,7 +102,6 @@ class Yespo_Account
 	public static function reset_run_state() {
 		self::close_run_rows();
 		Yespo_Export_Run::reset();
-		Yespo_Contact::drop_pending_deletes();
 		Yespo_Pending_Deletes::reset();
 		Yespo_Export_Orders::reset_window_cursor();
 		Yespo_Send_Queue::clear_pause();

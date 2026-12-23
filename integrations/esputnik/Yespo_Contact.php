@@ -451,6 +451,9 @@ class Yespo_Contact
 			$erase = (self::ERASE_ACTION === $row->action) ? 'true' : 'false';
 			$url = self::REMOTE_CONTACT_ESPUTNIK_URL . '?externalCustomerId=' . rawurlencode($row->user_id) . '&erase=' . $erase;
 
+			// The process may have run for a while: nothing is sent once the plugin is deactivated here or the account taken over.
+			if (Yespo_Site_State::has_stopped_sending()) return;
+
 			$result = $this->request_result($url, self::CUSTOM_REQUEST_DELETE, '', '', 1000000, Yespo_Send_Queue::REQUEST_TIMEOUT, true);
 			$status = Yespo_Send_Queue::classify($result);
 

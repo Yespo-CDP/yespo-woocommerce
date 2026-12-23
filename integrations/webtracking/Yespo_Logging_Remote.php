@@ -421,6 +421,26 @@ class Yespo_Logging_Remote
 		self::$time_limit = null === $seconds ? null : (float) $seconds;
 	}
 
+	//added in enable() of Yespo_Products_Pass class
+	public static function product_sync_enabled()
+	{
+		return self::send_curl_request(self::generate_json("PRODUCT_SYNC_ENABLED", "INFO", self::get_data()));
+	}
+
+	//added in disable() of Yespo_Products_Pass class
+	public static function product_sync_disabled()
+	{
+		return self::send_curl_request(self::generate_json("PRODUCT_SYNC_DISABLED", "INFO", self::get_data()));
+	}
+
+	//added in fail() of Yespo_Products_Pass class
+	public static function product_sync_failed($errorMessage, $responseBody, $statusCode)
+	{
+		$data = self::get_data(null, $responseBody, $statusCode);
+
+		return self::send_curl_request(self::generate_json("PRODUCT_SYNC_FAILED", "ERROR", $data, 'Error ' . $errorMessage));
+	}
+
 	/***
 	 * Private methods
 	 ***/

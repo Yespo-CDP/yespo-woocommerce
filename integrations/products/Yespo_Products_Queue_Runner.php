@@ -8,16 +8,18 @@ use Yespo\Integrations\Esputnik\Yespo_Site_State;
 use Yespo\Integrations\Webtracking\Yespo_Logger;
 
 /**
- * The Action Scheduler action of the product sync: sends the products of the queue (Yespo_Products_Queue) of the current site.
+ * The Action Scheduler action of the product sync: sends the products of the queue (Yespo_Products_Queue) of the current
+ * site and those of a pass over the catalog (Yespo_Products_Pass, or the nightly Yespo_Products_Night_Pass), a portion of
+ * each by turns, so neither holds the other back.
  *
- * What happens with a queued id is decided from the product as it is now:
+ * What happens with an id is decided from the product as it is now:
  * - it belongs to the catalog (Yespo_Product_Eligibility): it is sent, unless Yespo already accepted the same data;
  * - it does not, it was sent before (it has a row in the table of the sync) and it still exists: it is set out of stock;
  * - it does not exist any more and was sent before: its deletion is recorded in the pending deletes, which send it;
  * - anything else: nothing.
  *
  * One run works at a time on a site (a lock option). It takes the products in portions of the batch size and stops by its
- * time budget; while products remain it queues the next action. It waits for the limit of requests per minute and for the send
+ * time budget; while products remain, or a pass is in progress, it queues the next action. It waits for the limit of requests per minute and for the send
  * pause of the account: a temporary error keeps the products and they are sent after the pause, however often it happens.
  * A site that is idle (also after a 401) sends nothing and queues nothing, the rows stay. While the product sync is off the
  * queue is emptied.
@@ -79,13 +81,13 @@ class Yespo_Products_Queue_Runner
 		}
 
 		// Looked at after the release: rows queued meanwhile may have had their action turned away by the lock.
-		if ( null !== $delay && Yespo_Products_Queue::has_rows() ) {
+		if ( null !== $delay && ( Yespo_Products_Queue::has_rows() || Yespo_Products_Pass::is_running() || Yespo_Products_Night_Pass::is_running() ) && ! Yespo_Site_State::has_stopped_sending() ) {
 			Yespo_Products_Queue::schedule( $delay );
 		}
 	}
 
 	/**
-	 * Send portions of the queue until it is empty, something makes the run wait or the time is used up.
+	 * Send portions until there is nothing left, something makes the run wait or the time is used up.
 	 *
 	 * @param float $deadline Time (microtime) the run should be over at.
 	 * @return int|null Seconds until the next run is due if rows remain; null when no run is to be queued.
@@ -104,7 +106,7 @@ class Yespo_Products_Queue_Runner
 				return $wait;
 			}
 
-			$outcome = self::process_portion( $queue, $deadline );
+			$outcome = self::process_next( $queue, $deadline );
 
 			if ( false !== $outcome ) {
 				return $outcome;
@@ -117,7 +119,7 @@ class Yespo_Products_Queue_Runner
 			// The sync may have been turned off, and the site may have become idle, while the portion was sent.
 			self::flush_cache();
 
-			if ( ! Yespo_Product_Sync_State::is_enabled() ) {
+			if ( ! Yespo_Product_Sync_State::get_fresh()['enabled'] ) {
 				self::discard();
 
 				return null;
@@ -132,115 +134,41 @@ class Yespo_Products_Queue_Runner
 	/**
 	 * Take one portion of the queue, decide what each id needs and send what has to be sent.
 	 *
-	 * @param Yespo_Send_Queue $queue    Send queue of the site (the pause of the account).
+	 * @param Yespo_Send_Queue $queue    Send queue of the site.
+	 * @param array            $state    State of the sync.
 	 * @param float            $deadline Time (microtime) the run should be over at.
-	 * @return int|false|null False when the next portion may follow; otherwise as process().
+	 * @return int|false|null As process_next().
 	 */
-	private static function process_portion( Yespo_Send_Queue $queue, $deadline ) {
-		// Nothing of the previous portion, and no older copy of a product, stays in memory.
-		self::flush_cache();
-
-		$state    = Yespo_Product_Sync_State::get();
+	private static function process_queue_portion( Yespo_Send_Queue $queue, array $state, $deadline ) {
 		$progress = self::read_progress();
-		$default  = Yespo_Products_Batcher::get_default_size();
-		$size     = $progress['size'] > 0 ? min( $progress['size'], $default ) : $default;
+		$size     = self::get_portion_size( $progress['size'] );
 		$queued   = Yespo_Products_Queue::get_next( $size );
 
 		if ( empty( $queued ) ) {
 			return 0;
 		}
 
-		$ids      = array_keys( $queued );
-		$existing = self::get_existing( $ids );
+		$portion = self::prepare( array_keys( $queued ), $state );
 
-		// Without a reliable answer every product would look deleted.
-		if ( null === $existing ) {
+		if ( null === $portion ) {
 			return self::ERROR_DELAY;
 		}
 
-		Yespo_Product_Mapper::prime_caches( $existing );
-
-		$rows      = Yespo_Products_Sync_Table::get_many( $ids );
-		$existing  = array_flip( $existing );
-		$mapper    = new Yespo_Product_Mapper();
-		$items     = array();
-		$done      = array();
-		$gone      = array();
-		$unchanged = array();
-		$broken    = array();
-
-		foreach ( $ids as $id ) {
-			$row = isset( $rows[ $id ] ) ? $rows[ $id ] : null;
-
-			if ( ! isset( $existing[ $id ] ) ) {
-				if ( $row ) {
-					$gone[] = $id;
-				} else {
-					$done[ $id ] = $queued[ $id ];
-				}
-
-				continue;
-			}
-
-			// One product that cannot be read must not hold back the queue.
-			try {
-				$mapped = self::map( $mapper, $id, $row );
-			} catch ( \Throwable $e ) {
-				self::log( 'PRODUCT NOT SENT', 'product ' . $id . ': ' . $e->getMessage() );
-
-				$broken[]    = $id;
-				$done[ $id ] = $queued[ $id ];
-
-				continue;
-			}
-
-			if ( null === $mapped ) {
-				$done[ $id ] = $queued[ $id ];
-			} elseif ( $row && Yespo_Products_Sync_Table::STATUS_ACCEPTED === $row['status'] && $row['payload_hash'] === $mapped['payload_hash'] ) {
-				$unchanged[] = $id;
-				$done[ $id ] = $queued[ $id ];
-			} else {
-				$items[ $id ] = $mapped;
-			}
-		}
-
 		// The account or the run changed while the products were read: nothing of this portion counts.
-		if ( ! Yespo_Product_Sync_State::is_current( $state['run_id'], $state['org_id'] ) ) {
+		if ( false === $portion ) {
 			return 0;
 		}
 
-		// Rows seen by a full pass in progress are counted for it.
-		$run = Yespo_Product_Sync_State::RUN_IN_PROGRESS === $state['run'] ? array( 'run_id' => $state['run_id'] ) : array();
-
-		if ( ! empty( $unchanged ) && ! empty( $run ) ) {
-			Yespo_Products_Sync_Table::update_many( $unchanged, $run );
-		}
-
-		foreach ( $broken as $id ) {
-			Yespo_Products_Sync_Table::upsert( $id, isset( $rows[ $id ] ) ? $rows[ $id ]['parent_id'] : 0, array( 'status' => Yespo_Products_Sync_Table::STATUS_FAILED ) + $run );
-		}
-
-		$recorded = false;
-
-		foreach ( $gone as $id ) {
-			if ( Yespo_Pending_Deletes::add( Yespo_Pending_Deletes::TYPE_PRODUCT, (string) $id ) ) {
-				$done[ $id ] = $queued[ $id ];
-				$recorded    = true;
-			}
-		}
-
-		if ( $recorded ) {
-			Yespo_Pending_Deletes::schedule_send( false );
-		}
+		$done = array_intersect_key( $queued, array_flip( $portion['done'] ) );
 
 		Yespo_Products_Queue::remove( $done );
 
-		if ( empty( $items ) ) {
+		if ( empty( $portion['items'] ) ) {
 			// Nothing left the queue: a deletion could not be recorded.
 			return empty( $done ) ? self::ERROR_DELAY : false;
 		}
 
-		return self::send( $queue, $items, $queued, $size, $state, $deadline );
+		return self::send( $queue, $portion['items'], $size, $state, $deadline, $queued );
 	}
 
 	/**
@@ -272,35 +200,65 @@ class Yespo_Products_Queue_Runner
 	}
 
 	/**
-	 * Send the products of a portion, in as many requests as their size needs, and store the results.
+	 * Send the products of a portion, in as many requests as their size needs, and store the results. No further request is
+	 * started once the sync is off, or, for the pass, once the pass is not in progress.
 	 *
 	 * @param Yespo_Send_Queue $queue    Send queue of the site.
 	 * @param array            $items    Product id => result of the mapper.
-	 * @param array            $queued   Product id => revision of the queue row.
 	 * @param int              $size     Batch size of the portion.
 	 * @param array            $state    State of the sync the portion was built with.
 	 * @param float            $deadline Time (microtime) the run should be over at.
-	 * @return int|false|null As process_portion().
+	 * @param array|null       $queued   Product id => revision of the queue row; null for a portion of the pass.
+	 * @param array|null       $cursor   Cursor of the pass; null for a portion of the queue.
+	 * @return int|false|null As process_next().
 	 */
-	private static function send( Yespo_Send_Queue $queue, array $items, array $queued, $size, array $state, $deadline ) {
+	private static function send( Yespo_Send_Queue $queue, array $items, $size, array $state, $deadline, $queued, $cursor = null ) {
 		$language = Yespo_Product_Mapper::get_language_code();
-		$run      = Yespo_Product_Sync_State::RUN_IN_PROGRESS === $state['run'] ? array( 'run_id' => $state['run_id'] ) : array();
+		$run      = self::get_run_fields( $state );
+		$night    = null !== $cursor && self::is_night( $state );
 		$api      = new Yespo_Products_Api();
 
 		foreach ( Yespo_Products_Batcher::split( array_column( $items, 'payload' ), $size ) as $number => $batch ) {
-			// What does not fit the time stays in the queue.
+			// What does not fit the time stays for the next run.
 			if ( $number > 0 && microtime( true ) + Yespo_Products_Api::TIMEOUT >= $deadline ) {
+				return false;
+			}
+
+			// Another process may have turned the sync off or started anew while the products were read or sent.
+			if ( ! self::may_request( $state, $cursor ) ) {
 				return false;
 			}
 
 			$ids = array_map( 'intval', array_column( $batch, 'productId' ) );
 
 			// The row is there before the request: a product Yespo may hold is known even if this process dies.
+			// A rejected product that is sent again has its row and stays rejected until Yespo says otherwise.
 			foreach ( $ids as $id ) {
-				Yespo_Products_Sync_Table::upsert( $id, $items[ $id ]['parent_id'], array( 'status' => Yespo_Products_Sync_Table::STATUS_PENDING ) + $run );
+				if ( ! $items[ $id ]['was_failed'] ) {
+					Yespo_Products_Sync_Table::upsert( $id, $items[ $id ]['parent_id'], array( 'status' => Yespo_Products_Sync_Table::STATUS_PENDING ) );
+				}
 			}
 
-			$result = $api->send( $batch, $language );
+			// The last look before the request, after the rows are written: meanwhile the account may have been changed or taken
+			// over by another site, or the plugin deactivated.
+			$options = self::may_request( $state, $cursor ) && ! Yespo_Site_State::has_stopped_sending()
+				? Yespo_Product_Sync_State::get_account_options( $state['org_id'] )
+				: null;
+
+			if ( null === $options ) {
+				// The table was emptied for another account: what was written into it just now does not belong there.
+				if ( self::was_reset( $state ) ) {
+					Yespo_Products_Sync_Table::delete( $ids );
+
+					return false;
+				}
+
+				// Turned off or started anew: the next look sees it. Otherwise the run stops: the site no longer sends, or the key
+				// saved now is not known to be one of the account (no orgId yet; the minute cron comes back).
+				return self::may_request( $state, $cursor ) ? null : false;
+			}
+
+			$result = $api->send( $batch, $language, $options );
 
 			switch ( $result->status ) {
 				case Yespo_Products_Result::WAIT:
@@ -308,19 +266,19 @@ class Yespo_Products_Queue_Runner
 
 				case Yespo_Products_Result::REFUSED:
 				case Yespo_Products_Result::UNAUTHORIZED:
-					// The site is idle now; the rows wait until it can send.
+					// The site is idle now; what is not sent waits until it can send.
 					return null;
 			}
 
 			if ( $result->is_temporary() ) {
-				self::write_progress( $result, $size, count( $batch ) );
+				self::write_progress( $result, $size, count( $batch ), $state, $cursor );
 
 				return max( 1, $queue->get_pause_until() - time() );
 			}
 
 			// A request that is too large is sent again in halves; one product that is too large is a rejected product.
 			if ( $result->wants_smaller_batch() && count( $batch ) > 1 ) {
-				self::write_progress( $result, $size, count( $batch ) );
+				self::write_progress( $result, $size, count( $batch ), $state, $cursor );
 
 				return 0;
 			}
@@ -329,9 +287,34 @@ class Yespo_Products_Queue_Runner
 				return 0;
 			}
 
+			// The visible pass stops at a request rejected as a whole and keeps its products; changed products and those of the
+			// nightly pass are marked as rejected.
+			if ( null !== $cursor && ! $night && in_array( $result->status, array( Yespo_Products_Result::BAD_REQUEST, Yespo_Products_Result::FORBIDDEN ), true ) ) {
+				Yespo_Products_Pass::fail( $state, $result );
+
+				return false;
+			}
+
 			self::write_results( $result, $ids, $items, $run );
-			Yespo_Products_Queue::remove( array_intersect_key( $queued, array_flip( $ids ) ) );
-			delete_option( self::STATE_OPTION );
+
+			// A reset that came while the results were written.
+			if ( self::was_reset( $state ) ) {
+				Yespo_Products_Sync_Table::delete( $ids );
+
+				return false;
+			}
+
+			if ( null === $cursor ) {
+				Yespo_Products_Queue::remove( array_intersect_key( $queued, array_flip( $ids ) ) );
+				delete_option( self::STATE_OPTION );
+			} else {
+				// The ids of the pass are in ascending order: everything up to the last of the request is done.
+				$cursor['after']    = max( $ids );
+				$cursor['size']     = 0;
+				$cursor['failures'] = 0;
+
+				self::store_cursor( $state, $cursor );
+			}
 		}
 
 		return false;
@@ -366,6 +349,10 @@ class Yespo_Products_Queue_Runner
 			} else {
 				$fields     = array( 'status' => Yespo_Products_Sync_Table::STATUS_FAILED );
 				$rejected[] = $id . ( isset( $result->items[ $id ] ) ? ' ' . $result->items[ $id ]['code'] : '' );
+
+				if ( null !== $items[ $id ]['retries'] ) {
+					$fields['retries'] = $items[ $id ]['retries'];
+				}
 			}
 
 			Yespo_Products_Sync_Table::upsert( $id, $items[ $id ]['parent_id'], $fields + $run );
@@ -432,15 +419,18 @@ class Yespo_Products_Queue_Runner
 	}
 
 	/**
-	 * Keep the size of the next batch and the failures in a row after a request that keeps its products.
+	 * Keep the size of the next batch and the failures in a row after a request that keeps its products. The queue and the
+	 * pass keep their own: a success of one says nothing about the batch of the other.
 	 *
 	 * @param Yespo_Products_Result $result Result of the request.
 	 * @param int                   $size   Batch size of the portion.
 	 * @param int                   $sent   Number of products of the request.
+	 * @param array                 $state  State of the sync the portion was built with.
+	 * @param array|null            $cursor Cursor of the pass; null for a portion of the queue.
 	 * @return void
 	 */
-	private static function write_progress( Yespo_Products_Result $result, $size, $sent ) {
-		$failures = self::read_progress()['failures'];
+	private static function write_progress( Yespo_Products_Result $result, $size, $sent, array $state, $cursor ) {
+		$failures = null === $cursor ? self::read_progress()['failures'] : $cursor['failures'];
 
 		// 429 is not a failure of the batch.
 		if ( in_array( $result->status, array( Yespo_Products_Result::SERVER_ERROR, Yespo_Products_Result::NETWORK ), true ) ) {
@@ -450,14 +440,16 @@ class Yespo_Products_Queue_Runner
 		$next = Yespo_Products_Batcher::get_next_size( $result, $size, $sent, $failures );
 
 		// The count starts again when the size changes.
-		update_option(
-			self::STATE_OPTION,
-			array(
-				'size'     => $next,
-				'failures' => $next === $size ? $failures : 0,
-			),
-			false
+		$progress = array(
+			'size'     => $next,
+			'failures' => $next === $size ? $failures : 0,
 		);
+
+		if ( null === $cursor ) {
+			update_option( self::STATE_OPTION, $progress, false );
+		} else {
+			self::store_cursor( $state, $progress + $cursor );
+		}
 	}
 
 	/**
@@ -513,5 +505,326 @@ class Yespo_Products_Queue_Runner
 	 */
 	private static function log( $property, $detail ) {
 		( new Yespo_Logger() )->write_to_file( $property, array( 'blog' => (int) get_current_blog_id() ), $detail );
+	}
+
+	/**
+	 * Take one portion, from the unfinished pass over the catalog or from the queue, by turns while both have something.
+	 *
+	 * @param Yespo_Send_Queue $queue    Send queue of the site (the pause of the account).
+	 * @param float            $deadline Time (microtime) the run should be over at.
+	 * @return int|false|null False when the next portion may follow; otherwise as process().
+	 */
+	private static function process_next( Yespo_Send_Queue $queue, $deadline ) {
+		// Nothing of the previous portion, and no older copy of a product, stays in memory.
+		self::flush_cache();
+
+		$state  = Yespo_Product_Sync_State::get_fresh();
+		$cursor = self::get_pass_cursor( $state );
+
+		if ( null === $cursor ) {
+			return self::process_queue_portion( $queue, $state, $deadline );
+		}
+
+		$from_queue = $cursor['queue_turn'] && Yespo_Products_Queue::has_rows();
+
+		// Stored before the portion is worked on: a run that dies does not give the same side the next turn again.
+		$cursor['queue_turn'] = ! $from_queue;
+
+		self::store_cursor( $state, $cursor );
+
+		return $from_queue ? self::process_queue_portion( $queue, $state, $deadline ) : self::process_pass_portion( $queue, $state, $cursor, $deadline );
+	}
+
+	/**
+	 * Take the next ids of the pass, decide what each needs, send what has to be sent and move the cursor past what is done.
+	 *
+	 * @param Yespo_Send_Queue $queue    Send queue of the site.
+	 * @param array            $state    State of the sync.
+	 * @param array            $cursor   Cursor of the pass.
+	 * @param float            $deadline Time (microtime) the run should be over at.
+	 * @return int|false|null As process_next().
+	 */
+	private static function process_pass_portion( Yespo_Send_Queue $queue, array $state, array $cursor, $deadline ) {
+		$night = self::is_night( $state );
+		$size  = self::get_portion_size( $cursor['size'] );
+		$ids   = Yespo_Products_Pass::get_next_ids( $cursor, $night ? $state['night_run_id'] : $state['run_id'], $size );
+
+		if ( null === $ids ) {
+			return self::ERROR_DELAY;
+		}
+
+		if ( empty( $ids ) ) {
+			if ( $night ) {
+				Yespo_Products_Night_Pass::finish_phase( $state, $cursor );
+			} else {
+				Yespo_Products_Pass::finish_phase( $state, $cursor );
+			}
+
+			return false;
+		}
+
+		$portion = self::prepare( $ids, $state, $night );
+
+		if ( null === $portion ) {
+			return self::ERROR_DELAY;
+		}
+
+		if ( false === $portion ) {
+			return 0;
+		}
+
+		if ( ! empty( $portion['items'] ) ) {
+			// The cursor moves with every answered request.
+			$outcome = self::send( $queue, $portion['items'], $size, $state, $deadline, null, $cursor );
+
+			if ( false !== $outcome ) {
+				return $outcome;
+			}
+
+			// Stopped between two requests, or by an error: the rest of the portion is read again.
+			$rest   = Yespo_Product_Sync_State::get_fresh();
+			$cursor = self::get_pass_cursor( $rest );
+
+			if ( null === $cursor || self::is_night( $rest ) !== $night || $cursor['after'] < max( array_keys( $portion['items'] ) ) ) {
+				return false;
+			}
+		}
+
+		// A deletion that could not be recorded is tried again from the same place.
+		if ( count( $portion['done'] ) + count( $portion['items'] ) < count( $ids ) ) {
+			return self::ERROR_DELAY;
+		}
+
+		$cursor['after'] = max( $ids );
+
+		self::store_cursor( $state, $cursor );
+
+		return false;
+	}
+
+	/**
+	 * Decide what each id needs from the product as it is now, and do what needs no request: a skip of an unchanged product,
+	 * the result of a product that cannot be read, the pending deletion of one that is gone.
+	 *
+	 * "retries" of a rejected row count the nightly re-sends. The nightly pass leaves a row that reached the limit alone and
+	 * adds one when it sends a rejected row again. A changed product (the queue) and the visible pass, which the
+	 * administrator starts anew, send every rejected row and set the count back to 0.
+	 *
+	 * @param int[] $ids   Ids of a portion.
+	 * @param array $state State of the sync.
+	 * @param bool  $night The portion is one of the nightly pass.
+	 * @return array|false|null items (id => result of the mapper, to be sent, with was_failed and the retries to store if it
+	 *                          is rejected, null to keep them) and done (ids that need nothing more); false when the account or
+	 *                          the run changed meanwhile; null when the database could not be asked.
+	 */
+	private static function prepare( array $ids, array $state, $night = false ) {
+		$existing = self::get_existing( $ids );
+
+		// Without a reliable answer every product would look deleted.
+		if ( null === $existing ) {
+			return null;
+		}
+
+		Yespo_Product_Mapper::prime_caches( $existing );
+
+		$rows      = Yespo_Products_Sync_Table::get_many( $ids );
+		$existing  = array_flip( $existing );
+		$mapper    = new Yespo_Product_Mapper();
+		$items     = array();
+		$done      = array();
+		$gone      = array();
+		$unchanged = array();
+		$broken    = array();
+
+		foreach ( $ids as $id ) {
+			$row    = isset( $rows[ $id ] ) ? $rows[ $id ] : null;
+			$failed = $row && Yespo_Products_Sync_Table::STATUS_FAILED === $row['status'];
+
+			if ( ! isset( $existing[ $id ] ) ) {
+				if ( $row ) {
+					$gone[] = $id;
+				} else {
+					$done[] = $id;
+				}
+
+				continue;
+			}
+
+			// Rejected as often as the nightly pass tries: it waits for a change of the product.
+			if ( $night && $failed && $row['retries'] >= Yespo_Products_Night_Pass::MAX_RETRIES ) {
+				$unchanged[] = $id;
+				$done[]      = $id;
+
+				continue;
+			}
+
+			// One product that cannot be read must not hold back the others.
+			try {
+				$mapped = self::map( $mapper, $id, $row );
+			} catch ( \Throwable $e ) {
+				self::log( 'PRODUCT NOT SENT', 'product ' . $id . ': ' . $e->getMessage() );
+
+				$broken[ $id ] = $row ? $row['parent_id'] : 0;
+				$done[]        = $id;
+
+				continue;
+			}
+
+			if ( null === $mapped ) {
+				$done[] = $id;
+			} elseif ( false === wp_json_encode( $mapped['payload'] ) ) {
+				// A value a request cannot carry (NAN or INF from a filter) would have the whole request refused.
+				self::log( 'PRODUCT NOT SENT', 'product ' . $id . ': its data cannot be encoded as JSON' );
+
+				$broken[ $id ] = $mapped['parent_id'];
+				$done[]        = $id;
+			} elseif ( $row && Yespo_Products_Sync_Table::STATUS_ACCEPTED === $row['status'] && $row['payload_hash'] === $mapped['payload_hash'] ) {
+				$unchanged[] = $id;
+				$done[]      = $id;
+			} else {
+				$retries = 0;
+
+				if ( $night ) {
+					$retries = $failed ? $row['retries'] + 1 : null;
+				}
+
+				$items[ $id ] = $mapped + array(
+					'was_failed' => $failed,
+					'retries'    => $retries,
+				);
+			}
+		}
+
+		if ( ! Yespo_Product_Sync_State::is_current( $state['run_id'], $state['org_id'] ) ) {
+			return false;
+		}
+
+		$run = self::get_run_fields( $state );
+
+		if ( ! empty( $unchanged ) && ! empty( $run ) ) {
+			Yespo_Products_Sync_Table::update_many( $unchanged, $run );
+		}
+
+		foreach ( $broken as $id => $parent_id ) {
+			$fields = array( 'status' => Yespo_Products_Sync_Table::STATUS_FAILED ) + $run;
+
+			Yespo_Products_Sync_Table::upsert( $id, $parent_id, $night ? $fields : $fields + array( 'retries' => 0 ) );
+		}
+
+		if ( ! empty( $broken ) && self::was_reset( $state ) ) {
+			Yespo_Products_Sync_Table::delete( array_keys( $broken ) );
+
+			return false;
+		}
+
+		$recorded = false;
+
+		foreach ( $gone as $id ) {
+			if ( Yespo_Pending_Deletes::add( Yespo_Pending_Deletes::TYPE_PRODUCT, (string) $id ) ) {
+				$done[]   = $id;
+				$recorded = true;
+			}
+		}
+
+		if ( $recorded ) {
+			Yespo_Pending_Deletes::schedule_send( false );
+		}
+
+		return array(
+			'items' => $items,
+			'done'  => $done,
+		);
+	}
+
+	/**
+	 * @param int $kept Kept size of the next batch, 0 for the default.
+	 * @return int
+	 */
+	private static function get_portion_size( $kept ) {
+		$default = Yespo_Products_Batcher::get_default_size();
+
+		return $kept > 0 ? min( (int) $kept, $default ) : $default;
+	}
+
+	/**
+	 * @param array $state State of the sync.
+	 * @return array Fields a result sets on a row to mark it for the unfinished pass; empty without one.
+	 */
+	private static function get_run_fields( array $state ) {
+		$run_id = Yespo_Product_Sync_State::get_write_run_id( $state );
+
+		return $run_id > 0 ? array( 'run_id' => $run_id ) : array();
+	}
+
+	/**
+	 * May a request for a portion be made now: the sync is on, the account and the run are those the portion was built with,
+	 * and for a portion of a pass that pass is still unfinished and not stopped.
+	 *
+	 * @param array      $state  State of the sync the portion was built with.
+	 * @param array|null $cursor Cursor of the pass; null for a portion of the queue.
+	 * @return bool
+	 */
+	private static function may_request( array $state, $cursor ) {
+		$now = Yespo_Product_Sync_State::get_fresh();
+
+		if ( ! $now['enabled'] || $now['run_id'] !== $state['run_id'] || $now['org_id'] !== $state['org_id'] ) {
+			return false;
+		}
+
+		if ( null === $cursor ) {
+			return true;
+		}
+
+		if ( self::is_night( $state ) ) {
+			return $now['night_run_id'] === $state['night_run_id'] && null !== Yespo_Products_Night_Pass::get_cursor( $now );
+		}
+
+		return Yespo_Product_Sync_State::RUN_IN_PROGRESS === $now['run'];
+	}
+
+	/**
+	 * Was the state reset for an account since the portion was built (another orgId, or a takeover, which leaves no run)? Turning
+	 * the sync off and on again is not a reset.
+	 *
+	 * @param array $state State of the sync the portion was built with.
+	 * @return bool
+	 */
+	private static function was_reset( array $state ) {
+		$now = Yespo_Product_Sync_State::get_fresh();
+
+		return $now['org_id'] !== $state['org_id'] || ( $state['run_id'] > 0 && 0 === $now['run_id'] );
+	}
+
+	/**
+	 * The cursor of the pass that goes on: the visible one while it is in progress, else the nightly one.
+	 *
+	 * @param array $state State of the sync.
+	 * @return array|null As Yespo_Products_Pass::get_cursor().
+	 */
+	private static function get_pass_cursor( array $state ) {
+		return Yespo_Product_Sync_State::RUN_IN_PROGRESS === $state['run'] ? Yespo_Products_Pass::get_cursor( $state ) : Yespo_Products_Night_Pass::get_cursor( $state );
+	}
+
+	/**
+	 * @param array $state State a portion of a pass was taken with.
+	 * @return bool It was one of the nightly pass.
+	 */
+	private static function is_night( array $state ) {
+		return Yespo_Product_Sync_State::RUN_IN_PROGRESS !== $state['run'];
+	}
+
+	/**
+	 * Store the cursor of the pass a portion belongs to, while that pass is still the one of the site.
+	 *
+	 * @param array $state  State the portion was taken with.
+	 * @param array $cursor Cursor.
+	 * @return void
+	 */
+	private static function store_cursor( array $state, array $cursor ) {
+		if ( self::is_night( $state ) ) {
+			Yespo_Product_Sync_State::update_night( $state['night_run_id'], $state['org_id'], array( 'night_cursor' => $cursor ) );
+		} else {
+			Yespo_Product_Sync_State::update_run( $state['run_id'], $state['org_id'], array( 'cursor' => $cursor ) );
+		}
 	}
 }

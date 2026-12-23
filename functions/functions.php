@@ -898,6 +898,86 @@ function yespo_save_product_sync_settings_function() {
 }
 add_action('wp_ajax_yespo_save_product_sync_settings', 'yespo_save_product_sync_settings_function');
 
+/**
+ * Answer an AJAX action of the product sync and stop unless the request may go on: an administrator with the nonce of the
+ * action and, for an action that leads to sends, WooCommerce active and the site able to send.
+ *
+ * @param string $action Name of the action; its nonce comes in the field "{$action}_nonce".
+ * @param bool   $sends  The action leads to sends. Turning the sync off and reading its status do not: an administrator can do
+ *                       both on a site that is idle (a rejected key, a taken account, no key) or has WooCommerce off.
+ */
+function yespo_check_product_sync_request( $action, $sends = true ) {
+
+	if ( ! current_user_can( 'manage_options' ) ) {
+		wp_send_json_error( array( 'status' => 'forbidden', 'message' => yespo_get_security_check_message() ), 403 );
+	}
+
+	if ( ! isset( $_POST[ $action . '_nonce' ] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST[ $action . '_nonce' ] ) ), $action ) ) {
+		wp_send_json_error( array( 'status' => 'invalid_nonce', 'message' => yespo_get_security_check_message() ), 403 );
+	}
+
+	if ( ! $sends ) {
+		return;
+	}
+
+	if ( ! class_exists( 'WooCommerce' ) ) {
+		wp_send_json_error( array( 'status' => 'no_woocommerce', 'message' => __( 'WooCommerce is not active.', 'yespo-cdp' ) ), 400 );
+	}
+
+	yespo_refuse_when_idle( $action );
+}
+
+/**
+ * Answer an AJAX action of the product sync with its status, or with the error of what it did.
+ *
+ * @param true|WP_Error $result Outcome of the action.
+ */
+function yespo_send_product_sync_status( $result = true ) {
+	if ( is_wp_error( $result ) ) {
+		$code = 'no_account' === $result->get_error_code() ? 409 : 500;
+
+		wp_send_json_error( array( 'status' => $result->get_error_code(), 'message' => $result->get_error_message() ), $code );
+	}
+
+	wp_send_json_success( \Yespo\Integrations\Products\Yespo_Products_Pass::get_status() );
+}
+
+/***
+ * Product sync: turn it on and start the pass over the catalog.
+ */
+function yespo_product_sync_enable_function() {
+	yespo_check_product_sync_request( 'yespo_product_sync_enable' );
+	yespo_send_product_sync_status( \Yespo\Integrations\Products\Yespo_Products_Pass::enable() );
+}
+add_action('wp_ajax_yespo_product_sync_enable', 'yespo_product_sync_enable_function');
+
+/***
+ * Product sync: turn it off.
+ */
+function yespo_product_sync_disable_function() {
+	yespo_check_product_sync_request( 'yespo_product_sync_disable', false );
+	yespo_send_product_sync_status( \Yespo\Integrations\Products\Yespo_Products_Pass::disable() );
+}
+add_action('wp_ajax_yespo_product_sync_disable', 'yespo_product_sync_disable_function');
+
+/***
+ * Product sync: try again after an error of the pass.
+ */
+function yespo_product_sync_retry_function() {
+	yespo_check_product_sync_request( 'yespo_product_sync_retry' );
+	yespo_send_product_sync_status( \Yespo\Integrations\Products\Yespo_Products_Pass::retry() );
+}
+add_action('wp_ajax_yespo_product_sync_retry', 'yespo_product_sync_retry_function');
+
+/***
+ * Product sync: the status and the counters.
+ */
+function yespo_product_sync_status_function() {
+	yespo_check_product_sync_request( 'yespo_product_sync_status', false );
+	yespo_send_product_sync_status();
+}
+add_action('wp_ajax_yespo_product_sync_status', 'yespo_product_sync_status_function');
+
 /***
  * CRON
  */
@@ -968,6 +1048,12 @@ function yespo_products_queue_watch_function() {
 	\Yespo\Integrations\Products\Yespo_Products_Queue::watch();
 }
 add_action( 'yespo_export_data_cron', 'yespo_products_queue_watch_function', 20 );
+
+/*** The nightly pass over the catalog of the product sync of the current site ***/
+function yespo_products_nightly_pass_function() {
+	\Yespo\Integrations\Products\Yespo_Products_Night_Pass::start();
+}
+add_action( \Yespo\Integrations\Products\Yespo_Products_Night_Pass::HOOK, 'yespo_products_nightly_pass_function' );
 
 /*** Changes of products, variations and their terms are put into the queue of the product sync ***/
 \Yespo\Integrations\Products\Yespo_Product_Hooks::register();

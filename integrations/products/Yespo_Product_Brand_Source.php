@@ -5,7 +5,8 @@ namespace Yespo\Integrations\Products;
 /**
  * Where the brand of a product comes from: a setting of the site, kept in the state of the product sync (the keys
  * brand_source and brand_attribute), so a key save does not lose it. It can be changed until it is locked (see
- * Yespo_Product_Sync_State::is_brand_locked()).
+ * Yespo_Product_Sync_State::is_brand_locked()). The source of a global attribute follows a new slug of the attribute, locked
+ * or not (Yespo_Product_Sync_State::rename_brand_attribute()).
  *
  * A source is one of: a taxonomy of brands (the Brands of WooCommerce, Perfect Brands, YITH Brands), the taxonomy of a global
  * attribute ("pa_…"), an attribute of the products themselves found by its name (SOURCE_ATTRIBUTE_NAME), or none. A source

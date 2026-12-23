@@ -20,7 +20,8 @@ use Yespo\Integrations\Esputnik\Yespo_Marks;
  *   Another code would open a second catalog in Yespo. The catalog belongs to the account: an account change unpins it.
  * - brand_source, brand_attribute: where the brand of a product comes from (Yespo_Product_Brand_Source), empty = nothing was
  *   chosen (the default counts). brand_attribute is the name of the attribute when the source is an attribute by name. Both
- *   are a setting of the site and survive an account change; the source is stored at the latest when it is locked.
+ *   are a setting of the site and survive an account change; the source is stored at the latest when it is locked. The source
+ *   of a global attribute follows a new slug of that attribute (rename_brand_attribute()).
  * Synchronized and failed are never stored: they are counted from the table (get_counters()).
  *
  * Reading an absent option answers the defaults (the sync is off) and writes nothing. The state belongs to one account: when
@@ -291,6 +292,43 @@ class Yespo_Product_Sync_State
 		Yespo_Products_Sync_Table::delete_all();
 		Yespo_Products_Queue_Runner::discard();
 		Yespo_Products_Queue::unschedule();
+	}
+
+	/**
+	 * A global attribute got another slug: when exactly its taxonomy is the stored source of the brand, the source moves to
+	 * the new one, also while it is locked, as it is the same attribute and not another choice. Nothing else of the state
+	 * changes, and a state that was never written stays absent.
+	 *
+	 * @param string $old_slug Slug the attribute had, without "pa_".
+	 * @param string $new_slug Slug it has now, without "pa_".
+	 * @return bool The source was moved.
+	 */
+	public static function rename_brand_attribute( $old_slug, $new_slug ) {
+		$old_source = 'pa_' . $old_slug;
+		$new_source = 'pa_' . $new_slug;
+
+		if ( '' === (string) $new_slug || $old_source === $new_source ) {
+			return false;
+		}
+
+		for ( $attempt = 0; $attempt < self::WRITE_ATTEMPTS; $attempt++ ) {
+			$raw   = self::read_raw( self::OPTION_NAME );
+			$state = self::parse( maybe_unserialize( $raw ) );
+
+			if ( null === $state || $old_source !== $state['brand_source'] ) {
+				self::forget_cached();
+
+				return false;
+			}
+
+			$state['brand_source'] = $new_source;
+
+			if ( self::replace( $raw, $state ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**

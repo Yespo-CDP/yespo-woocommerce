@@ -614,7 +614,7 @@ While nothing is stored the source is product\_brand where that taxonomy exists,
 
 **Data for the page.** Yespo\_Product\_Brand\_Source::get\_settings\_data(): sources (value and label of everything offered now), source and attribute in force, locked, unavailable (the source in force is gone, for example its plugin was turned off).
 
-**Lock.** After the first Enable (locked\_org\_id is set) the source is view only, also after Disable and after an account change. The source in force is stored when the lock is set, so a later change of the default does not change it.
+**Lock.** After the first Enable (locked\_org\_id is set) the source is view only, also after Disable and after an account change. The source in force is stored when the lock is set, so a later change of the default does not change it. The source of a global attribute follows the attribute: when its slug is renamed, the stored brand\_source moves to the new taxonomy, also while it is locked and while the product sync is off (a rename while the plugin is not active, or straight in the database, is not followed: the source is then unavailable).
 
 **Brand of a product** (Yespo\_Product\_Brand\_Resolver::get()):
 
@@ -653,7 +653,7 @@ add_filter( 'yespo_product_brand', function ( $brand, $product, $source ) {
 | category, brand, attribute value, product type or catalog visibility added to a product or taken from it, also by the deletion of the term | added\_term\_relationship, deleted\_term\_relationships |
 | name, slug or parent of a category, of a term of the brand taxonomy in use or of an attribute value | edit\_terms, edited\_term |
 | deletion of a category that has child categories (their path changes) | pre\_delete\_term, delete\_term |
-| an attribute renamed (name or slug) | woocommerce\_attribute\_updated |
+| an attribute renamed (name or slug); a new slug also moves the [brand source](#brand-source) that names it | woocommerce\_attribute\_updated |
 
 * **With the variations:** a product brings all its variations, in any status; a variation only itself. A variable product is never sent itself. WooCommerce saves the parent after some changes of one variation (price range, stock status): then all its variations are queued and the unchanged ones are not sent again.
 * **Writing:** the ids are kept in memory per site and written at the end of the request (shutdown), after an Action Scheduler action (action\_scheduler\_after\_execute) and whenever 500 are collected on a site; the variations are read then, with one query. On a network they go to the queue of the site they were changed on, also after switch\_to\_blog(); not for a site that does not have the plugin active.

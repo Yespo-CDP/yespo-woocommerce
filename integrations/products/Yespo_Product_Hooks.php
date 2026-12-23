@@ -20,7 +20,7 @@ use Yespo\Integrations\Esputnik\Yespo_Site_State;
  * an action is queued for it (Yespo_Products_Term_Expansion). A term that is added to or removed from a product, also while
  * the term is deleted, queues that product.
  *
- * While the product sync is off nothing is collected.
+ * While the product sync is off nothing is collected; only the brand source still follows a new slug of its attribute.
  *
  * The class has no constructor: Initialize and the class loader may touch it on every request.
  */
@@ -107,7 +107,7 @@ class Yespo_Product_Hooks
 		add_action( 'edited_term', array( __CLASS__, 'after_term_edit' ), 10, 3 );
 		add_action( 'pre_delete_term', array( __CLASS__, 'before_term_delete' ), 10, 2 );
 		add_action( 'delete_term', array( __CLASS__, 'after_term_delete' ), 10, 3 );
-		add_action( 'woocommerce_attribute_updated', array( __CLASS__, 'on_attribute' ), 10, 2 );
+		add_action( 'woocommerce_attribute_updated', array( __CLASS__, 'on_attribute' ), 10, 3 );
 
 		add_action( 'shutdown', array( __CLASS__, 'flush' ), self::SHUTDOWN_PRIORITY, 0 );
 		// What other "shutdown" callbacks save later (deferred product sync of WooCommerce).
@@ -295,16 +295,22 @@ class Yespo_Product_Hooks
 	}
 
 	/**
-	 * A renamed attribute changes the keys of the tags, a new slug the links of variations. WooCommerce calls this before it
-	 * renames the taxonomy; the action for the products is queued at the end of the request.
+	 * A renamed attribute changes the keys of the tags, a new slug the links of variations and the taxonomy the brand may be
+	 * taken from. WooCommerce calls this before it renames the taxonomy; the action for the products is queued at the end of
+	 * the request.
 	 *
-	 * @param int   $attribute_id Attribute.
-	 * @param array $data         Its new data.
+	 * @param int    $attribute_id Attribute.
+	 * @param array  $data         Its new data.
+	 * @param string $old_slug     Slug it had, without "pa_".
 	 * @return void
 	 */
-	public static function on_attribute( $attribute_id, $data ) {
+	public static function on_attribute( $attribute_id, $data, $old_slug = '' ) {
 		if ( empty( $data['attribute_name'] ) ) {
 			return;
+		}
+
+		if ( '' !== (string) $old_slug ) {
+			Yespo_Product_Sync_State::rename_brand_attribute( $old_slug, $data['attribute_name'] );
 		}
 
 		self::collect_term( wc_attribute_taxonomy_name( $data['attribute_name'] ), 0 );

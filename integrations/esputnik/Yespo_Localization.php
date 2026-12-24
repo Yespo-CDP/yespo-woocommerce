@@ -6,33 +6,15 @@ class Yespo_Localization
 {
 	public static function localize_template(){
 		return wp_localize_script( YESPO_TEXTDOMAIN . '-settings-admin', 'yespoVars', array(
-			'h1' => esc_html__( 'Synchronization progress', 'yespo-cdp' ),
-			'outSideText' => esc_html__( 'Synchronize contacts and orders for subsequent analysis and efficient data utilization using Yespo marketing automation tools', 'yespo-cdp' ),
-			'h4' => esc_html__( 'The first data export will take some time; it will happen in the background, and it is not necessary to stay on the page', 'yespo-cdp' ),
-			'resume' => esc_html__( 'The synchronization process has been paused; you can resume it from the moment of pausing without losing the previous progress', 'yespo-cdp' ),
 			'error' => esc_html__( 'Some error have occurred. Try to resume synchronization. If it doesn’t help, contact Support', 'yespo-cdp' ),
 			'error401' => esc_html__( 'Invalid API key. Please enter a valid API key. No data will be lost.', 'yespo-cdp' ),
 			'invalidAPIKey' => esc_html__( 'Invalid API key.', 'yespo-cdp' ),
 			'statusConnected' => esc_html( Yespo_Admin_State::get_connected_text() ),
 			'statusUnauthorized' => esc_html( Yespo_Admin_State::get_idle_text( Yespo_Site_State::REASON_UNAUTHORIZED ) ),
 			'statusNoKey' => esc_html( Yespo_Admin_State::get_idle_text( Yespo_Site_State::REASON_NO_KEY ) ),
-			'error555' => esc_html__( 'Outgoing activity on the server is blocked. Please contact your provider to resolve this issue. Data synchronization will automatically be resumed without any data loss once the issue is resolved.', 'yespo-cdp' ),
-			'success' => esc_html__( 'Data is successfully synchronized', 'yespo-cdp' ),
-			'synhStarted' => esc_html__( 'Data synchronization has started', 'yespo-cdp' ),
-			'dataSynchronization' => esc_html__( 'Data synchronization', 'yespo-cdp' ),
-
-			'customers' => esc_html__( 'Customers', 'yespo-cdp' ),
-			'orders' => esc_html__( 'Orders', 'yespo-cdp' ),
-			'synchronized' => esc_html__( 'Synchronized', 'yespo-cdp' ),
-			'failed' => esc_html__( 'Failed', 'yespo-cdp' ),
-			'total' => esc_html__( 'Total', 'yespo-cdp' ),
-
 			'trackerAdded' => esc_html__( 'Web tracking is successfully configured', 'yespo-cdp' ),
 			'webPushAdded' => esc_html__( 'Web push is successfully configured. Manage notifications in your Yespo account.', 'yespo-cdp' ),
 			'pluginUrl' => esc_url( YESPO_PLUGIN_URL ),
-			'pauseButton' => esc_html__( 'Pause', 'yespo-cdp' ),
-			'resumeButton' => esc_html__( 'Resume', 'yespo-cdp' ),
-			'contactSupportButton' => esc_html__( 'Contact Support', 'yespo-cdp' ),
 			'ajaxUrl' => esc_url( admin_url( 'admin-ajax.php' ) ),
 			'nonceApiKeyForm' => wp_nonce_field('yespo_plugin_settings_save', 'yespo_plugin_settings_nonce', true, false),
 			'apiKeyValue' => isset( $yespo_api_key ) ? esc_js( $yespo_api_key ) : '',
@@ -78,6 +60,7 @@ class Yespo_Localization
 			'yespoProductSyncStatusNonce' => wp_create_nonce('yespo_product_sync_status'),
 
 			'productSync' => self::get_product_sync_data(),
+			'exportSync' => self::get_export_sync_data(),
 
 		));
 	}
@@ -105,6 +88,28 @@ class Yespo_Localization
 				'invalidKey'    => __( 'Invalid API key.', 'yespo-cdp' ),
 				'chooseSource'  => __( 'Choose a brand source', 'yespo-cdp' ),
 				'brandSaved'    => __( 'The brand source was saved.', 'yespo-cdp' ),
+				'requestFailed' => __( 'The request failed. Reload the page and try again.', 'yespo-cdp' ),
+			),
+		);
+	}
+
+	/**
+	 * State and changing texts of the Contacts and Orders sections of the plugin page. Reading the state starts nothing: a
+	 * run is started by the request of the page script. Not escaped, as in get_product_sync_data().
+	 *
+	 * @return array
+	 */
+	private static function get_export_sync_data() {
+		return array(
+			'state' => Yespo_Export_Run::get_progress(),
+			'texts' => array(
+				'notStarted'    => __( 'Not started', 'yespo-cdp' ),
+				'inProgress'    => __( 'In progress', 'yespo-cdp' ),
+				'paused'        => __( 'Paused', 'yespo-cdp' ),
+				'complete'      => __( 'Complete', 'yespo-cdp' ),
+				'invalidKey'    => __( 'Invalid API key.', 'yespo-cdp' ),
+				'error'         => __( 'Some error have occurred. Try to resume synchronization. If it doesn’t help, contact Support', 'yespo-cdp' ),
+				'blocked'       => __( 'Outgoing activity on the server is blocked. Please contact your provider to resolve this issue. Data synchronization will automatically be resumed without any data loss once the issue is resolved.', 'yespo-cdp' ),
 				'requestFailed' => __( 'The request failed. Reload the page and try again.', 'yespo-cdp' ),
 			),
 		);

@@ -1,13 +1,18 @@
 class YespoExportData {
-	constructor(productSync = null) {
-		// the product sync section follows the key check and the key save of this page
+	constructor(productSync = null, exportSync = null) {
+		// the product sync and the Contacts / Orders sections follow the key check and the key save of this page
 		this.productSync = productSync;
-		if (productSync) productSync.onUnauthorized = () => this.updateStatusLine('warning', this.statusUnauthorized);
+		if (productSync) productSync.onUnauthorized = () => {
+			this.updateStatusLine('warning', this.statusUnauthorized);
+			this.exportSync?.onIdleReason(productSync.state.idle_reason);
+		};
+		this.exportSync = exportSync;
+		if (exportSync) {
+			exportSync.onStatus = run => this.applyStatusLines(run);
+			exportSync.onUnauthorized = () => this.productSync?.onIdleReason(exportSync.run.idle_reason);
+			exportSync.onRestart = () => this.getNumberDataExport();
+		}
 
-		this.h1 = yespoVars.h1;
-		this.outSideText = yespoVars.outSideText;
-		this.h4 = yespoVars.h4;
-		this.resume = yespoVars.resume;
 		this.error = yespoVars.error;
 		//this.error401 = yespoVars.error401;
 		this.error401 = yespoVars.invalidAPIKey;
@@ -15,23 +20,10 @@ class YespoExportData {
 		this.statusConnected = yespoVars.statusConnected;
 		this.statusUnauthorized = yespoVars.statusUnauthorized;
 		this.statusNoKey = yespoVars.statusNoKey;
-		this.error555 = yespoVars.error555;
-		this.success = yespoVars.success;
 		this.trackerAdded = yespoVars.trackerAdded;
 		this.webPushAdded = yespoVars.webPushAdded;
-		//this.synhStarted = yespoVars.synhStarted;
-		this.synhStarted = yespoVars.dataSynchronization;
 		this.pluginUrl = yespoVars.pluginUrl;
-		this.pauseButton = yespoVars.pauseButton;
-		this.resumeButton = yespoVars.resumeButton;
-		this.contactSupportButton = yespoVars.contactSupportButton;
 		this.ajaxUrl = yespoVars.ajaxUrl;
-
-		this.customers = yespoVars.customers;
-		this.orders = yespoVars.orders;
-		this.synchronized = yespoVars.synchronized;
-		this.failed = yespoVars.failed;
-		this.total = yespoVars.total;
 
 		this.getScriptButtonText = yespoVars.getScriptButtonText;
 		this.getScriptSpanText = yespoVars.getScriptSpanText;
@@ -56,10 +48,6 @@ class YespoExportData {
 		this.yespoGetAccountYespoNameNonce = yespoVars.yespoGetAccountYespoNameNonce;
 		this.yespoCheckApiAuthorizationYespoNonce = yespoVars.yespoCheckApiAuthorizationYespoNonce;
 		this.yespoGetUsersTotalExportNonce = yespoVars.yespoGetUsersTotalExportNonce;
-		this.yespoGetProcessExportUsersDataToEsputnikNonce = yespoVars.yespoGetProcessExportUsersDataToEsputnikNonce;
-
-		this.yespoStopExportDataToYespoNonce = yespoVars.yespoStopExportDataToYespoNonce;
-		this.yespoResumeExportDataNonce = yespoVars.yespoResumeExportDataNonce;
 
 		this.nonceApiKeyForm = yespoVars.nonceApiKeyForm;
 		this.apiKeyValue = yespoVars.apiKeyValue;
@@ -69,13 +57,6 @@ class YespoExportData {
 
 		this.yespoApiKey = yespoVars.yespoApiKey;
 		this.synchronize = yespoVars.synchronize;
-
-		this.eventSource = null;
-		this.percentTransfered = 0;
-
-		// the run of the initial export as the server reports it, and the timer of the progress polling
-		this.exportRun = null;
-		this.pollTimer = null;
 
 		this.getAccountYespoName();
 		this.checkAuthorization();
@@ -115,12 +96,14 @@ class YespoExportData {
 		this.getRequest('yespo_check_api_authorization_yespo', 'yespo_check_api_authorization_yespo_nonce', this.yespoCheckApiAuthorizationYespoNonce,  (response) => {
 			response = JSON.parse(response);
 			const auth = (response.data && response.data.auth) ? response.data.auth : '';
-			// the first line of the status panel follows the answer (no other request, no reload)
-			if(response.success && auth === 'success') this.updateStatusLine('success', this.statusConnected);
-			else if(auth === 'incorrect') this.updateStatusLine('warning', this.statusUnauthorized);
-			else if(auth === 'account_taken') this.updateStatusLine('warning', response.data.message);
-			else if(auth === 'no_key') this.updateStatusLine('info', this.statusNoKey);
 			this.productSync?.onKeyCheck(auth);
+			// the first line of the status panel follows the answer (no reload), unless the progress knows better
+			if(this.exportSync?.onKeyCheck(auth) !== false) {
+				if(response.success && auth === 'success') this.updateStatusLine('success', this.statusConnected);
+				else if(auth === 'incorrect') this.updateStatusLine('warning', this.statusUnauthorized);
+				else if(auth === 'account_taken') this.updateStatusLine('warning', response.data.message);
+				else if(auth === 'no_key') this.updateStatusLine('info', this.statusNoKey);
+			}
 			if(response.success && auth === 'success'){
 				this.queueProcess(response.data.tracker, response.data.webpush, response.data.webpush_line);
 			} else if(auth === 'unavailable') {
@@ -138,9 +121,8 @@ class YespoExportData {
 		});
 	}
 
-	// the state line of the status panel printed by PHP: its type and text
-	updateStatusLine(type, text){
-		const line = document.querySelector('.yespoStatusMain');
+	// a line of the status panel printed by PHP, the state line unless another one is given: its type and text
+	updateStatusLine(type, text, line = document.querySelector('.yespoStatusMain')){
 		if (!line || !text) return;
 		line.classList.remove('notice-success', 'notice-info', 'notice-warning', 'notice-error');
 		line.classList.add('notice-' + type);
@@ -166,6 +148,37 @@ class YespoExportData {
 		line.classList.add('notice-' + (webpushLine.type || 'info'));
 		const place = line.querySelector('.yespoStatusText');
 		if (place) place.textContent = webpushLine.text;
+	}
+
+	// The lines of the status panel that follow the sending (the state, the account pause, the pending data update), as an
+	// answer about the export progress gives them.
+	applyStatusLines(run){
+		const main = document.querySelector('.yespoStatusMain');
+		if (!main || !run.status_lines) return;
+
+		const [state, ...limits] = run.status_lines;
+		this.updateStatusLine(state.type, state.text);
+		// an idle site has the state line only, as on page load: the other lines wait until it sends again
+		document.querySelectorAll('.yespoStatusLine:not(.yespoStatusMain)').forEach(line => line.hidden = !!run.idle_reason);
+
+		let previous = main;
+		['yespoStatusPause', 'yespoStatusMigrating'].forEach(name => {
+			const data = limits.find(item => item.class === name);
+			let line = document.querySelector('.' + name);
+			if (!data) {
+				line?.remove();
+				return;
+			}
+			if (!line) {
+				line = this.createElement('div', { className: 'notice inline yespoStatusLine ' + name });
+				const paragraph = this.createElement('p');
+				paragraph.appendChild(this.createElement('span', { className: 'yespoStatusText' }));
+				line.appendChild(paragraph);
+				previous.insertAdjacentElement('afterend', line);
+			}
+			this.updateStatusLine(data.type, data.text, line);
+			previous = line;
+		});
 	}
 
 	// web push after a key check, a key save, "try again" or the poll: what the stored state says (the status line), one message
@@ -452,156 +465,12 @@ class YespoExportData {
 		return this.createElement("input", { type: 'text', name: "yespo_api_key", id: "api_key", value: this.apiKeyValue });
 	}
 
-	createButton(id, className, text, iconSrc, iconClass) {
-		const icon = this.createElement("img", { src: iconSrc, alt: `${id}-icon`, className: iconClass });
-		const span = this.createElement("span", {}, text);
-		return this.createElement("button", { type: "submit", id, className }, icon, span);
-	}
-
 	createForm(id, method, action) {
 		return this.createElement("form", { id, method, action });
 	}
 
-	createProcessTitles(progressText, percentText, percentClass) {
-		const processTitle = this.createElement("div", { className: "processTitle" }, progressText);
-		const processPercent = this.createElement("div", { className: `processPercent ${percentClass}` }, percentText);
-		return this.createElement("div", { className: "processTitles" }, processTitle, processPercent);
-	}
-
-	createProgressBar(containerId, barId, progressPercent) {
-		const progressBar = this.createElement("div", {
-			className: "progress-bar",
-			id: barId,
-			style: `width: ${progressPercent};`
-		});
-		return this.createElement("div", { className: "progress-container", id: containerId }, progressBar);
-	}
-
-	createMessageNonceError(nonce, icon, mesText, mesButton,imgSrc, text, resumeIconSrc, resumeText, contactIconSrc = null, contactText = null) {
-		const img = this.createElement("img", { src: imgSrc, width: 24, height: 24, alt: "", title: "" });
-		const messageIcon = this.createElement("div", { className: icon }, img);
-		const messageText = this.createElement("div", { className: mesText }, text);
-
-		const resumeButton = this.createButton("resume-send-data", "button button-primary", resumeText, resumeIconSrc, "button-icon");
-
-		let contactSupport = '';
-		if(contactIconSrc && contactText) {
-			contactSupport = this.createElement("a", { id: "contact-support", className: "button btn-light", href: "https://yespo.io/support", target: "_blank" },
-				this.createElement("img", { src: contactIconSrc, alt: "contact-icon", className: "contact-icon" }),
-				this.createElement("span", {}, contactText)
-			);
-		}
-
-		let messageButton = this.createElement("div", { className: mesButton }, contactSupport);
-		if(resumeIconSrc && resumeText) messageButton = this.createElement("div", { className: mesButton }, contactSupport, resumeButton)
-
-		return this.createElement("div", { className: nonce }, messageIcon, messageText, messageButton);
-	}
-
-	appendUserPanel(
-		sectionClass,
-		progressContainer,
-		exportProgressBar,
-		progressText,
-		progressPercent,
-		percentClass,
-		stopped,
-		code = null
-	){
-		const settingsSection = '.settingsSection';
-		const sectionBody = this.createElement('div', { className: 'sectionBody sectionBodyAuth' });
-		const formBlock = this.createElement('div', { className: 'formBlock' });
-
-		let formId = 'stopExportData';
-		if (stopped === 'stopped') formId = 'resumeExportData';
-
-		const form = this.createForm(formId, 'post', '');
-		const h4 = this.createHeading(4, this.h4);
-
-		const fieldGroup1 = this.createFieldGroup();
-		const processTitles = this.createProcessTitles(progressText, progressPercent, percentClass);
-		const progressBar = this.createProgressBar(progressContainer, exportProgressBar, progressPercent);
-
-		fieldGroup1.appendChild(processTitles);
-		fieldGroup1.appendChild(progressBar);
-
-		const fieldGroup2 = this.createFieldGroup();
-		let sectionContent = '';
-
-		if (stopped === 'stopped') {
-			sectionContent = this.createMessageNonceError(
-				'messageNonce',
-				'messageIcon',
-				'messageText',
-				'messageButton',
-				this.pluginUrl + 'assets/images/esicon.svg',
-				this.resume,
-				this.pluginUrl + 'assets/images/union.svg',
-				this.resumeButton
-
-			);
-		} else if (stopped === 'error') {
-
-			let messageText = this.error;
-			let resumeIcon = this.pluginUrl + 'assets/images/union.svg';
-			let resumeButton = this.resumeButton;
-			if(code === 401 || code === 555) {
-				if(code === 401) messageText = this.error401;
-				else messageText = this.error555;
-				resumeIcon = '';
-				resumeButton = '';
-			}
-
-			sectionContent = this.createMessageNonceError(
-				'messageNonceError',
-				'messageIconError',
-				'messageTextError',
-				'messageButtonError',
-				this.pluginUrl + 'assets/images/erroricon.svg',
-				messageText,
-				resumeIcon,
-				resumeButton,
-				this.pluginUrl + 'assets/images/subtract.svg',
-				code !== 555 ? this.contactSupportButton : null
-			);
-		} else {
-			fieldGroup2.classList.add('flexRow');
-			sectionContent = this.createElement('input', { type: 'submit', id: 'stop-send-data', className: 'button btn-light', value: this.pauseButton });
-		}
-		const mesSynhStarted = this.createElement("div", { className: 'synhronizationStarted' });
-		fieldGroup2.appendChild(sectionContent);
-		fieldGroup2.appendChild(mesSynhStarted);
-
-
-		form.append(h4, fieldGroup1, fieldGroup2);
-		formBlock.appendChild(form);
-		sectionBody.appendChild(formBlock);
-
-		const mainContainer = document.querySelector(settingsSection);
-		if (mainContainer) {
-
-			if (mainContainer.firstChild) {
-				mainContainer.firstChild.innerHTML = '';
-				mainContainer.insertBefore(sectionBody, mainContainer.firstChild);
-
-				const authContainers = document.querySelectorAll('.sectionBodyAuth');
-
-				authContainers.forEach(authContainer => {
-					if (authContainer.innerHTML.trim() === '') {
-						authContainer.remove();
-					}
-				});
-
-			} else {
-				mainContainer.innerHTML = '';
-				mainContainer.appendChild(sectionBody);
-			}
-		}
-	}
-
-	addSuccessMessage(message, exportData = false) {
+	addSuccessMessage(message) {
 		const messageContainer = document.querySelector('.settingsSection');
-		const authContainer = document.querySelector('.sectionBodyAuth');
 
 		// Перевірка наявності повідомлення з таким самим текстом
 		const existingMessages = messageContainer?.querySelectorAll('.messageTextSuccess');
@@ -641,11 +510,6 @@ class YespoExportData {
 				messageContainer.insertBefore(sectionBody, configForm);
 			} else {
 				messageContainer.appendChild(sectionBody);
-			}
-
-			if (authContainer && exportData) {
-				document.querySelectorAll('.sectionBodyAuth').forEach(el => el.remove());
-				messageContainer.prepend(sectionBody);
 			}
 		}
 	}
@@ -946,8 +810,13 @@ class YespoExportData {
 						if(response.status === 'success') this.updateStatusLine('success', this.statusConnected);
 						else if(response.status === 'account_taken' && response.idle_text) this.updateStatusLine('warning', response.idle_text);
 						// the key is stored in both cases
-						if(response.status === 'success' || (response.status === 'account_taken' && response.idle_text)) this.productSync?.onKeySave();
+						if(response.status === 'success' || (response.status === 'account_taken' && response.idle_text)) {
+							this.productSync?.onKeySave();
+							this.exportSync?.onKeySave();
+						}
 						if(response.status === 'success') {
+							// the key is accepted: the form goes, the messages below take its place
+							document.querySelector('.settingsSection .sectionBodyAuth')?.remove();
 							if (document.querySelector('.panelUser') && response.username !== '' && response.username !== undefined) document.querySelector('.panelUser').textContent = response.username;
 							this.getNumberDataExport();
 
@@ -962,6 +831,8 @@ class YespoExportData {
 
 							//else this.showGetTrackingForm(); //show web tracking form
 						} else {
+							// the site is idle now: the sections read their state again
+							if(response.status === 'account_taken' && response.idle_text) this.exportSync?.refresh();
 							// key rejected, Yespo unavailable or the account is taken: the message of the server
 							document.querySelector('.sendYespoAuthData').innerHTML = response.message;
 							if (document.getElementById('sendYespoAuthData')) document.getElementById('sendYespoAuthData').disabled = false;
@@ -984,17 +855,33 @@ class YespoExportData {
 	 **/
 	getNumberDataExport(){
 		return new Promise((resolve) => {
+			const ticket = this.exportSync?.start();
+			// without an answer the sections read the state with their own request, which starts nothing
+			const failed = () => {
+				this.exportSync?.refresh();
+				resolve(false);
+			};
+			let answered = false;
 			this.getRequest('yespo_get_users_total_export', 'yespo_get_users_total_export_nonce', this.yespoGetUsersTotalExportNonce, (response) => {
+				answered = true;
 				try {
-					this.exportRun = JSON.parse(response);
-					this.route(this.exportRun);
-					this.stopExportEventListener();
+					this.exportSync?.apply(JSON.parse(response), ticket);
 					resolve(true);
 				} catch (error) {
 					console.error('Error in getNumberDataExport:', error);
-					resolve(false);
+					failed();
 				}
-			}, () => resolve(false));
+			}, () => {
+				answered = true;
+				failed();
+			}).then(() => {
+				// an empty answer: getRequest() calls neither of the two
+				if (answered) return;
+				// a late one is dropped like any other answer of an earlier request
+				if (ticket !== this.exportSync?.request) return resolve(false);
+				this.exportSync?.showFailure();
+				failed();
+			});
 		});
 	}
 
@@ -1019,40 +906,6 @@ class YespoExportData {
 		});
 	}
 
-	route(run){
-		this.percentTransfered = parseInt(run.percent) || 0;
-
-		if(run.status === 'stopped') {
-			this.showResumeExportProgress(this.percentTransfered);
-			this.resumeExportEventListener();
-		} else if(run.status === 'active') {
-			this.startExportData();
-			this.processExport();
-		} else if(run.status === 'error') {
-			this.showErrorPage(this.percentTransfered + '%', run.code);
-		} else {
-			// no run yet, or the last run is complete: nothing to export
-			this.addSuccessMessage(this.success, true);
-		}
-	}
-
-	startExportData(){
-		this.showExportProgress(this.percentTransfered);
-		this.updateProgress(this.percentTransfered, 'export');
-	}
-
-	showExportProgress(percent){
-		this.appendUserPanel(
-			'.userPanel',
-			'progressContainer',
-			'exportProgressBar',
-			this.h1,
-			percent + '%',
-			'',
-			''
-		);
-		if(document.querySelector('.synhronizationStarted')) document.querySelector('.synhronizationStarted').innerHTML=this.synhStarted;
-	}
 	startExportEventListener() {
 		if(document.querySelector('#checkYespoAuthorization')) {
 			let form = document.querySelector('#checkYespoAuthorization');
@@ -1062,134 +915,6 @@ class YespoExportData {
 			});
 		}
 	}
-
-	//STOP EXPORT
-	stopExportData(){
-		let refused = false;
-
-		this.getRequest('yespo_stop_export_data_to_yespo', 'yespo_stop_export_data_to_yespo_nonce', this.yespoStopExportDataToYespoNonce, (response) => {
-			let run = null;
-			try { run = JSON.parse(response); } catch (error) {}
-
-			if (run && run.success === false) {
-				// the server refused: its message is shown
-				refused = true;
-				this.showRunRefusal(this.getRefusalMessage(run.data));
-			} else if (run && typeof run.status === 'string') {
-				this.exportRun = run;
-			} else {
-				refused = true;
-				this.showRunRefusal(this.error);
-			}
-		}, (xhr) => {
-			refused = true;
-			this.showRunRefusal(this.getResponseMessage(xhr));
-		}).then(() => {
-			if (refused) {
-				if (document.querySelector('#stop-send-data')) document.querySelector('#stop-send-data').disabled = false;
-				return;
-			}
-
-			// the page shows what the run is now, as it does for the progress poll
-			if (this.pollTimer) clearTimeout(this.pollTimer);
-			this.pollTimer = null;
-			this.route(this.exportRun);
-			this.stopExportEventListener();
-		});
-
-	}
-	stopExportEventListener(){
-		if(document.querySelector('#stopExportData')) {
-			document.querySelector('#stopExportData').addEventListener('submit', (event) => {
-				event.preventDefault();
-				document.querySelector('#stop-send-data').disabled = true;
-				this.stopExportData();
-			});
-		}
-	}
-
-	//RESUME EXPORT
-	showResumeExportProgress(percent){
-		this.appendUserPanel(
-			'.userPanel',
-			'progressContainerStopped',
-			'exportProgressBarStopped',
-			this.h1,
-			percent + '%',
-			'',
-			'stopped'
-		);
-	}
-
-	resumeExportEventListener(){
-		if(document.querySelector('#resumeExportData')) {
-			document.querySelector('#resumeExportData').addEventListener('submit', (event) => {
-				event.preventDefault();
-				document.querySelector('#resume-send-data').disabled = true;
-				this.resumeExportData();
-			});
-		}
-	}
-
-	resumeExportData(){
-		let refused = false;
-
-		this.getRequest('yespo_resume_export_data', 'yespo_resume_export_data_nonce', this.yespoResumeExportDataNonce, (response) => {
-			let answer = null;
-			try { answer = JSON.parse(response); } catch (error) {}
-
-			if (answer && answer.success === false) {
-				// the site cannot send now (idle, data update): the message of the server is shown, the run stays paused
-				refused = true;
-				this.showRunRefusal(this.getRefusalMessage(answer.data));
-			} else {
-				this.percentTransfered = parseInt(response);
-			}
-		}, (xhr) => {
-			refused = true;
-			this.showRunRefusal(this.getResponseMessage(xhr));
-		}).then(() => {
-			if (refused) {
-				if (document.querySelector('#resume-send-data')) document.querySelector('#resume-send-data').disabled = false;
-				return;
-			}
-
-			this.stopExportEventListener();
-			this.getNumberDataExport();
-		});
-
-	}
-
-	// text of a refusal answer of the server ({reason, message}), a general one without a message
-	getRefusalMessage(data){
-		return (data && data.message) ? data.message : this.error;
-	}
-
-	// message of a refused Pause or Resume under the run form
-	showRunRefusal(message){
-		const place = document.querySelector('.settingsSection .formBlock');
-		if (!place) return;
-		const old = place.querySelector('.runRefusal');
-		if (old) old.remove();
-		const errorBlock = this.createElement('div', { className: 'errorAPiKey runRefusal' });
-		errorBlock.appendChild(this.createElement('p', {}, message));
-		place.appendChild(errorBlock);
-	}
-
-	//ERROR PAGE
-	showErrorPage(percent, code) {
-		this.appendUserPanel(
-			'.userPanel',
-			'progressContainerStopped',
-			'exportProgressBarStopped',
-			this.h1,
-			percent,
-			'percentRed',
-			'error',
-			parseInt(code)
-		);
-	}
-
 
 	changeConfigurationStatus(action, service, nonceName, nonceAction) {
 		const formData = new FormData();
@@ -1224,104 +949,6 @@ class YespoExportData {
 				document.querySelector(this.setConfiguringWebtrackingScript)?.removeAttribute('disabled');
 			});
 	}
-
-	/** follow the run: the bar shows the phase that is running (contacts, then orders) **/
-
-	processExport() {
-		if (this.pollTimer) clearTimeout(this.pollTimer);
-		this.pollTimer = null;
-
-		this.getProcessData(
-			'yespo_get_process_export_users_data_to_esputnik',
-			'yespo_get_process_export_users_data_to_esputnik_nonce',
-			this.yespoGetProcessExportUsersDataToEsputnikNonce,
-			(response) => {
-				response = JSON.parse(response);
-
-				if (response.status === 'active') {
-					this.completedContactsPolls = 0;
-
-					if (response.code && parseInt(response.code) === 0) {
-						// Yespo does not answer: the export waits and goes on by itself
-						if (document.querySelector('.processPercent')) response.percent = document.querySelector('.processPercent').innerText;
-						if (!document.querySelector('.messageIconError')) this.showErrorPage(response.percent, '555');
-					} else if (document.querySelector('.messageIconError')) {
-						// the export goes on again: the progress is drawn again
-						this.getNumberDataExport();
-						return;
-					} else {
-						this.updateProgress(response.percent, 'export');
-					}
-
-					this.pollTimer = setTimeout(() => this.processExport(), 5000);
-				} else if (response.status === 'error') {
-					if (document.querySelector('.processPercent')) response.percent = document.querySelector('.processPercent').innerText;
-					this.showErrorPage(response.percent, response.code);
-				} else if (response.status === 'completed') {
-					// Between the end of the contacts and the row of the orders the answer is completed in the phase contacts, as it
-					// is when the run ends without orders: ask a few more times before the page finishes.
-					if (response.phase === 'contacts' && (this.completedContactsPolls = (this.completedContactsPolls || 0) + 1) <= 3) {
-						this.pollTimer = setTimeout(() => this.processExport(), 5000);
-						return;
-					}
-
-					this.completedContactsPolls = 0;
-					this.updateProgress(100, 'export');
-				}
-			}
-		);
-	}
-
-	getProcessData(action, nonce, nonceValue, callback){
-		return new Promise((resolve, reject) => {
-			let xhr = new XMLHttpRequest();
-			xhr.open('GET', this.ajaxUrl + '?action=' + action + '&' + nonce + '=' + nonceValue, true);
-			xhr.onreadystatechange = function () {
-				if (xhr.readyState === 4 && xhr.status === 200) {
-					let response = xhr.responseText;
-					if (response) {
-						callback(response);
-					}
-					resolve();
-				} else if (xhr.status === 500) {
-					console.error('Internal Server Error:', xhr.responseText);
-					document.querySelector('.sendYespoAuthData').innerHTML = 'Internal Server Error. Please try again later.';
-					if (document.getElementById('sendYespoAuthData')) document.getElementById('sendYespoAuthData').disabled = false;
-				}
-
-
-			};
-			xhr.send();
-		});
-	}
-
-
-	updateProgress(progress, way) {
-
-		let progressBar = null;
-		if(way === 'export' && document.querySelector('#exportProgressBar')) progressBar = document.querySelector('#exportProgressBar');
-		else if(document.querySelector('#exportProgressBarStopped')) progressBar = document.querySelector('#exportProgressBarStopped');
-
-		if(document.querySelector('.processPercent ')) document.querySelector('.processPercent ').textContent = `${progress}%`;
-
-		if(progressBar){
-			progressBar.style.width = `${progress}%`;
-			if(progress > 0){
-				if(document.querySelector('.synhronizationStarted')) document.querySelector('.synhronizationStarted').innerHTML='';
-			}
-			if (progress >= 100) {
-
-				if (this.eventSource) {
-					this.eventSource.close();
-				}
-				if( document.querySelector('#stop-send-data') ) document.querySelector('#stop-send-data').disabled = true;
-				setTimeout(() => {
-					this.addSuccessMessage(this.success, true);
-				}, 5000);
-			}
-		}
-	}
-
 }
 
 // Draws what every synchronization block of the page has: the key error next to the title, the state, the progress status,
@@ -1606,6 +1233,11 @@ class YespoProductSync {
 		this.refresh();
 	}
 
+	// another part of the page found the key rejected: the state is read unless this section shows it already
+	onIdleReason(reason) {
+		if (this.root && reason !== this.state.idle_reason) this.refresh();
+	}
+
 	render() {
 		const state = this.state;
 		const idle = !!state.idle_reason;
@@ -1684,5 +1316,339 @@ class YespoProductSync {
 	}
 }
 
+// The Contacts and Orders sections: the two phases of the initial export, one run with contacts first, then orders. The page
+// is printed with its first state; the progress is asked again while the run goes on. The request that starts a run belongs
+// to the page (YespoExportData), which hands its answer over.
+class YespoExportSync {
+	constructor() {
+		const data = yespoVars.exportSync;
+
+		this.blocks = Array.from(document.querySelectorAll('.exportSyncSection'));
+		this.run = data.state;
+		this.texts = data.texts;
+		this.ajaxUrl = yespoVars.ajaxUrl;
+		this.nonces = {
+			yespo_get_process_export_users_data_to_esputnik: yespoVars.yespoGetProcessExportUsersDataToEsputnikNonce,
+			yespo_stop_export_data_to_yespo: yespoVars.yespoStopExportDataToYespoNonce,
+			yespo_resume_export_data: yespoVars.yespoResumeExportDataNonce
+		};
+
+		// number of the last request: the answer of an earlier one is out of date
+		this.request = 0;
+		// number of the request the shown state answers
+		this.shown = 0;
+		// Pause or Resume is running
+		this.busy = false;
+		// the progress was due while an action was running
+		this.refreshDue = false;
+		// the run a shown message belongs to, the message goes once the run has moved on; 'next': the run of the next
+		// answer; null: the message stays
+		this.messageRun = null;
+		this.timer = null;
+		// answers in a row that read as the switch from the contacts to the orders
+		this.switchAnswers = 0;
+		// set by the page: sends the request that starts a run, follows the state in its status panel and a rejected key
+		this.onRestart = null;
+		this.onStatus = null;
+		this.onUnauthorized = null;
+
+		this.addEventListeners();
+		this.render();
+		this.schedule();
+	}
+
+	addEventListeners() {
+		this.blocks.forEach(block => {
+			const toggle = block.querySelector('.yespoSyncToggle');
+			toggle.addEventListener('click', () => this.pause(toggle));
+			block.querySelectorAll('.exportSyncResume').forEach(button => {
+				button.addEventListener('click', () => this.resume(button));
+			});
+		});
+	}
+
+	// the number of a request about to be sent: the polling waits for its answer
+	start() {
+		clearTimeout(this.timer);
+		return ++this.request;
+	}
+
+	// shows the run of an answer, unless a later request was sent meanwhile
+	apply(run, ticket) {
+		if (ticket !== this.request) return;
+
+		if (!run || typeof run.status !== 'string') {
+			// not a run: the page is too old for its security check
+			this.showMessage(this.texts.requestFailed);
+			return;
+		}
+
+		const rejected = run.idle_reason === 'unauthorized' && this.run.idle_reason !== 'unauthorized';
+		// Between the end of the contacts and the row of the orders the run reads as completed in the phase contacts, as it
+		// does when it ends without orders.
+		this.switchAnswers = run.status === 'completed' && run.phase === 'contacts' ? this.switchAnswers + 1 : 0;
+		// an action puts the focus back itself
+		const focused = this.busy ? null : document.activeElement;
+
+		this.run = run;
+		this.shown = ticket;
+		if (this.messageRun === 'next') {
+			// the failure of the start request is not left beside a finished run
+			if (run.status === 'completed') this.showMessage('');
+			else this.messageRun = run;
+		} else if (this.messageRun && (run.status !== this.messageRun.status || run.phase !== this.messageRun.phase)) {
+			this.showMessage('');
+		}
+		if (this.onStatus) this.onStatus(run);
+		if (rejected && this.onUnauthorized) this.onUnauthorized();
+		this.render();
+		this.keepFocus(focused);
+		this.schedule();
+	}
+
+	// The next request of the progress: while the run goes on or the data of the plugin is updated, or to repeat a request
+	// that failed; else once, when a pause of the account ends.
+	schedule(again = false) {
+		clearTimeout(this.timer);
+		const running = this.run.status === 'active' && !this.run.idle_reason && !this.isOrdersWaiting(this.run);
+		const switching = this.switchAnswers > 0 && this.switchAnswers <= 3;
+		let delay = 0;
+
+		if (running || switching || again || this.run.migrating_text) delay = 5000;
+		else if (this.run.pause_left > 0) delay = (this.run.pause_left + 1) * 1000;
+
+		if (!this.busy && delay) this.timer = setTimeout(() => this.refresh(), delay);
+	}
+
+	// reads the progress: it starts and changes nothing
+	async refresh() {
+		if (this.busy) {
+			this.refreshDue = true;
+			return;
+		}
+
+		const ticket = this.start();
+		const answer = await this.send('yespo_get_process_export_users_data_to_esputnik');
+
+		if (ticket !== this.request) return;
+
+		if (answer.status === 200 && answer.data && typeof answer.data.status === 'string') {
+			// an earlier version left a run that reads as blocked: once it moves again the page asks for it anew
+			if (this.isBlocked(this.run) && answer.data.status === 'active' && !this.isBlocked(answer.data) && this.onRestart) {
+				this.onRestart();
+			} else {
+				this.apply(answer.data, ticket);
+			}
+		} else if (answer.status === 0 || answer.status >= 500 || answer.data === undefined) {
+			// no answer, a server error or an unreadable answer: it may pass
+			this.schedule(true);
+		} else {
+			// refused: asking again would not help
+			this.showMessage(this.getFailureText(answer, this.texts.requestFailed));
+		}
+	}
+
+	// The answer of an AJAX action: the HTTP status (0 without an answer) and the decoded JSON, undefined when it cannot be read.
+	async send(action) {
+		let status = 0;
+		let data;
+
+		try {
+			const response = await fetch(`${this.ajaxUrl}?action=${action}&${action}_nonce=${this.nonces[action]}`, { credentials: 'same-origin' });
+			status = response.status;
+			data = await response.json();
+		} catch (error) {
+			console.error('Request failed:', action, error);
+		}
+
+		return { status, data };
+	}
+
+	// the message of a refusal ({reason, message}), else the given text
+	getFailureText(answer, text) {
+		return answer.data?.data?.message || text;
+	}
+
+	pause(button) {
+		this.act(button, async ticket => {
+			const answer = await this.send('yespo_stop_export_data_to_yespo');
+
+			if (answer.status === 200 && answer.data && typeof answer.data.status === 'string') {
+				this.apply(answer.data, ticket);
+				return '';
+			}
+
+			return this.getFailureText(answer, this.texts.error);
+		});
+	}
+
+	resume(button) {
+		this.act(button, async () => {
+			const answer = await this.send('yespo_resume_export_data');
+
+			// the answer of a resumed run is its percent only; a refusal leaves the run paused
+			if (answer.status !== 200 || answer.data?.success === false) return this.getFailureText(answer, this.texts.error);
+
+			if (this.onRestart) await this.onRestart();
+			return '';
+		});
+	}
+
+	// One action at a time: the buttons wait, the polling stops and what was asked for before is dropped. The step answers the
+	// message of a refusal, an empty text otherwise. The state is read again when the action has not shown a newer one.
+	async act(button, step) {
+		if (this.busy) return;
+		this.busy = true;
+		const ticket = this.start();
+		this.showMessage('');
+		this.render();
+
+		const refusal = await step(ticket);
+
+		this.busy = false;
+		if (refusal) this.showMessage(refusal, this.run);
+		this.render();
+		this.restoreFocus(button);
+
+		const due = this.refreshDue;
+		this.refreshDue = false;
+
+		if (refusal || due || this.shown < ticket) this.refresh();
+		else this.schedule();
+	}
+
+	// the waiting button dropped the focus: back to it, else to the button that took its place, else to the title
+	restoreFocus(button) {
+		if (document.activeElement && document.activeElement !== document.body) return;
+
+		const block = button.closest('.exportSyncSection');
+		const targets = [button, ...block.querySelectorAll('.yespoSyncToggle, .exportSyncResume'), block.querySelector('.yespoSyncTitle')];
+		targets.find(element => !element.disabled && element.offsetParent !== null)?.focus({ preventScroll: true });
+	}
+
+	// A new state hid the focused button of a section: the focus goes to the Pause or Resume button that is there now, else to
+	// the title of the section it was in. Focus that is elsewhere is left alone.
+	keepFocus(focused) {
+		const block = this.blocks.find(item => item.contains(focused));
+		if (!block || focused.offsetParent !== null) return;
+
+		const buttons = this.blocks.filter(item => item !== block).flatMap(item => Array.from(item.querySelectorAll('.yespoSyncToggle, .exportSyncResume')));
+		const target = buttons.find(element => !element.disabled && element.offsetParent !== null) || block.querySelector('.yespoSyncTitle');
+		target.focus({ preventScroll: true });
+	}
+
+	// The key check of the page may find another state of the key than the one shown: the progress is read then. Answers
+	// whether the page may write the verdict in its status line: not over a newer answer about the progress, and not when the
+	// site is idle for a reason the check does not look at.
+	onKeyCheck(auth) {
+		const reasons = { success: '', incorrect: 'unauthorized', account_taken: 'account_taken', no_key: 'no_key' };
+		if (!(auth in reasons) || reasons[auth] === this.run.idle_reason) return true;
+
+		this.refresh();
+		return !this.shown && !['site_flag', 'plugin_inactive'].includes(this.run.idle_reason);
+	}
+
+	onKeySave() {
+		this.showMessage('');
+	}
+
+	// another part of the page found the key rejected: the progress is read unless these sections show it already
+	onIdleReason(reason) {
+		if (reason !== this.run.idle_reason) this.refresh();
+	}
+
+	// an orders run is open and WooCommerce is not active: nothing can move it, but it is shown
+	isOrdersWaiting(run) {
+		return !run.woocommerce && run.phase === 'orders' && !['none', 'completed'].includes(run.status);
+	}
+
+	// the orders have no section without WooCommerce, except for an open run
+	isOnPage(phase) {
+		return phase !== 'orders' || this.run.woocommerce || this.isOrdersWaiting(this.run);
+	}
+
+	// a run that an earlier version left active with the code 0: Yespo did not answer
+	isBlocked(run) {
+		return run.status === 'active' && run.code === '0';
+	}
+
+	render() {
+		const run = this.run;
+		const idle = !!run.idle_reason;
+		const statusTexts = {
+			none: this.texts.notStarted,
+			active: this.texts.inProgress,
+			stopped: this.texts.paused,
+			completed: this.texts.complete
+		};
+
+		this.blocks.forEach(root => {
+			const phase = root.dataset.phase;
+			const block = run.blocks[phase];
+			// the notices and the buttons of the run are in the block of the phase it is in
+			const current = run.phase === phase;
+			const blocked = current && (this.isBlocked(run) || (block.status === 'error' && run.code === '555'));
+			const failed = blocked || (current && block.status === 'error');
+			const waiting = current && this.isOrdersWaiting(run);
+			const shows = (selector, visible) => {
+				root.querySelectorAll(selector).forEach(element => element.hidden = !visible);
+			};
+
+			root.hidden = !run.connected || !this.isOnPage(phase);
+
+			let error = '';
+			// an open run without WooCommerce has no error box, unless the key was rejected: nothing can be done about it there
+			if (failed && !idle && (!waiting || run.code === '401')) {
+				if (blocked) error = this.texts.blocked;
+				else error = run.code === '401' ? this.texts.invalidKey : this.texts.error;
+			}
+
+			yespoRenderSyncBlock(root, {
+				status: idle || failed ? '' : statusTexts[block.status],
+				keyError: run.idle_reason === 'unauthorized' ? this.texts.invalidKey : '',
+				counters: block.counters,
+				error: error
+			});
+
+			const running = current && !waiting && !idle && !failed && block.status === 'active';
+
+			shows('.yespoSyncToggle', running);
+			shows('.exportSyncNote', running);
+			shows('.exportSyncPaused', current && !waiting && !idle && block.status === 'stopped');
+			shows('.exportSyncNoOrders', waiting && !idle);
+			shows('.yespoSyncSummary', block.status === 'completed');
+			// no Resume for a rejected key; nothing to press while an earlier version's run is blocked
+			shows('.yespoSyncError .exportSyncResume', !blocked && !waiting && run.code !== '401');
+			shows('.exportSyncSupport', !blocked);
+
+			this.showNotice(root, '.exportSyncWaiting', current && !waiting && block.status === 'active' ? run.pause_text : '');
+			this.showNotice(root, '.exportSyncMigrating', phase === 'contacts' ? run.migrating_text : '');
+
+			root.querySelectorAll('.yespoSyncToggle, .exportSyncResume').forEach(button => button.disabled = this.busy);
+		});
+	}
+
+	// a notice of a section; an empty text hides it
+	showNotice(root, selector, text) {
+		const box = root.querySelector(selector);
+		box.hidden = !text;
+		box.querySelector('p').textContent = text;
+	}
+
+	// the request that starts a run got an empty answer: the message belongs to the state that is read next
+	showFailure() {
+		this.showMessage(this.texts.requestFailed, 'next');
+	}
+
+	// The message of a refusal, in the section of the phase the run is in (the first one when that section is not there); an
+	// empty text removes it. messageRun: see the constructor.
+	showMessage(message, messageRun = null) {
+		this.messageRun = message ? messageRun : null;
+		const current = this.blocks.find(block => block.dataset.phase === this.run.phase && this.isOnPage(this.run.phase)) || this.blocks[0];
+
+		this.blocks.forEach(block => this.showNotice(block, '.yespoSyncMessage', block === current ? message : ''));
+	}
+}
+
 const yespoProductSync = new YespoProductSync();
-new YespoExportData(yespoProductSync);
+new YespoExportData(yespoProductSync, new YespoExportSync());

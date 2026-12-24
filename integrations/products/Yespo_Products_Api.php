@@ -97,7 +97,7 @@ class Yespo_Products_Api
 			)
 		);
 
-		// The send pause and the 401 state of the account; no remote log of the answer.
+		// The send pause and the 401 state of the account; the remote log entry of the request is written by the callers.
 		( new Yespo_Send_Queue() )->after_request( $response, '', 0, false, false, false );
 
 		return $this->read_response( $response, $this->get_ids( $products ) );

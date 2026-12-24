@@ -303,7 +303,7 @@ class Yespo_Products_Pass
 
 		( new Yespo_Logger() )->write_to_file( 'PRODUCT SYNC FAILED', array( 'blog' => (int) get_current_blog_id() ), 'a batch of the pass was answered ' . $result->code . ' (' . $result->status . '), the pass stops' );
 
-		Yespo_Logging_Remote::product_sync_failed( $result->status, $result->body, $result->code );
+		Yespo_Logging_Remote::product_sync_failed( $result->status );
 	}
 
 	/**

@@ -111,7 +111,7 @@ class Yespo_Admin_State
 	public static function get_idle_text( $reason ) {
 		switch ( $reason ) {
 			case Yespo_Site_State::REASON_UNAUTHORIZED:
-				return __( 'Yespo rejected the API key of this site, so no data is sent. Enter a valid API key to resume synchronization.', 'yespo-cdp' );
+				return __( 'Yespo rejected the API key of this site, so no data is sent. Enter a valid API key with Full access permissions to resume synchronization.', 'yespo-cdp' );
 			case Yespo_Site_State::REASON_ACCOUNT_TAKEN:
 				return __( 'The Yespo account of this site may already be in use on another site (for example, if this site is a copy of another one), so no data is sent. Enter an API key for this site to connect it.', 'yespo-cdp' );
 			case Yespo_Site_State::REASON_NO_KEY:
@@ -233,5 +233,14 @@ class Yespo_Admin_State
 		}
 
 		return $lines;
+	}
+
+	/**
+	 * The error of a key that Yespo does not accept: under the field of the key form, after the key check and after a key save.
+	 *
+	 * @return string
+	 */
+	public static function get_invalid_key_text() {
+		return __( 'Invalid API key. Please enter a valid API key with Full access permissions. No data will be lost.', 'yespo-cdp' );
 	}
 }

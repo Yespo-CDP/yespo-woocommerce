@@ -7,8 +7,7 @@ class Yespo_Localization
 	public static function localize_template(){
 		return wp_localize_script( YESPO_TEXTDOMAIN . '-settings-admin', 'yespoVars', array(
 			'error' => esc_html__( 'Some error have occurred. Try to resume synchronization. If it doesn’t help, contact Support', 'yespo-cdp' ),
-			'error401' => esc_html__( 'Invalid API key. Please enter a valid API key. No data will be lost.', 'yespo-cdp' ),
-			'invalidAPIKey' => esc_html__( 'Invalid API key.', 'yespo-cdp' ),
+			'error401' => esc_html( Yespo_Admin_State::get_invalid_key_text() ),
 			'statusConnected' => esc_html( Yespo_Admin_State::get_connected_text() ),
 			'statusUnauthorized' => esc_html( Yespo_Admin_State::get_idle_text( Yespo_Site_State::REASON_UNAUTHORIZED ) ),
 			'statusNoKey' => esc_html( Yespo_Admin_State::get_idle_text( Yespo_Site_State::REASON_NO_KEY ) ),

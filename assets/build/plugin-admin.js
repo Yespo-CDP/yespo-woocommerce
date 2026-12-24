@@ -14,8 +14,7 @@ class YespoExportData {
 		}
 
 		this.error = yespoVars.error;
-		//this.error401 = yespoVars.error401;
-		this.error401 = yespoVars.invalidAPIKey;
+		this.error401 = yespoVars.error401;
 		// texts of the status line of the page, which the key check updates (the line itself is printed by PHP)
 		this.statusConnected = yespoVars.statusConnected;
 		this.statusUnauthorized = yespoVars.statusUnauthorized;

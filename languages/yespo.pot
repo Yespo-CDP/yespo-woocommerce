@@ -468,7 +468,7 @@ msgid "Contact Support"
 msgstr ""
 
 #: backend/views/product-sync.php:69
-#: integrations/esputnik/Yespo_Localization.php:35
+#: integrations/esputnik/Yespo_Localization.php:34
 msgid "Try again"
 msgstr ""
 
@@ -485,50 +485,49 @@ msgid "Cancel"
 msgstr ""
 
 #: backend/views/product-sync.php:79
-#: integrations/esputnik/Yespo_Localization.php:45
-#: integrations/esputnik/Yespo_Localization.php:85
-msgid "Disable"
-msgstr ""
-
-#: integrations/esputnik/Yespo_Localization.php:11
-#: integrations/esputnik/Yespo_Localization.php:88
-#: integrations/esputnik/Yespo_Localization.php:110
-msgid "Invalid API key."
-msgstr ""
-
 #: integrations/esputnik/Yespo_Localization.php:44
 #: integrations/esputnik/Yespo_Localization.php:84
-msgid "Enable"
-msgstr ""
-
-#: integrations/esputnik/Yespo_Localization.php:82
-msgid "Enabled"
-msgstr ""
-
-#: integrations/esputnik/Yespo_Localization.php:83
-msgid "Disabled"
-msgstr ""
-
-#: integrations/esputnik/Yespo_Localization.php:86
-#: integrations/esputnik/Yespo_Localization.php:107
-msgid "In progress"
+msgid "Disable"
 msgstr ""
 
 #: integrations/esputnik/Yespo_Localization.php:87
 #: integrations/esputnik/Yespo_Localization.php:109
+msgid "Invalid API key."
+msgstr ""
+
+#: integrations/esputnik/Yespo_Localization.php:43
+#: integrations/esputnik/Yespo_Localization.php:83
+msgid "Enable"
+msgstr ""
+
+#: integrations/esputnik/Yespo_Localization.php:81
+msgid "Enabled"
+msgstr ""
+
+#: integrations/esputnik/Yespo_Localization.php:82
+msgid "Disabled"
+msgstr ""
+
+#: integrations/esputnik/Yespo_Localization.php:85
+#: integrations/esputnik/Yespo_Localization.php:106
+msgid "In progress"
+msgstr ""
+
+#: integrations/esputnik/Yespo_Localization.php:86
+#: integrations/esputnik/Yespo_Localization.php:108
 msgid "Complete"
 msgstr ""
 
-#: integrations/esputnik/Yespo_Localization.php:89
+#: integrations/esputnik/Yespo_Localization.php:88
 msgid "Choose a brand source"
 msgstr ""
 
-#: integrations/esputnik/Yespo_Localization.php:90
+#: integrations/esputnik/Yespo_Localization.php:89
 msgid "The brand source was saved."
 msgstr ""
 
-#: integrations/esputnik/Yespo_Localization.php:91
-#: integrations/esputnik/Yespo_Localization.php:113
+#: integrations/esputnik/Yespo_Localization.php:90
+#: integrations/esputnik/Yespo_Localization.php:112
 msgid "The request failed. Reload the page and try again."
 msgstr ""
 
@@ -598,16 +597,16 @@ msgstr ""
 msgid "YITH Brands"
 msgstr ""
 
-#: functions/functions.php:479
+#: functions/functions.php:559
 msgid "The security check failed. Reload the page and try again."
 msgstr ""
 
-#: functions/functions.php:919
+#: functions/functions.php:999
 msgid "WooCommerce is not active."
 msgstr ""
 
 #: integrations/esputnik/Yespo_Admin_State.php:114
-msgid "Yespo rejected the API key of this site, so no data is sent. Enter a valid API key to resume synchronization."
+msgid "Yespo rejected the API key of this site, so no data is sent. Enter a valid API key with Full access permissions to resume synchronization."
 msgstr ""
 
 #: integrations/esputnik/Yespo_Admin_State.php:116
@@ -669,19 +668,19 @@ msgid "Resume"
 msgstr ""
 
 #: integrations/esputnik/Yespo_Localization.php:9
-#: integrations/esputnik/Yespo_Localization.php:111
+#: integrations/esputnik/Yespo_Localization.php:110
 msgid "Some error have occurred. Try to resume synchronization. If it doesn’t help, contact Support"
 msgstr ""
 
-#: integrations/esputnik/Yespo_Localization.php:106
+#: integrations/esputnik/Yespo_Localization.php:105
 msgid "Not started"
 msgstr ""
 
-#: integrations/esputnik/Yespo_Localization.php:108
+#: integrations/esputnik/Yespo_Localization.php:107
 msgid "Paused"
 msgstr ""
 
-#: integrations/esputnik/Yespo_Localization.php:112
+#: integrations/esputnik/Yespo_Localization.php:111
 msgid "Outgoing activity on the server is blocked. Please contact your provider to resolve this issue. Data synchronization will automatically be resumed without any data loss once the issue is resolved."
 msgstr ""
 
@@ -692,4 +691,18 @@ msgstr ""
 
 #: integrations/esputnik/Yespo_Admin_State.php:191
 msgid "The plugin data is being updated after the plugin update. The data export starts when it is done."
+msgstr ""
+
+#: integrations/esputnik/Yespo_Admin_State.php:244
+msgid "Invalid API key. Please enter a valid API key with Full access permissions. No data will be lost."
+msgstr ""
+
+#: functions/functions.php:129
+msgid "Product sync with Yespo is off. Choose the brand source and enable it to send your products."
+msgstr ""
+
+#: functions/functions.php:85
+#: functions/functions.php:92
+#: functions/functions.php:131
+msgid "Open the Yespo settings"
 msgstr ""

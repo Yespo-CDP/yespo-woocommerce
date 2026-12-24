@@ -66,7 +66,8 @@ function yespo_refuse_when_migrating( $where ) {
 /**
  * Notices of the Yespo connection of the current site, built from the stored state only (no call to Yespo).
  *
- * @return array[] Each: type (error or warning), text, and optionally link_url and link_text (a link after the text).
+ * @return array[] Each: type (error, warning or info), text, and optionally link_url and link_text (a link after the text) and
+ *                 dismiss_action (the admin AJAX action that stores that the user closed the notice).
  */
 function yespo_get_admin_notices() {
 	$state    = \Yespo\Integrations\Esputnik\Yespo_Admin_State::get();
@@ -122,6 +123,16 @@ function yespo_get_admin_notices() {
 		$notices[] = array_merge( array( 'type' => 'warning' ), \Yespo\Integrations\Esputnik\Yespo_Admin_State::get_address_changed_item( $state['address_changed'] ) );
 	}
 
+	if ( yespo_is_product_sync_notice_due() ) {
+		$notices[] = array(
+			'type'           => 'info',
+			'text'           => __( 'Product sync with Yespo is off. Choose the brand source and enable it to send your products.', 'yespo-cdp' ),
+			'link_url'       => $settings,
+			'link_text'      => __( 'Open the Yespo settings', 'yespo-cdp' ),
+			'dismiss_action' => 'yespo_dismiss_product_sync_notice',
+		);
+	}
+
 	return $notices;
 }
 
@@ -149,6 +160,20 @@ function yespo_admin_notices_function() {
 
 		if ( ! empty( $notice['dismiss_url'] ) ) {
 			$links .= ' <a href="' . esc_url( $notice['dismiss_url'] ) . '">' . esc_html( $notice['dismiss_text'] ) . '</a>';
+		}
+
+		// A notice with the close button of WordPress: the script stores that the user closed it.
+		if ( ! empty( $notice['dismiss_action'] ) ) {
+			wp_enqueue_script( YESPO_TEXTDOMAIN . '-admin-notices', plugins_url( 'assets/build/plugin-notices.js', YESPO_PLUGIN_ABSOLUTE ), array(), (string) filemtime( YESPO_PLUGIN_ROOT . 'assets/build/plugin-notices.js' ), true );
+
+			printf(
+				'<div class="notice notice-%1$s is-dismissible yespoDismissibleNotice" data-action="%2$s" data-nonce="%3$s"><p>%4$s</p></div>',
+				esc_attr( $notice['type'] ),
+				esc_attr( $notice['dismiss_action'] ),
+				esc_attr( wp_create_nonce( $notice['dismiss_action'] ) ),
+				esc_html( $notice['text'] ) . wp_kses_post( $links )
+			);
+			continue;
 		}
 
 		echo '<div class="notice notice-' . esc_attr( $notice['type'] ) . '"><p>' . esc_html( $notice['text'] ) . wp_kses_post( $links ) . '</p></div>';
@@ -180,6 +205,61 @@ function yespo_dismiss_address_changed_function() {
 	exit;
 }
 add_action( 'admin_init', 'yespo_dismiss_address_changed_function' );
+
+/**
+ * Is the "product sync is off" notice due for the current user: the sync was never on, the account of the site is known,
+ * WooCommerce is active and the user has not closed the notice of this account. Read from the site itself. The caller has
+ * checked that the site can send and that the user is an administrator.
+ *
+ * @return bool
+ */
+function yespo_is_product_sync_notice_due() {
+	if ( ! class_exists( 'WooCommerce' ) ) {
+		return false;
+	}
+
+	$org_id = \Yespo\Integrations\Esputnik\Yespo_Marks::get_org_id();
+
+	if ( '' === $org_id || \Yespo\Integrations\Products\Yespo_Product_Sync_State::has_ever_enabled() ) {
+		return false;
+	}
+
+	return get_user_meta( get_current_user_id(), yespo_get_product_sync_notice_meta_key(), true ) !== $org_id;
+}
+
+/**
+ * The user meta that keeps the account the user closed the "product sync is off" notice for, one per site.
+ *
+ * @return string
+ */
+function yespo_get_product_sync_notice_meta_key() {
+	global $wpdb;
+
+	return $wpdb->get_blog_prefix() . 'yespo_product_sync_notice';
+}
+
+/***
+ * Close the "product sync is off" notice for the current user on the current site, for the account the site has now.
+ */
+function yespo_dismiss_product_sync_notice_function() {
+
+	if ( ! current_user_can( 'manage_options' ) ) {
+		wp_send_json_error( array( 'status' => 'forbidden', 'message' => yespo_get_security_check_message() ), 403 );
+	}
+
+	if ( ! isset( $_POST['yespo_dismiss_product_sync_notice_nonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['yespo_dismiss_product_sync_notice_nonce'] ) ), 'yespo_dismiss_product_sync_notice' ) ) {
+		wp_send_json_error( array( 'status' => 'invalid_nonce', 'message' => yespo_get_security_check_message() ), 403 );
+	}
+
+	$org_id = \Yespo\Integrations\Esputnik\Yespo_Marks::get_org_id();
+
+	if ( '' !== $org_id ) {
+		update_user_meta( get_current_user_id(), yespo_get_product_sync_notice_meta_key(), $org_id );
+	}
+
+	wp_send_json_success();
+}
+add_action( 'wp_ajax_yespo_dismiss_product_sync_notice', 'yespo_dismiss_product_sync_notice_function' );
 
 
 /*** Get profile username on Yespo ***/
@@ -340,7 +420,7 @@ function yespo_save_settings_via_form_function() {
 			}
 			wp_send_json(array(
 				'status' => 'error',
-				'message' => wp_kses_post('<div class="errorAPiKey"><p>' . __("Invalid API key", 'yespo-cdp') . '</p></div>'),
+				'message' => wp_kses_post('<div class="errorAPiKey"><p>' . esc_html(\Yespo\Integrations\Esputnik\Yespo_Admin_State::get_invalid_key_text()) . '</p></div>'),
 				'total' => esc_html__("Completed unsuccessfully!", 'yespo-cdp'),
 			));
 		}

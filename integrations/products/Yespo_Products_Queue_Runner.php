@@ -6,6 +6,7 @@ use Yespo\Integrations\Esputnik\Yespo_Pending_Deletes;
 use Yespo\Integrations\Esputnik\Yespo_Send_Queue;
 use Yespo\Integrations\Esputnik\Yespo_Site_State;
 use Yespo\Integrations\Webtracking\Yespo_Logger;
+use Yespo\Integrations\Webtracking\Yespo_Logging_Remote;
 
 /**
  * The Action Scheduler action of the product sync: sends the products of the queue (Yespo_Products_Queue) of the current
@@ -275,6 +276,8 @@ class Yespo_Products_Queue_Runner
 
 			$result = $api->send( $batch, $language, $options );
 
+			Yespo_Logging_Remote::products_bulk( $result, $ids, false, $deadline );
+
 			switch ( $result->status ) {
 				case Yespo_Products_Result::WAIT:
 					return $result->wait;
@@ -305,7 +308,10 @@ class Yespo_Products_Queue_Runner
 			// The visible pass stops at a request rejected as a whole and keeps its products; changed products and those of the
 			// nightly pass are marked as rejected.
 			if ( null !== $cursor && ! $night && in_array( $result->status, array( Yespo_Products_Result::BAD_REQUEST, Yespo_Products_Result::FORBIDDEN ), true ) ) {
+				// The log of the stopped pass takes what is left of the run, one second at least.
+				Yespo_Logging_Remote::limit_time( max( 1, $deadline - microtime( true ) ) );
 				Yespo_Products_Pass::fail( $state, $result );
+				Yespo_Logging_Remote::limit_time( null );
 
 				return false;
 			}

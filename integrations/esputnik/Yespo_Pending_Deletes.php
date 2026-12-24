@@ -474,7 +474,7 @@ class Yespo_Pending_Deletes
 		}
 
 		try {
-			return self::send_product_rows( $state );
+			return self::send_product_rows( $state, $deadline );
 		} finally {
 			Yespo_Products_Queue_Runner::resume( $lock );
 		}
@@ -485,10 +485,11 @@ class Yespo_Pending_Deletes
 	 * final: the pending rows go; the row of an accepted product leaves the table of the sync, a rejected one is marked failed
 	 * there. Called while no product can be sent; the rows are read now, as a run may just have dropped some.
 	 *
-	 * @param array $state State of the sync.
+	 * @param array $state    State of the sync.
+	 * @param float $deadline Time (microtime) the run has to be over at.
 	 * @return int|null As send_products().
 	 */
-	private static function send_product_rows( array $state ) {
+	private static function send_product_rows( array $state, $deadline ) {
 		$rows = self::get_rows( array( self::TYPE_PRODUCT ), Yespo_Products_Batcher::get_default_size() );
 
 		if ( empty( $rows ) ) {
@@ -514,6 +515,8 @@ class Yespo_Pending_Deletes
 
 		// The client keeps the pause and the 401 state of the account itself.
 		$result = ( new Yespo_Products_Api() )->delete( $items, $options );
+
+		Yespo_Logging_Remote::products_bulk( $result, array_column( $items, 'productId' ), true, $deadline );
 
 		if ( Yespo_Products_Result::WAIT === $result->status ) {
 			return $result->wait;

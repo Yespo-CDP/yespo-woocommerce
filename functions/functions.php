@@ -98,8 +98,7 @@ function yespo_get_admin_notices() {
 	if ( $state['pause_until'] > 0 ) {
 		$notices[] = array(
 			'type' => 'warning',
-			/* translators: %s: date and time the sending resumes at. */
-			'text' => sprintf( __( 'Yespo is unavailable. Sending data to Yespo is paused until %s and resumes by itself.', 'yespo-cdp' ), wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), $state['pause_until'] ) ),
+			'text' => \Yespo\Integrations\Esputnik\Yespo_Admin_State::get_pause_text( $state['pause_until'] ),
 		);
 	}
 

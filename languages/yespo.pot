@@ -450,27 +450,25 @@ msgid "The selected brand source is not available, so the product brand is not s
 msgstr ""
 
 #: backend/views/product-sync.php:45
-#: integrations/esputnik/Yespo_Localization.php:28
+#: backend/views/export-sync.php:37
 msgid "Total"
 msgstr ""
 
 #: backend/views/product-sync.php:49
-#: integrations/esputnik/Yespo_Localization.php:26
 msgid "Synchronized"
 msgstr ""
 
 #: backend/views/product-sync.php:53
-#: integrations/esputnik/Yespo_Localization.php:27
 msgid "Failed"
 msgstr ""
 
 #: backend/views/product-sync.php:65
-#: integrations/esputnik/Yespo_Localization.php:35
+#: backend/views/export-sync.php:69
 msgid "Contact Support"
 msgstr ""
 
 #: backend/views/product-sync.php:69
-#: integrations/esputnik/Yespo_Localization.php:53
+#: integrations/esputnik/Yespo_Localization.php:35
 msgid "Try again"
 msgstr ""
 
@@ -487,46 +485,50 @@ msgid "Cancel"
 msgstr ""
 
 #: backend/views/product-sync.php:79
-#: integrations/esputnik/Yespo_Localization.php:63
-#: integrations/esputnik/Yespo_Localization.php:102
+#: integrations/esputnik/Yespo_Localization.php:45
+#: integrations/esputnik/Yespo_Localization.php:85
 msgid "Disable"
 msgstr ""
 
-#: integrations/esputnik/Yespo_Localization.php:15
-#: integrations/esputnik/Yespo_Localization.php:105
+#: integrations/esputnik/Yespo_Localization.php:11
+#: integrations/esputnik/Yespo_Localization.php:88
+#: integrations/esputnik/Yespo_Localization.php:110
 msgid "Invalid API key."
 msgstr ""
 
-#: integrations/esputnik/Yespo_Localization.php:62
-#: integrations/esputnik/Yespo_Localization.php:101
+#: integrations/esputnik/Yespo_Localization.php:44
+#: integrations/esputnik/Yespo_Localization.php:84
 msgid "Enable"
 msgstr ""
 
-#: integrations/esputnik/Yespo_Localization.php:99
+#: integrations/esputnik/Yespo_Localization.php:82
 msgid "Enabled"
 msgstr ""
 
-#: integrations/esputnik/Yespo_Localization.php:100
+#: integrations/esputnik/Yespo_Localization.php:83
 msgid "Disabled"
 msgstr ""
 
-#: integrations/esputnik/Yespo_Localization.php:103
+#: integrations/esputnik/Yespo_Localization.php:86
+#: integrations/esputnik/Yespo_Localization.php:107
 msgid "In progress"
 msgstr ""
 
-#: integrations/esputnik/Yespo_Localization.php:104
+#: integrations/esputnik/Yespo_Localization.php:87
+#: integrations/esputnik/Yespo_Localization.php:109
 msgid "Complete"
 msgstr ""
 
-#: integrations/esputnik/Yespo_Localization.php:106
+#: integrations/esputnik/Yespo_Localization.php:89
 msgid "Choose a brand source"
 msgstr ""
 
-#: integrations/esputnik/Yespo_Localization.php:107
+#: integrations/esputnik/Yespo_Localization.php:90
 msgid "The brand source was saved."
 msgstr ""
 
-#: integrations/esputnik/Yespo_Localization.php:108
+#: integrations/esputnik/Yespo_Localization.php:91
+#: integrations/esputnik/Yespo_Localization.php:113
 msgid "The request failed. Reload the page and try again."
 msgstr ""
 
@@ -596,11 +598,11 @@ msgstr ""
 msgid "YITH Brands"
 msgstr ""
 
-#: functions/functions.php:480
+#: functions/functions.php:479
 msgid "The security check failed. Reload the page and try again."
 msgstr ""
 
-#: functions/functions.php:920
+#: functions/functions.php:919
 msgid "WooCommerce is not active."
 msgstr ""
 
@@ -622,4 +624,72 @@ msgstr ""
 
 #: integrations/esputnik/Yespo_Admin_State.php:122
 msgid "The plugin is not active on this site, so no data is sent."
+msgstr ""
+
+#: backend/views/export-sync.php:12
+msgid "Contacts"
+msgstr ""
+
+#: backend/views/export-sync.php:13
+msgid "Orders"
+msgstr ""
+
+#: backend/views/export-sync.php:30
+msgid "The export of orders can continue when WooCommerce is active again."
+msgstr ""
+
+#: backend/views/export-sync.php:22
+msgid "Pause"
+msgstr ""
+
+#: backend/views/export-sync.php:34
+msgid "The first data export will take some time; it will happen in the background, and it is not necessary to stay on the page"
+msgstr ""
+
+#: backend/views/export-sync.php:41
+msgid "Processed"
+msgstr ""
+
+#. translators: counter label: how many items are still to be processed.
+#: backend/views/export-sync.php:46
+msgid "Left"
+msgstr ""
+
+#: backend/views/export-sync.php:50
+msgid "These numbers are of the last export."
+msgstr ""
+
+#: backend/views/export-sync.php:54
+msgid "The synchronization process has been paused; you can resume it from the moment of pausing without losing the previous progress"
+msgstr ""
+
+#: backend/views/export-sync.php:58
+#: backend/views/export-sync.php:73
+msgid "Resume"
+msgstr ""
+
+#: integrations/esputnik/Yespo_Localization.php:9
+#: integrations/esputnik/Yespo_Localization.php:111
+msgid "Some error have occurred. Try to resume synchronization. If it doesn’t help, contact Support"
+msgstr ""
+
+#: integrations/esputnik/Yespo_Localization.php:106
+msgid "Not started"
+msgstr ""
+
+#: integrations/esputnik/Yespo_Localization.php:108
+msgid "Paused"
+msgstr ""
+
+#: integrations/esputnik/Yespo_Localization.php:112
+msgid "Outgoing activity on the server is blocked. Please contact your provider to resolve this issue. Data synchronization will automatically be resumed without any data loss once the issue is resolved."
+msgstr ""
+
+#. translators: %s: date and time the sending resumes at.
+#: integrations/esputnik/Yespo_Admin_State.php:182
+msgid "Yespo is unavailable. Sending data to Yespo is paused until %s and resumes by itself."
+msgstr ""
+
+#: integrations/esputnik/Yespo_Admin_State.php:191
+msgid "The plugin data is being updated after the plugin update. The data export starts when it is done."
 msgstr ""

@@ -9,7 +9,8 @@ use Yespo\Integrations\Esputnik\Yespo_Marks;
  * counted from the table of the sync (Yespo_Products_Sync_Table).
  *
  * - enabled: the administrator turned the sync on (it is off for every connection until then, also after an update).
- * - ever_enabled: it was on at least once (only the notice "the sync is off" uses it).
+ * - ever_enabled: it was on at least once (used by the notice "the sync is off" and by the account_changed flag of the
+ *   status, Yespo_Products_Pass::get_status()).
  * - org_id: the Yespo account (orgId) the state belongs to; empty until the first write.
  * - locked_org_id: the orgId the brand source was locked for (after the first Enable); it survives an account change.
  * - run: idle, in_progress, complete or error; run_id: the full pass in progress or the last one (0 = none); total: the

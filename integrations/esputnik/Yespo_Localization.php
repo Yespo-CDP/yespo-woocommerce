@@ -75,8 +75,38 @@ class Yespo_Localization
 			'yespoProductSyncEnableNonce' => wp_create_nonce('yespo_product_sync_enable'),
 			'yespoProductSyncDisableNonce' => wp_create_nonce('yespo_product_sync_disable'),
 			'yespoProductSyncRetryNonce' => wp_create_nonce('yespo_product_sync_retry'),
-			'yespoProductSyncStatusNonce' => wp_create_nonce('yespo_product_sync_status')
+			'yespoProductSyncStatusNonce' => wp_create_nonce('yespo_product_sync_status'),
+
+			'productSync' => self::get_product_sync_data(),
 
 		));
+	}
+
+	/**
+	 * State and changing texts of the product sync section of the plugin page. The values of a nested array are not decoded by
+	 * wp_localize_script() and the page inserts them as text, so they are not escaped here.
+	 *
+	 * @return array|null Null without WooCommerce: the page has no section then.
+	 */
+	private static function get_product_sync_data() {
+		if ( ! class_exists( 'WooCommerce' ) ) {
+			return null;
+		}
+
+		return array(
+			'state' => \Yespo\Integrations\Products\Yespo_Products_Pass::get_status(),
+			'texts' => array(
+				'enabled'       => __( 'Enabled', 'yespo-cdp' ),
+				'disabled'      => __( 'Disabled', 'yespo-cdp' ),
+				'enable'        => __( 'Enable', 'yespo-cdp' ),
+				'disable'       => __( 'Disable', 'yespo-cdp' ),
+				'inProgress'    => __( 'In progress', 'yespo-cdp' ),
+				'complete'      => __( 'Complete', 'yespo-cdp' ),
+				'invalidKey'    => __( 'Invalid API key.', 'yespo-cdp' ),
+				'chooseSource'  => __( 'Choose a brand source', 'yespo-cdp' ),
+				'brandSaved'    => __( 'The brand source was saved.', 'yespo-cdp' ),
+				'requestFailed' => __( 'The request failed. Reload the page and try again.', 'yespo-cdp' ),
+			),
+		);
 	}
 }

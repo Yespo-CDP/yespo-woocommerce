@@ -71,13 +71,8 @@ class Yespo_Product_Brand_Source
 	 */
 	public static function get_available() {
 		$sources = array();
-		$plugins = array(
-			self::SOURCE_WOOCOMMERCE    => __( 'WooCommerce Brands', 'yespo-cdp' ),
-			self::SOURCE_PERFECT_BRANDS => __( 'Perfect Brands', 'yespo-cdp' ),
-			self::SOURCE_YITH_BRANDS    => __( 'YITH Brands', 'yespo-cdp' ),
-		);
 
-		foreach ( $plugins as $taxonomy => $label ) {
+		foreach ( self::get_plugin_labels() as $taxonomy => $label ) {
 			if ( taxonomy_exists( $taxonomy ) ) {
 				$sources[] = array(
 					'value' => $taxonomy,
@@ -165,9 +160,43 @@ class Yespo_Product_Brand_Source
 	}
 
 	/**
+	 * The name of a source, also of one that is not offered any more: a brand plugin that was turned off keeps its name, a
+	 * global attribute that was deleted is named by its slug.
+	 *
+	 * @param string $source Value of a source.
+	 * @return string
+	 */
+	public static function get_label( $source ) {
+		foreach ( self::get_available() as $available ) {
+			if ( $available['value'] === $source ) {
+				return $available['label'];
+			}
+		}
+
+		$plugins = self::get_plugin_labels();
+
+		if ( isset( $plugins[ $source ] ) ) {
+			return $plugins[ $source ];
+		}
+
+		return 0 === strpos( $source, 'pa_' ) ? substr( $source, 3 ) : $source;
+	}
+
+	/**
 	 * @return \WP_Error
 	 */
 	private static function get_locked_error() {
 		return new \WP_Error( 'locked', __( 'The brand source cannot be changed after the product sync was enabled.', 'yespo-cdp' ) );
+	}
+
+	/**
+	 * @return array<string, string> Taxonomy of brands => its name.
+	 */
+	private static function get_plugin_labels() {
+		return array(
+			self::SOURCE_WOOCOMMERCE    => __( 'WooCommerce Brands', 'yespo-cdp' ),
+			self::SOURCE_PERFECT_BRANDS => __( 'Perfect Brands', 'yespo-cdp' ),
+			self::SOURCE_YITH_BRANDS    => __( 'YITH Brands', 'yespo-cdp' ),
+		);
 	}
 }

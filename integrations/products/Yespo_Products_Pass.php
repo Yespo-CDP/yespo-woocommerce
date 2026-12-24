@@ -150,22 +150,41 @@ class Yespo_Products_Pass
 	 * What the section of the product sync shows.
 	 *
 	 * @return array{enabled: bool, ever_enabled: bool, run: string, error_code: string, message: string, idle_reason: string,
-	 *               total: int, synchronized: int, failed: int} idle_reason is empty when the site can send
-	 *               (Yespo_Site_State).
+	 *               connected: bool, account_changed: bool, summary: string, brand: array, total: int, synchronized: int,
+	 *               failed: int, counter_texts: array} idle_reason is empty when the site can send (Yespo_Site_State);
+	 *               connected: the site has a key (without one there is no section); account_changed: the sync is off because
+	 *               the account of the site changed, or was taken over; summary: the line under the counters; brand: as
+	 *               Yespo_Product_Brand_Source::get_settings_data(), with the "label" of the source in force; counter_texts:
+	 *               total, synchronized and failed as the page shows them.
 	 */
 	public static function get_status() {
-		$state = Yespo_Product_Sync_State::get();
+		$state       = Yespo_Product_Sync_State::get();
+		$counters    = Yespo_Product_Sync_State::get_counters();
+		$idle_reason = Yespo_Site_State::get_idle_reason();
+		$brand       = Yespo_Product_Brand_Source::get_settings_data();
+
+		$brand['label'] = Yespo_Product_Brand_Source::get_label( $brand['source'] );
 
 		return array(
-			'enabled'      => $state['enabled'],
-			'ever_enabled' => $state['ever_enabled'],
-			'run'          => $state['run'],
-			'error_code'   => $state['error_code'],
-			'message'      => Yespo_Product_Sync_State::RUN_ERROR === $state['run']
+			'enabled'         => $state['enabled'],
+			'ever_enabled'    => $state['ever_enabled'],
+			'run'             => $state['run'],
+			'error_code'      => $state['error_code'],
+			'message'         => Yespo_Product_Sync_State::RUN_ERROR === $state['run']
 				? __( 'Unable to load products. Try again. If the problem persists, contact support', 'yespo-cdp' )
 				: '',
-			'idle_reason'  => Yespo_Site_State::get_idle_reason(),
-		) + Yespo_Product_Sync_State::get_counters();
+			'idle_reason'     => $idle_reason,
+			'connected'       => Yespo_Site_State::has_key(),
+			// Only a reset of the state leaves a sync that was on before without any pass.
+			'account_changed' => ! $state['enabled'] && $state['ever_enabled'] && 0 === $state['run_id'] && '' === $idle_reason,
+			'summary'         => sprintf(
+				/* translators: %s: number of catalog items. */
+				_n( 'These products were synchronized with Yespo as %s catalog item.', 'These products were synchronized with Yespo as %s catalog items.', $counters['synchronized'], 'yespo-cdp' ),
+				self::format_number( $counters['synchronized'] )
+			),
+			'brand'           => $brand,
+			'counter_texts'   => array_map( array( self::class, 'format_number' ), $counters ),
+		) + $counters;
 	}
 
 	/**
@@ -335,5 +354,14 @@ class Yespo_Products_Pass
 				$wpdb->posts
 			)
 		);
+	}
+
+	/**
+	 * @param int $number A count of products.
+	 * @return string The number as the language of the admin writes it, plain text: WordPress gives a space between
+	 *                thousands as an HTML entity and the page inserts these as text.
+	 */
+	private static function format_number( $number ) {
+		return html_entity_decode( number_format_i18n( $number ), ENT_QUOTES, 'UTF-8' );
 	}
 }

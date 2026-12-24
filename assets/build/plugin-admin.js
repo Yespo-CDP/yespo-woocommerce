@@ -1,5 +1,9 @@
 class YespoExportData {
-	constructor() {
+	constructor(productSync = null) {
+		// the product sync section follows the key check and the key save of this page
+		this.productSync = productSync;
+		if (productSync) productSync.onUnauthorized = () => this.updateStatusLine('warning', this.statusUnauthorized);
+
 		this.h1 = yespoVars.h1;
 		this.outSideText = yespoVars.outSideText;
 		this.h4 = yespoVars.h4;
@@ -116,6 +120,7 @@ class YespoExportData {
 			else if(auth === 'incorrect') this.updateStatusLine('warning', this.statusUnauthorized);
 			else if(auth === 'account_taken') this.updateStatusLine('warning', response.data.message);
 			else if(auth === 'no_key') this.updateStatusLine('info', this.statusNoKey);
+			this.productSync?.onKeyCheck(auth);
 			if(response.success && auth === 'success'){
 				this.queueProcess(response.data.tracker, response.data.webpush, response.data.webpush_line);
 			} else if(auth === 'unavailable') {
@@ -940,6 +945,8 @@ class YespoExportData {
 						// the status line follows the answer; a refused or rejected key changes nothing stored, so the line stays
 						if(response.status === 'success') this.updateStatusLine('success', this.statusConnected);
 						else if(response.status === 'account_taken' && response.idle_text) this.updateStatusLine('warning', response.idle_text);
+						// the key is stored in both cases
+						if(response.status === 'success' || (response.status === 'account_taken' && response.idle_text)) this.productSync?.onKeySave();
 						if(response.status === 'success') {
 							if (document.querySelector('.panelUser') && response.username !== '' && response.username !== undefined) document.querySelector('.panelUser').textContent = response.username;
 							this.getNumberDataExport();
@@ -1317,4 +1324,365 @@ class YespoExportData {
 
 }
 
-new YespoExportData();
+// Draws what every synchronization block of the page has: the key error next to the title, the state, the progress status,
+// the counters and the error with its buttons. An empty value hides its part.
+function yespoRenderSyncBlock(root, view) {
+	const setText = (selector, text) => {
+		const element = root.querySelector(selector);
+		if (!element) return;
+		element.textContent = text || '';
+		element.hidden = !text;
+	};
+
+	setText('.yespoSyncState', view.state);
+	setText('.yespoSyncStatus', view.status);
+	setText('.yespoSyncKeyError', view.keyError);
+	setText('.yespoSyncErrorText', view.error);
+
+	const icon = root.querySelector('.yespoSyncIcon');
+	if (icon) {
+		icon.hidden = !view.keyError;
+		icon.title = view.keyError || '';
+	}
+
+	const counters = root.querySelector('.yespoSyncCounters');
+	if (counters) {
+		counters.hidden = !view.counters;
+		counters.querySelectorAll('[data-counter]').forEach(counter => {
+			counter.textContent = view.counters ? view.counters[counter.dataset.counter] : '';
+		});
+	}
+
+	const error = root.querySelector('.yespoSyncError');
+	if (error) error.hidden = !view.error;
+}
+
+// The product sync section. The page is printed with its first state; the status is asked again while a pass goes on.
+class YespoProductSync {
+	constructor() {
+		const data = yespoVars.productSync;
+		this.root = data ? document.querySelector('.productSyncSection') : null;
+		if (!this.root) return;
+
+		this.state = data.state;
+		this.texts = data.texts;
+		this.ajaxUrl = yespoVars.ajaxUrl;
+		this.nonces = {
+			yespo_save_product_sync_settings: yespoVars.yespoSaveProductSyncSettingsNonce,
+			yespo_product_sync_enable: yespoVars.yespoProductSyncEnableNonce,
+			yespo_product_sync_disable: yespoVars.yespoProductSyncDisableNonce,
+			yespo_product_sync_retry: yespoVars.yespoProductSyncRetryNonce,
+			yespo_product_sync_status: yespoVars.yespoProductSyncStatusNonce
+		};
+
+		// number of the last request: the answer of an earlier one is out of date
+		this.request = 0;
+		// an action of the administrator is running
+		this.busy = false;
+		// the status was due while an action was running
+		this.refreshDue = false;
+		this.timer = null;
+		// the brand fields were changed and are not saved: the state does not overwrite them
+		this.brandChanged = false;
+		// set by the page: follows a rejected key in its status line
+		this.onUnauthorized = null;
+
+		this.toggle = this.find('.yespoSyncToggle');
+		this.dialog = this.find('.yespoSyncDialog');
+		this.brandSource = this.find('.productSyncBrandSource');
+		this.brandAttribute = this.find('.productSyncBrandAttribute');
+
+		this.addEventListeners();
+		this.render();
+		this.schedule();
+	}
+
+	find(selector) {
+		return this.root.querySelector(selector);
+	}
+
+	addEventListeners() {
+		this.toggle.addEventListener('click', () => {
+			if (this.state.enabled) this.askDisable();
+			else this.enable();
+		});
+		this.find('.yespoSyncRetry').addEventListener('click', () => this.retry());
+		this.find('.productSyncBrandSave').addEventListener('click', () => this.saveBrand());
+
+		this.brandSource.addEventListener('change', () => {
+			this.brandChanged = true;
+			this.showMessage('');
+			this.render();
+		});
+		this.brandAttribute.addEventListener('input', () => {
+			this.brandChanged = true;
+			this.showMessage('');
+		});
+
+		this.find('.yespoSyncCancel').addEventListener('click', () => this.dialog.close());
+		this.find('.yespoSyncConfirm').addEventListener('click', () => {
+			this.dialog.close();
+			this.disable();
+		});
+		this.dialog.addEventListener('close', () => this.toggle.focus());
+	}
+
+	askDisable() {
+		this.dialog.showModal();
+		this.find('.yespoSyncCancel').focus();
+	}
+
+	enable() {
+		this.act(this.toggle, async () => {
+			// until the first Enable the selection shown is what gets locked, so it is saved first
+			if (!this.state.brand.locked) {
+				const saved = await this.sendBrand();
+				if (!saved.ok) return saved;
+			}
+			return this.applyAnswer(await this.post('yespo_product_sync_enable'));
+		});
+	}
+
+	disable() {
+		this.act(this.toggle, async () => this.applyAnswer(await this.post('yespo_product_sync_disable')));
+	}
+
+	retry() {
+		this.act(this.find('.yespoSyncRetry'), async () => this.applyAnswer(await this.post('yespo_product_sync_retry')));
+	}
+
+	saveBrand() {
+		this.act(this.find('.productSyncBrandSave'), async () => {
+			const saved = await this.sendBrand();
+			if (!saved.ok) return saved;
+			this.showMessage(this.texts.brandSaved, 'success');
+			return null;
+		});
+	}
+
+	async sendBrand() {
+		const answer = await this.post('yespo_save_product_sync_settings', {
+			brand_source: this.brandSource.value,
+			brand_attribute: this.brandAttribute.value
+		});
+
+		if (answer.ok) {
+			const source = answer.data.sources.find(item => item.value === answer.data.source);
+			this.state.brand = Object.assign({}, answer.data, { label: source ? source.label : answer.data.source });
+			this.brandChanged = false;
+		}
+
+		return answer;
+	}
+
+	// One action at a time: the buttons wait, the polling stops and what was asked for before is dropped. The steps answer
+	// null, or the answer that failed: its message is shown and the state is read again (another administrator may have
+	// changed it). The waiting buttons drop the focus, so it is put back afterwards.
+	async act(button, steps) {
+		if (this.busy) return;
+		const stopWatching = this.watchUser(button);
+		this.busy = true;
+		this.request++;
+		clearTimeout(this.timer);
+		this.showMessage('');
+		this.render();
+
+		const failed = await steps();
+
+		this.busy = false;
+		if (failed) this.showMessage(failed.data.message || this.texts.requestFailed, 'error');
+		this.render();
+
+		if (failed || this.refreshDue) {
+			this.refreshDue = false;
+			// the state read here may hide or disable the button again
+			await this.refresh();
+		} else {
+			this.schedule();
+		}
+
+		// an action started during the read above has the focus to itself
+		if (!stopWatching() && !this.busy) this.restoreFocus(button);
+	}
+
+	// Watches for the user turning to something else while an action runs; the returned function ends the watch and
+	// answers whether that happened.
+	watchUser(button) {
+		let moved = false;
+		const note = event => {
+			if (!button.contains(event.target)) moved = true;
+		};
+		const events = ['focusin', 'pointerdown'];
+		events.forEach(type => document.addEventListener(type, note, true));
+
+		return () => {
+			events.forEach(type => document.removeEventListener(type, note, true));
+			return moved;
+		};
+	}
+
+	// the button that started the action, else the Enable / Disable button, else the title of the section
+	restoreFocus(button) {
+		const target = [button, this.toggle].find(element => !element.disabled && element.offsetParent !== null);
+		(target || this.find('.yespoSyncHeader .yespoSyncTitle')).focus({ preventScroll: true });
+	}
+
+	applyAnswer(answer) {
+		if (!answer.ok) return answer;
+		this.apply(answer.data);
+		return null;
+	}
+
+	// Every answer of the server is JSON, also with an error code; a refusal of an idle site comes with the code 200, so
+	// only "success" tells.
+	async post(action, fields = {}) {
+		const data = new FormData();
+		data.append('action', action);
+		data.append(action + '_nonce', this.nonces[action]);
+		Object.entries(fields).forEach(([name, value]) => data.append(name, value));
+
+		let status = 0;
+		let answer = null;
+
+		try {
+			const response = await fetch(this.ajaxUrl, { method: 'POST', body: data, credentials: 'same-origin' });
+			status = response.status;
+			answer = await response.json();
+		} catch (error) {
+			console.error('Request failed:', action, error);
+		}
+
+		return { ok: !!answer && answer.success === true, status, data: (answer && answer.data) || {} };
+	}
+
+	async refresh() {
+		if (this.busy) {
+			this.refreshDue = true;
+			return;
+		}
+
+		clearTimeout(this.timer);
+		const request = ++this.request;
+		const answer = await this.post('yespo_product_sync_status');
+
+		if (request !== this.request) return;
+
+		if (answer.ok) {
+			this.apply(answer.data);
+		} else if (answer.status === 0 || answer.status >= 500 || answer.status === 200) {
+			// no answer, a server error or an unreadable answer: it may pass
+			this.schedule(true);
+		} else {
+			// refused (for example the page is too old for its security check): asking again would not help
+			this.showMessage(answer.data.message || this.texts.requestFailed, 'error');
+		}
+	}
+
+	apply(state) {
+		const rejected = state.idle_reason === 'unauthorized' && this.state.idle_reason !== 'unauthorized';
+
+		this.state = state;
+		if (rejected && this.onUnauthorized) this.onUnauthorized();
+		this.render();
+		this.schedule();
+	}
+
+	// the next request of the status: only while a pass goes on, or to repeat a request that failed
+	schedule(again = false) {
+		clearTimeout(this.timer);
+		const running = this.state.enabled && this.state.run === 'in_progress' && !this.state.idle_reason;
+		if (!this.busy && (running || again)) this.timer = setTimeout(() => this.refresh(), 5000);
+	}
+
+	// the key check of the page may find another state of the key than the one the section was printed with
+	onKeyCheck(auth) {
+		const reasons = { success: '', incorrect: 'unauthorized', account_taken: 'account_taken', no_key: 'no_key' };
+		if (this.root && auth in reasons && reasons[auth] !== this.state.idle_reason) this.refresh();
+	}
+
+	onKeySave() {
+		if (!this.root) return;
+		this.showMessage('');
+		this.refresh();
+	}
+
+	render() {
+		const state = this.state;
+		const idle = !!state.idle_reason;
+		let status = '';
+
+		if (state.enabled && !idle) {
+			if (state.run === 'in_progress') status = this.texts.inProgress;
+			else if (state.run === 'complete') status = this.texts.complete;
+		}
+
+		this.root.hidden = !state.connected;
+
+		yespoRenderSyncBlock(this.root, {
+			state: state.enabled ? this.texts.enabled : this.texts.disabled,
+			status: status,
+			keyError: state.idle_reason === 'unauthorized' ? this.texts.invalidKey : '',
+			counters: state.enabled ? state.counter_texts : null,
+			error: state.enabled && !idle && state.run === 'error' ? state.message : ''
+		});
+
+		const summary = this.find('.yespoSyncSummary');
+		summary.hidden = !state.enabled;
+		summary.textContent = state.enabled ? state.summary : '';
+
+		this.find('.yespoSyncHint').hidden = !state.account_changed;
+		this.find('.productSyncBrandWarning').hidden = !state.brand.unavailable;
+		this.renderBrand();
+
+		this.toggle.textContent = state.enabled ? this.texts.disable : this.texts.enable;
+		this.toggle.classList.toggle('button-primary', !state.enabled);
+		this.toggle.classList.toggle('btn-light', state.enabled);
+		// turning the sync off works on an idle site too; turning it on needs a brand source to be chosen until it is locked
+		this.toggle.disabled = this.busy || (!state.enabled && (idle || (!state.brand.locked && !this.brandSource.value)));
+
+		this.find('.yespoSyncRetry').disabled = this.busy;
+		this.find('.productSyncBrandSave').disabled = this.busy || !this.brandSource.value;
+		// a choice made while a request runs would be lost, or left out of what the first Enable locks
+		this.brandSource.disabled = this.busy;
+		this.brandAttribute.disabled = this.busy;
+	}
+
+	// the brand source: a form until the first Enable, then the value only
+	renderBrand() {
+		const brand = this.state.brand;
+
+		this.find('.productSyncBrandEdit').hidden = brand.locked;
+		this.find('.productSyncBrandView').hidden = !brand.locked;
+
+		if (brand.locked) {
+			this.brandChanged = false;
+			this.find('.productSyncBrandValue').textContent = brand.source === 'attribute_name' ? `${brand.label}: ${brand.attribute}` : brand.label;
+			return;
+		}
+
+		const chosen = this.brandChanged ? this.brandSource.value : brand.source;
+		const offered = brand.sources.some(source => source.value === chosen);
+		const options = brand.sources.map(source => new Option(source.label, source.value));
+
+		// a stored source that is gone is not replaced by another one without a choice
+		if (!offered) options.unshift(new Option(this.texts.chooseSource, ''));
+
+		this.brandSource.replaceChildren(...options);
+		this.brandSource.value = offered ? chosen : '';
+
+		if (!this.brandChanged) this.brandAttribute.value = brand.attribute;
+		this.find('.productSyncBrandName').hidden = this.brandSource.value !== 'attribute_name';
+	}
+
+	// the answer to the last action; an empty text removes it
+	showMessage(message, type = '') {
+		const box = this.find('.yespoSyncMessage');
+		box.hidden = !message;
+		box.classList.remove('notice-success', 'notice-error');
+		if (type) box.classList.add('notice-' + type);
+		box.querySelector('p').textContent = message;
+	}
+}
+
+const yespoProductSync = new YespoProductSync();
+new YespoExportData(yespoProductSync);

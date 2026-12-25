@@ -712,7 +712,9 @@ class Yespo_Export_Run
 		}
 
 		$total     = (int) $row->total;
-		$processed = (int) $row->exported;
+		// A run taken over from an earlier version can count some items twice: the page never shows more processed than the total.
+		// The row keeps its number.
+		$processed = min( $total, (int) $row->exported );
 
 		return array(
 			'status'   => $status,

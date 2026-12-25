@@ -230,12 +230,13 @@ function yespo_is_product_sync_notice_due() {
 /**
  * The user meta that keeps the account the user closed the "product sync is off" notice for, one per site.
  *
+ * @param int|null $blog_id Site of the key, null for the current one.
  * @return string
  */
-function yespo_get_product_sync_notice_meta_key() {
+function yespo_get_product_sync_notice_meta_key( $blog_id = null ) {
 	global $wpdb;
 
-	return $wpdb->get_blog_prefix() . 'yespo_product_sync_notice';
+	return $wpdb->get_blog_prefix( $blog_id ) . 'yespo_product_sync_notice';
 }
 
 /***
@@ -1147,7 +1148,7 @@ function yespo_drop_site_tables_function( $tables, $site_id ) {
 }
 add_filter( 'wpmu_drop_tables', 'yespo_drop_site_tables_function', 10, 2 );
 
-/*** The marks and flags of the deleted site are deleted from the shared user meta, and its Yespo account is released ***/
+/*** The marks, flags and closed notices of the deleted site are deleted from the shared user meta, and its Yespo account is released ***/
 function yespo_delete_site_data_function( $old_site ) {
 	global $wpdb;
 
@@ -1156,9 +1157,10 @@ function yespo_delete_site_data_function( $old_site ) {
 	// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	$wpdb->query(
 		$wpdb->prepare(
-			"DELETE FROM {$wpdb->usermeta} WHERE meta_key IN (%s, %s)",
+			"DELETE FROM {$wpdb->usermeta} WHERE meta_key IN (%s, %s, %s)",
 			\Yespo\Integrations\Esputnik\Yespo_Marks::get_contact_key( $blog_id ),
-			\Yespo\Integrations\Esputnik\Yespo_Change_Flags::get_key( \Yespo\Integrations\Esputnik\Yespo_Send_Queue::TYPE_CONTACT, $blog_id )
+			\Yespo\Integrations\Esputnik\Yespo_Change_Flags::get_key( \Yespo\Integrations\Esputnik\Yespo_Send_Queue::TYPE_CONTACT, $blog_id ),
+			yespo_get_product_sync_notice_meta_key( $blog_id )
 		)
 	);
 

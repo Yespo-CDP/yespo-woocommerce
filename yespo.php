@@ -8,7 +8,7 @@
  *
  * Plugin Name:     Yespo CDP for WooCommerce: Email Marketing, Automation & Web Tracking
  * Description:     CDP for WooCommerce: boost conversion and retention with omnichannel campaigns (email, SMS, push notifications, widgets) and product recommendations!
- * Version:         1.3.1
+ * Version:         1.4.0
  * Author:          Yespo
  * Author URI:      https://yespo.io/
  * License:         GPLv2 or later
@@ -25,7 +25,7 @@ if ( !defined( 'ABSPATH' ) ) {
 	die( 'We\'re sorry, but you can not directly access this file.' );
 }
 
-define( 'YESPO_VERSION', '1.3.1' );
+define( 'YESPO_VERSION', '1.4.0' );
 define( 'YESPO_TEXTDOMAIN', 'yespo-cdp' );
 define( 'YESPO_NAME', 'Yespo' );
 define( 'YESPO_PLUGIN_ROOT', plugin_dir_path( __FILE__ ) );

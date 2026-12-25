@@ -91,8 +91,8 @@ class Yespo_Migration
 	const NETWORK_VERSION_OPTION = 'yespo_network_version';
 
 	// Site option: progress of the migration (phase, orgId captured at the start of the order marks, cursor, time) and, while a
-	// "ddl" step keeps failing, the key of that step (failed_step), the failed attempts in a row (failed_attempts) and the time
-	// of the next attempt (retry_at).
+	// "ddl" step or the start of the legacy step keeps failing, the key of that step (failed_step), the failed attempts in a
+	// row (failed_attempts) and the time of the next attempt (retry_at).
 	const STATE_OPTION = 'yespo_migration_state';
 
 	// Site option: the full export of the site has to start again (the time the migration ended).
@@ -160,9 +160,9 @@ class Yespo_Migration
 	const NETWORK_STEP_SECONDS = 15;
 
 	/**
-	 * Lock tokens held by this request: option name => value.
+	 * Locks held by this request: option name => the stored value and the number of switched sites when it was taken.
 	 *
-	 * @var array<string, string>
+	 * @var array<string, array{value: string, depth: int}>
 	 */
 	private static $locks = array();
 
@@ -183,22 +183,33 @@ class Yespo_Migration
 			return;
 		}
 
-		if ( self::is_step_pending( self::LEGACY_VERSION, $version ) ) {
-			$state = self::read_state( false );
+		$depth = count( $GLOBALS['_wp_switched_stack'] ?? array() );
+		$key   = self::LEGACY_VERSION;
 
-			if ( ! empty( $state ) ) {
-				self::resume( $state );
-			} else {
-				self::start();
+		// The work below runs inside a page load: an exception (another plugin's hook, an object cache) must not take the site
+		// down.
+		try {
+			if ( self::is_step_pending( self::LEGACY_VERSION, $version ) ) {
+				$state = self::read_state( false );
+
+				if ( ! empty( $state ) ) {
+					self::resume( $state );
+				} else {
+					self::start();
+				}
+
+				// The legacy step is under way (the batches go on) or could not start: the steps after it wait.
+				if ( self::is_step_pending( self::LEGACY_VERSION, self::get_stored_version( false ) ) ) {
+					return;
+				}
 			}
 
-			// The legacy step is under way (the batches go on) or could not start: the steps after it wait.
-			if ( self::is_step_pending( self::LEGACY_VERSION, self::get_stored_version( false ) ) ) {
-				return;
-			}
+			// An exception that comes before the loop of the steps counts for the last step.
+			$key = self::DATA_VERSION;
+			self::run_steps( $key );
+		} catch ( \Throwable $e ) {
+			self::handle_exception( $e, $key, $depth );
 		}
-
-		self::run_steps();
 	}
 
 	/**
@@ -371,13 +382,14 @@ class Yespo_Migration
 	 * @return void
 	 */
 	private static function start() {
-		if ( ! self::acquire_lock( self::LOCK_OPTION, false ) ) {
+		// A start that ended in an exception waits before the next attempt.
+		if ( self::get_retry_time( false ) > time() || ! self::acquire_lock( self::LOCK_OPTION, false ) ) {
 			return;
 		}
 
 		try {
 			// Another request may have finished the migration meanwhile: the version is read from the database.
-			if ( ! self::is_pending_fresh() || ! empty( self::read_state( true ) ) ) {
+			if ( ! self::is_pending_fresh() || ! empty( self::read_state( true ) ) || self::get_retry_time( true ) > time() ) {
 				return;
 			}
 
@@ -970,9 +982,10 @@ class Yespo_Migration
 	 * does it: the lock of the site is taken first, the others return. A step that fails keeps the version and the steps after it;
 	 * the next attempt waits (see STEP_BACKOFF).
 	 *
+	 * @param string $current Set to the key of the step the request is on.
 	 * @return void
 	 */
-	private static function run_steps() {
+	private static function run_steps( &$current ) {
 		if ( self::get_retry_time( false ) > time() || ! self::acquire_lock( self::LOCK_OPTION, false ) ) {
 			return;
 		}
@@ -993,7 +1006,8 @@ class Yespo_Migration
 					return;
 				}
 
-				$error = self::run_step( $step['run'] );
+				$current = $key;
+				$error   = self::run_step( $step['run'] );
 
 				if ( '' !== $error ) {
 					self::record_step_failure( $key, $error );
@@ -1357,7 +1371,10 @@ class Yespo_Migration
 			}
 		}
 
-		self::$locks[ $name ] = $expiry;
+		self::$locks[ $name ] = array(
+			'value' => $expiry,
+			'depth' => count( $GLOBALS['_wp_switched_stack'] ?? array() ),
+		);
 
 		return true;
 	}
@@ -1376,10 +1393,13 @@ class Yespo_Migration
 			return;
 		}
 
+		// An exception may have left the request switched to another site: the lock is in the table of the site that took it.
+		self::restore_blog( self::$locks[ $name ]['depth'] );
+
 		$table = self::get_lock_table( $network );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		$wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE option_name = %s AND option_value = %s', $table, $name, self::$locks[ $name ] ) );
+		$wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE option_name = %s AND option_value = %s', $table, $name, self::$locks[ $name ]['value'] ) );
 
 		unset( self::$locks[ $name ] );
 	}
@@ -1437,5 +1457,54 @@ class Yespo_Migration
 		$progress['notice'] = isset( $progress['notice'] ) && is_array( $progress['notice'] ) ? array_map( 'intval', $progress['notice'] ) : array();
 
 		return $progress;
+	}
+
+	/**
+	 * An exception under check(): the load goes on, the step stays as it is and a later load tries again. It does not throw.
+	 *
+	 * @param \Throwable $e     The exception.
+	 * @param string     $key   Key of the step the request was on.
+	 * @param int        $depth Number of switched sites when check() began.
+	 * @return void
+	 */
+	private static function handle_exception( $e, $key, $depth ) {
+		self::restore_blog( $depth );
+
+		$error = 'an exception: ' . $e->getMessage();
+
+		// The line goes first and each part has its own guard: what broke the step can break the log or the record too.
+		try {
+			self::log_error( 'the step ' . $key . ': ' . $error );
+		} catch ( \Throwable $second ) {
+			// No line: the attempt is still recorded.
+		}
+
+		try {
+			// A step whose version is stored is done. A retry of a step without stored progress does all of its work again, so
+			// it waits; stored progress of the legacy step stays as it is.
+			if ( self::is_step_pending( $key, self::get_stored_version( true ) ) && ( self::LEGACY_VERSION !== $key || empty( self::read_state( true ) ) ) ) {
+				self::record_step_failure( $key, $error );
+			}
+		} catch ( \Throwable $second ) {
+			// Not recorded: the next load tries again without a wait.
+		}
+	}
+
+	/**
+	 * Back to the site the request was on: core reads an option of another site between switch_to_blog() and
+	 * restore_current_blog() without a finally, so an exception there leaves the request switched. It does not throw.
+	 *
+	 * @param int $depth Number of switched sites to return to.
+	 * @return void
+	 */
+	private static function restore_blog( $depth ) {
+		while ( count( $GLOBALS['_wp_switched_stack'] ?? array() ) > $depth ) {
+			try {
+				restore_current_blog();
+			} catch ( \Throwable $e ) {
+				// A hook of the switch threw: the level is off the stack already, the loop goes on.
+				continue;
+			}
+		}
 	}
 }

@@ -70,7 +70,7 @@ class Yespo_Logger
 		while (($line = fgets($handle)) !== false) {
 			$current_block[] = rtrim($line, "\r\n");
 
-			if (trim($line) === self::ENTRY_LINE) {
+			if (trim($line, \Yespo\Integrations\Esputnik\Yespo_Api_Client::TRIM_CHARS) === self::ENTRY_LINE) {
 				if (!empty($current_block)) {
 					$first_line = $current_block[0];
 					$datetime = DateTime::createFromFormat('d-m-Y H:i:s', $first_line);
@@ -96,11 +96,4 @@ class Yespo_Logger
 		$new_content = implode(PHP_EOL, $new_blocks) . PHP_EOL;
 		file_put_contents($log_file, $new_content, LOCK_EX);
 	}
-
-	public function get_user_IP() {
-		return isset( $_SERVER['REMOTE_ADDR'] )
-			? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) )
-			: '';
-	}
-
 }

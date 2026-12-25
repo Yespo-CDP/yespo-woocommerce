@@ -58,19 +58,6 @@ class Yespo_Account_Registry
 	}
 
 	/**
-	 * Does the account of the site point to the site.
-	 *
-	 * @param int $blog_id Blog id, 0 for the current site.
-	 * @return bool False without a row or without an orgId.
-	 */
-	public static function holds( $blog_id = 0 ) {
-		$blog_id = self::resolve_blog_id( $blog_id );
-		$org_id  = Yespo_Marks::get_org_id( $blog_id );
-
-		return '' !== $org_id && self::get_holder( $org_id ) === $blog_id;
-	}
-
-	/**
 	 * Is the account of the site held by another site. A site without an orgId and an account without a row are not taken.
 	 *
 	 * @param int $blog_id Blog id, 0 for the current site.
@@ -227,6 +214,24 @@ class Yespo_Account_Registry
 		wp_cache_delete( $network_id . ':' . $key, 'site-options' );
 
 		return $deleted > 0;
+	}
+
+	/**
+	 * As is_taken_by_other() for the current site, read from the database: the remembered holder does not change while a
+	 * process runs, so a long one does not see that another site has taken the account over. What is remembered stays.
+	 *
+	 * @return bool
+	 */
+	public static function is_taken_now() {
+		$org_id = Yespo_Marks::get_org_id();
+
+		if ( '' === $org_id || ! is_multisite() ) {
+			return false;
+		}
+
+		$holder = self::read_holder( $org_id );
+
+		return $holder > 0 && $holder !== (int) get_current_blog_id();
 	}
 
 	/**

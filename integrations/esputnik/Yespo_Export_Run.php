@@ -35,13 +35,6 @@ class Yespo_Export_Run
 	const DAILY_INTERVAL = 86400;
 
 	/**
-	 * Why the last try_start() did not start a run.
-	 *
-	 * @var string
-	 */
-	private static $refusal = '';
-
-	/**
 	 * Start a run of the current site. A run is not started while the data of the site is migrated, the site cannot send, the
 	 * site has no orgId, another run is open (running or paused) or another process holds the lock; a start that is not asked
 	 * for by the pending state needs something to export and the last run to be older than a day (the page follows the same rule as the
@@ -54,18 +47,16 @@ class Yespo_Export_Run
 	 * @return bool True when this call started a run.
 	 */
 	public static function try_start( $reason ) {
-		self::$refusal = '';
-
 		if ( Yespo_Migration::is_pending() ) {
-			return self::refuse( 'migrating' );
+			return false; // migrating
 		}
 
 		if ( ! Yespo_Site_State::can_send() ) {
-			return self::refuse( 'idle' );
+			return false; // idle
 		}
 
 		if ( '' === Yespo_Marks::get_org_id() ) {
-			return self::refuse( 'no_org_id' );
+			return false; // no_org_id
 		}
 
 		$state = self::get_state();
@@ -76,14 +67,14 @@ class Yespo_Export_Run
 				self::reopen_row( $state['row'] );
 			}
 
-			return self::refuse( 'running' );
+			return false; // running
 		}
 
 		$users = new Yespo_Export_Users();
 
 		if ( ! self::is_pending() ) {
 			if ( 'resume' !== $reason && ! self::is_daily_due() ) {
-				return self::refuse( 'not_due' );
+				return false; // not_due
 			}
 
 			if ( ! $users->has_unexported() && ! ( new Yespo_Export_Orders() )->has_unexported_orders() ) {
@@ -91,7 +82,7 @@ class Yespo_Export_Run
 					update_option( self::LAST_RUN_OPTION, time(), false );
 				}
 
-				return self::refuse( 'nothing' );
+				return false; // nothing
 			}
 		}
 
@@ -99,7 +90,7 @@ class Yespo_Export_Run
 		$total = $users->get_users_export_count();
 
 		if ( ! self::acquire_lock() ) {
-			return self::refuse( 'locked' );
+			return false; // locked
 		}
 
 		// Rows that an earlier version or a failed run left unfinished are closed, the cursors start again.
@@ -109,7 +100,7 @@ class Yespo_Export_Run
 		if ( ! $users->add_run_row( $total ) ) {
 			self::release_lock();
 
-			return self::refuse( 'database' );
+			return false; // database
 		}
 
 		delete_option( Yespo_Migration::REEXPORT_OPTION );
@@ -221,13 +212,6 @@ class Yespo_Export_Run
 	}
 
 	/**
-	 * @return string Why the last try_start() refused to start a run, empty after a start.
-	 */
-	public static function get_refusal() {
-		return self::$refusal;
-	}
-
-	/**
 	 * Pause the run (the active row of the contacts or the orders).
 	 *
 	 * @return array Progress, see get_progress().
@@ -292,23 +276,60 @@ class Yespo_Export_Run
 	 * total: customers (contacts) or orders the phase counted when it started; exported: processed so far; percent: of the
 	 * phase, 100 for a phase with nothing to export.
 	 *
+	 * For the plugin page also: connected (the site has a key), idle_reason (empty when the site can send,
+	 * Yespo_Site_State), pause_text (the account waits after a temporary error) and migrating_text (the plugin data is being
+	 * updated), both empty otherwise and on an idle site, and blocks: contacts and orders of the current or the last run,
+	 * see get_block().
+	 *
 	 * @return array
 	 */
 	public static function get_progress() {
-		$state = self::get_state();
-		$row   = $state['row'];
+		$users  = self::get_last_row( 'users' );
+		$orders = self::get_last_row( 'orders' );
+		$state  = self::get_state_of_rows( $users, $orders );
+		$row    = $state['row'];
 
 		$total    = $row ? (int) $row->total : 0;
 		$exported = $row ? (int) $row->exported : 0;
 		$percent  = $total > 0 ? min( 100, (int) floor( $exported * 100 / $total ) ) : 100;
 
+		$idle_reason = Yespo_Site_State::get_idle_reason();
+		$pause_until = '' === $idle_reason ? ( new Yespo_Send_Queue() )->get_pause_until() : 0;
+
+		$now        = time();
+		$pause_left = max( 0, $pause_until - $now );
+		$migrating  = '' === $idle_reason && Yespo_Migration::is_pending();
+
+		// An orders row older than the last contacts row belongs to an earlier run: this run has not come to the orders.
+		if ( $users && $orders && (int) $orders->id < (int) $users->id ) {
+			$orders = null;
+		}
+
 		return array(
-			'status'   => $state['status'],
-			'phase'    => $state['phase'],
-			'code'     => $row && '' !== (string) $row->code ? (string) $row->code : null,
-			'total'    => $total,
-			'exported' => $exported,
-			'percent'  => $percent,
+			'status'         => $state['status'],
+			'phase'          => $state['phase'],
+			'code'           => $row && '' !== (string) $row->code ? (string) $row->code : null,
+			'total'          => $total,
+			'exported'       => $exported,
+			'percent'        => $percent,
+			'connected'      => Yespo_Site_State::has_key(),
+			'idle_reason'    => $idle_reason,
+			'pause_text'     => $pause_left > 0 ? Yespo_Admin_State::get_pause_text( $pause_until ) : '',
+			// Seconds, not a time: the clock of the browser may differ.
+			'pause_left'     => $pause_left,
+			'migrating_text' => $migrating ? Yespo_Admin_State::get_migrating_text() : '',
+			'woocommerce'    => class_exists( 'WooCommerce' ),
+			'status_lines'   => Yespo_Admin_State::get_sending_lines(
+				array(
+					'reason'      => $idle_reason,
+					'pause_until' => $pause_left > 0 ? $pause_until : 0,
+					'migrating'   => $migrating,
+				)
+			),
+			'blocks'         => array(
+				'contacts' => self::get_block( $users ),
+				'orders'   => self::get_block( $orders ),
+			),
 		);
 	}
 
@@ -320,9 +341,17 @@ class Yespo_Export_Run
 	 * @return array open, status, phase (contacts or orders, empty without a row), row (null without a row).
 	 */
 	public static function get_state() {
-		$users  = self::get_last_row( 'users' );
-		$orders = self::get_last_row( 'orders' );
+		return self::get_state_of_rows( self::get_last_row( 'users' ), self::get_last_row( 'orders' ) );
+	}
 
+	/**
+	 * get_state() for rows that are already read.
+	 *
+	 * @param object|null $users  Last row of the contacts.
+	 * @param object|null $orders Last row of the orders.
+	 * @return array
+	 */
+	private static function get_state_of_rows( $users, $orders ) {
 		$state = array(
 			'open'   => false,
 			'status' => 'none',
@@ -659,12 +688,49 @@ class Yespo_Export_Run
 	}
 
 	/**
-	 * @param string $why Reason of the refusal.
-	 * @return bool False.
+	 * One block of the plugin page, contacts or orders, from its row of the status table.
+	 *
+	 * @param object|null $row Last row of the type that belongs to the current or the last run.
+	 * @return array status: none (no row, a row closed for a new account or an error nothing continues), active, stopped,
+	 *               error or completed; counters: total, processed (items Yespo rejected included) and left as the page
+	 *               shows them, null for none.
 	 */
-	private static function refuse( $why ) {
-		self::$refusal = $why;
+	private static function get_block( $row ) {
+		$status = 'none';
 
-		return false;
+		if ( self::is_open_row( $row ) ) {
+			$status = $row->status;
+		} elseif ( $row && 'completed' === $row->status && 'reset' !== $row->code ) {
+			$status = 'completed';
+		}
+
+		if ( 'none' === $status ) {
+			return array(
+				'status'   => $status,
+				'counters' => null,
+			);
+		}
+
+		$total     = (int) $row->total;
+		// A run taken over from an earlier version can count some items twice: the page never shows more processed than the total.
+		// The row keeps its number.
+		$processed = min( $total, (int) $row->exported );
+
+		return array(
+			'status'   => $status,
+			'counters' => array(
+				'total'     => self::format_number( $total ),
+				'processed' => self::format_number( $processed ),
+				'left'      => self::format_number( max( 0, $total - $processed ) ),
+			),
+		);
+	}
+
+	/**
+	 * @param int $number Counter.
+	 * @return string The number in the format of the site, as plain text (some locales separate thousands with an entity).
+	 */
+	private static function format_number( $number ) {
+		return html_entity_decode( number_format_i18n( $number ), ENT_QUOTES, 'UTF-8' );
 	}
 }

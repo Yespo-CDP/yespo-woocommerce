@@ -66,7 +66,8 @@ function yespo_refuse_when_migrating( $where ) {
 /**
  * Notices of the Yespo connection of the current site, built from the stored state only (no call to Yespo).
  *
- * @return array[] Each: type (error or warning), text, and optionally link_url and link_text (a link after the text).
+ * @return array[] Each: type (error, warning or info), text, and optionally link_url and link_text (a link after the text) and
+ *                 dismiss_action (the admin AJAX action that stores that the user closed the notice).
  */
 function yespo_get_admin_notices() {
 	$state    = \Yespo\Integrations\Esputnik\Yespo_Admin_State::get();
@@ -98,8 +99,7 @@ function yespo_get_admin_notices() {
 	if ( $state['pause_until'] > 0 ) {
 		$notices[] = array(
 			'type' => 'warning',
-			/* translators: %s: date and time the sending resumes at. */
-			'text' => sprintf( __( 'Yespo is unavailable. Sending data to Yespo is paused until %s and resumes by itself.', 'yespo-cdp' ), wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), $state['pause_until'] ) ),
+			'text' => \Yespo\Integrations\Esputnik\Yespo_Admin_State::get_pause_text( $state['pause_until'] ),
 		);
 	}
 
@@ -121,6 +121,16 @@ function yespo_get_admin_notices() {
 
 	if ( ! empty( $state['address_changed'] ) ) {
 		$notices[] = array_merge( array( 'type' => 'warning' ), \Yespo\Integrations\Esputnik\Yespo_Admin_State::get_address_changed_item( $state['address_changed'] ) );
+	}
+
+	if ( yespo_is_product_sync_notice_due() ) {
+		$notices[] = array(
+			'type'           => 'info',
+			'text'           => __( 'Product sync with Yespo is off. Choose the brand source and enable it to send your products.', 'yespo-cdp' ),
+			'link_url'       => $settings,
+			'link_text'      => __( 'Open the Yespo settings', 'yespo-cdp' ),
+			'dismiss_action' => 'yespo_dismiss_product_sync_notice',
+		);
 	}
 
 	return $notices;
@@ -152,6 +162,20 @@ function yespo_admin_notices_function() {
 			$links .= ' <a href="' . esc_url( $notice['dismiss_url'] ) . '">' . esc_html( $notice['dismiss_text'] ) . '</a>';
 		}
 
+		// A notice with the close button of WordPress: the script stores that the user closed it.
+		if ( ! empty( $notice['dismiss_action'] ) ) {
+			wp_enqueue_script( YESPO_TEXTDOMAIN . '-admin-notices', plugins_url( 'assets/build/plugin-notices.js', YESPO_PLUGIN_ABSOLUTE ), array(), (string) filemtime( YESPO_PLUGIN_ROOT . 'assets/build/plugin-notices.js' ), true );
+
+			printf(
+				'<div class="notice notice-%1$s is-dismissible yespoDismissibleNotice" data-action="%2$s" data-nonce="%3$s"><p>%4$s</p></div>',
+				esc_attr( $notice['type'] ),
+				esc_attr( $notice['dismiss_action'] ),
+				esc_attr( wp_create_nonce( $notice['dismiss_action'] ) ),
+				esc_html( $notice['text'] ) . wp_kses_post( $links )
+			);
+			continue;
+		}
+
 		echo '<div class="notice notice-' . esc_attr( $notice['type'] ) . '"><p>' . esc_html( $notice['text'] ) . wp_kses_post( $links ) . '</p></div>';
 	}
 }
@@ -181,6 +205,62 @@ function yespo_dismiss_address_changed_function() {
 	exit;
 }
 add_action( 'admin_init', 'yespo_dismiss_address_changed_function' );
+
+/**
+ * Is the "product sync is off" notice due for the current user: the sync was never on, the account of the site is known,
+ * WooCommerce is active and the user has not closed the notice of this account. Read from the site itself. The caller has
+ * checked that the site can send and that the user is an administrator.
+ *
+ * @return bool
+ */
+function yespo_is_product_sync_notice_due() {
+	if ( ! class_exists( 'WooCommerce' ) ) {
+		return false;
+	}
+
+	$org_id = \Yespo\Integrations\Esputnik\Yespo_Marks::get_org_id();
+
+	if ( '' === $org_id || \Yespo\Integrations\Products\Yespo_Product_Sync_State::has_ever_enabled() ) {
+		return false;
+	}
+
+	return get_user_meta( get_current_user_id(), yespo_get_product_sync_notice_meta_key(), true ) !== $org_id;
+}
+
+/**
+ * The user meta that keeps the account the user closed the "product sync is off" notice for, one per site.
+ *
+ * @param int|null $blog_id Site of the key, null for the current one.
+ * @return string
+ */
+function yespo_get_product_sync_notice_meta_key( $blog_id = null ) {
+	global $wpdb;
+
+	return $wpdb->get_blog_prefix( $blog_id ) . 'yespo_product_sync_notice';
+}
+
+/***
+ * Close the "product sync is off" notice for the current user on the current site, for the account the site has now.
+ */
+function yespo_dismiss_product_sync_notice_function() {
+
+	if ( ! current_user_can( 'manage_options' ) ) {
+		wp_send_json_error( array( 'status' => 'forbidden', 'message' => yespo_get_security_check_message() ), 403 );
+	}
+
+	if ( ! isset( $_POST['yespo_dismiss_product_sync_notice_nonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['yespo_dismiss_product_sync_notice_nonce'] ) ), 'yespo_dismiss_product_sync_notice' ) ) {
+		wp_send_json_error( array( 'status' => 'invalid_nonce', 'message' => yespo_get_security_check_message() ), 403 );
+	}
+
+	$org_id = \Yespo\Integrations\Esputnik\Yespo_Marks::get_org_id();
+
+	if ( '' !== $org_id ) {
+		update_user_meta( get_current_user_id(), yespo_get_product_sync_notice_meta_key(), $org_id );
+	}
+
+	wp_send_json_success();
+}
+add_action( 'wp_ajax_yespo_dismiss_product_sync_notice', 'yespo_dismiss_product_sync_notice_function' );
 
 
 /*** Get profile username on Yespo ***/
@@ -341,7 +421,7 @@ function yespo_save_settings_via_form_function() {
 			}
 			wp_send_json(array(
 				'status' => 'error',
-				'message' => wp_kses_post('<div class="errorAPiKey"><p>' . __("Invalid API key", 'yespo-cdp') . '</p></div>'),
+				'message' => wp_kses_post('<div class="errorAPiKey"><p>' . esc_html(\Yespo\Integrations\Esputnik\Yespo_Admin_State::get_invalid_key_text()) . '</p></div>'),
 				'total' => esc_html__("Completed unsuccessfully!", 'yespo-cdp'),
 			));
 		}
@@ -688,19 +768,6 @@ add_action( 'yespo_send_retry', 'yespo_send_retry_function', 10, 3 );
 /***
  * EXPORT USERS
  */
-/*** Get total users number ***/
-function yespo_get_all_users_total_function() {
-	if ( ! current_user_can( 'manage_options' ) ) {
-		wp_send_json_error( 'Forbidden', 403 );
-		wp_die();
-	}
-	$users = (new Yespo\Integrations\Esputnik\Yespo_Export_Users)->get_users_total_count();
-	if($users > 0) wp_send_json(intval($users));
-	else wp_send_json( 0 );
-	wp_die();
-}
-add_action('wp_ajax_get_users_total', 'yespo_get_all_users_total_function');
-
 /*** The initial export as the page shows it: a run is started when one is due (the page counts nothing), then the current or the last run ***/
 function yespo_get_all_users_total_export_function() {
 
@@ -739,38 +806,37 @@ function yespo_get_process_export_users_function(){
 }
 add_action('wp_ajax_yespo_get_process_export_users_data_to_esputnik', 'yespo_get_process_export_users_function');
 
-/*** Remove a user (single site): a restorable delete is recorded for the site and sent by its export cron ***/
+/*** Remove a user (single site): the orders of the user are flagged (never sent again), and a restorable delete is recorded for the
+ * site and sent by the sender of the pending deletes ***/
 function yespo_delete_woocommerce_user_function( $user_id ) {
-	// In a network this hook only removes the user from one site (Remove, or wp_delete_user()): nothing is sent. The deletion
-	// of the user from the network is handled by yespo_network_delete_user_function().
+	// In a network this hook only removes the user from one site (Remove, or wp_delete_user()): nothing is flagged or sent. The
+	// deletion of the user from the network is handled by yespo_network_delete_user_function().
 	if ( is_multisite() ) {
 		return;
 	}
-	// Every deleted user of a site that has a key, as 1.2.2 reached them: the delete is recorded as a pending row of the site (also
-	// while the site is idle or Yespo is unavailable) with the guard row of the order window, and the export cron sends it.
-	$user  = get_userdata( $user_id );
-	$email = ( $user && $user->user_email ) ? $user->user_email : '';
+	// Before WooCommerce zeroes the customer id of the orders (deleted_user); a failure only goes to the log.
+	\Yespo\Integrations\Esputnik\Yespo_Order_Guard::on_user_deleted( $user_id );
 
-	\Yespo\Integrations\Esputnik\Yespo_Contact::add_pending_delete( $user_id, get_current_blog_id(), \Yespo\Integrations\Esputnik\Yespo_Contact::DELETE_ACTION, $email );
+	// A user that was sent to the account of the site: the delete is recorded as a pending row of the site (also while the site is
+	// idle or Yespo is unavailable).
+	\Yespo\Integrations\Esputnik\Yespo_Pending_Deletes::record_contact_delete( $user_id );
 }
 add_action( 'delete_user', 'yespo_delete_woocommerce_user_function');
 
-/*** A user is deleted from the network (fires before anything is removed): a restorable delete is recorded for every site
- * where the customer has a valid contact mark, and sent by the export cron of that site ***/
+/*** A user is deleted from the network (fires before anything is removed): the orders of the user are flagged on every site of the
+ * user, and a restorable delete is recorded for every site where the customer has a valid contact mark and sent by the sender
+ * of the pending deletes of that site ***/
 function yespo_network_delete_user_function( $user_id, $user = null ) {
-	if ( ! $user instanceof WP_User ) {
-		$user = get_userdata( $user_id );
-	}
-	$email = ( $user && $user->user_email ) ? $user->user_email : '';
+	\Yespo\Integrations\Esputnik\Yespo_Order_Guard::on_network_user_deleted( $user_id, $user );
 
 	foreach ( \Yespo\Integrations\Esputnik\Yespo_Marks::get_valid_mark_sites( $user_id ) as $blog_id ) {
-		\Yespo\Integrations\Esputnik\Yespo_Contact::add_pending_delete( $user_id, $blog_id, \Yespo\Integrations\Esputnik\Yespo_Contact::DELETE_ACTION, $email );
+		\Yespo\Integrations\Esputnik\Yespo_Pending_Deletes::record_contact_delete( $user_id, $blog_id );
 	}
 }
 add_action( 'wpmu_delete_user', 'yespo_network_delete_user_function', 10, 2 );
 
-/*** Remove personal data from Yespo after erase personal data: recorded for the account of the current site (also when the
- * site cannot send now) and sent by its export cron ***/
+/*** Remove personal data from Yespo after erase personal data: the orders of the user are flagged, the erase is recorded for the
+ * account of the current site (also when the site cannot send now) and sent by the sender of the pending deletes ***/
 function yespo_clean_user_data_after_data_erased_function( $erased ){
 	if ( ! is_numeric( $erased ) || $erased <= 0 ) {
 		return;
@@ -787,11 +853,10 @@ function yespo_clean_user_data_after_data_erased_function( $erased ){
 	}
 
 	if ( $user && $user->ID ) {
-		\Yespo\Integrations\Esputnik\Yespo_Contact::add_pending_delete(
-			$user->ID,
-			get_current_blog_id(),
-			\Yespo\Integrations\Esputnik\Yespo_Contact::ERASE_ACTION
-		);
+		// The orders of the erased user (the account still exists) are never sent again; a failure only goes to the log.
+		\Yespo\Integrations\Esputnik\Yespo_Order_Guard::on_user_erased( $user );
+
+		\Yespo\Integrations\Esputnik\Yespo_Pending_Deletes::record_contact_erase( $user->ID );
 	}
 }
 add_action( 'wp_privacy_personal_data_erased', 'yespo_clean_user_data_after_data_erased_function', 10, 1 );
@@ -822,19 +887,6 @@ add_action( \Yespo\Integrations\Esputnik\Yespo_Pending_Deletes::HOOK, 'yespo_sen
 /***
  * EXPORT ORDERS
  */
-/*** Get total orders number ***/
-function yespo_get_all_orders_total_function() {
-	if ( ! current_user_can( 'manage_options' ) ) {
-		wp_send_json_error( 'Forbidden', 403 );
-		wp_die();
-	}
-	$orders = (new Yespo\Integrations\Esputnik\Yespo_Export_Orders)->get_total_orders();
-	if($orders > 0) wp_send_json($orders);
-	else wp_send_json(0);
-	wp_die();
-}
-add_action('wp_ajax_get_orders_total', 'yespo_get_all_orders_total_function');
-
 /*** set label of creation time to order ***/
 function yespo_add_order_time($order_id) {
 	if (!$order_id || !class_exists('WooCommerce')) {
@@ -894,6 +946,115 @@ function yespo_resume_export_function(){
 add_action('wp_ajax_yespo_resume_export_data', 'yespo_resume_export_function');
 
 /***
+ * Save the settings of the product sync (the source of the brand).
+ */
+function yespo_save_product_sync_settings_function() {
+
+	if ( ! current_user_can( 'manage_options' ) ) {
+		wp_send_json_error( array( 'status' => 'forbidden', 'message' => yespo_get_security_check_message() ), 403 );
+	}
+
+	if ( ! isset( $_POST['yespo_save_product_sync_settings_nonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['yespo_save_product_sync_settings_nonce'] ) ), 'yespo_save_product_sync_settings' ) ) {
+		wp_send_json_error( array( 'status' => 'invalid_nonce', 'message' => yespo_get_security_check_message() ), 403 );
+	}
+
+	$source    = isset( $_POST['brand_source'] ) ? sanitize_text_field( wp_unslash( $_POST['brand_source'] ) ) : '';
+	$attribute = isset( $_POST['brand_attribute'] ) ? sanitize_text_field( wp_unslash( $_POST['brand_attribute'] ) ) : '';
+
+	$result = \Yespo\Integrations\Products\Yespo_Product_Brand_Source::save( $source, $attribute );
+
+	if ( is_wp_error( $result ) ) {
+		$codes = array( 'locked' => 403, 'not_saved' => 500 );
+		$code  = isset( $codes[ $result->get_error_code() ] ) ? $codes[ $result->get_error_code() ] : 400;
+
+		wp_send_json_error( array( 'status' => $result->get_error_code(), 'message' => $result->get_error_message() ), $code );
+	}
+
+	wp_send_json_success( \Yespo\Integrations\Products\Yespo_Product_Brand_Source::get_settings_data() );
+}
+add_action('wp_ajax_yespo_save_product_sync_settings', 'yespo_save_product_sync_settings_function');
+
+/**
+ * Answer an AJAX action of the product sync and stop unless the request may go on: an administrator with the nonce of the
+ * action and, for an action that leads to sends, WooCommerce active and the site able to send.
+ *
+ * @param string $action Name of the action; its nonce comes in the field "{$action}_nonce".
+ * @param bool   $sends  The action leads to sends. Turning the sync off and reading its status do not: an administrator can do
+ *                       both on a site that is idle (a rejected key, a taken account, no key) or has WooCommerce off.
+ */
+function yespo_check_product_sync_request( $action, $sends = true ) {
+
+	if ( ! current_user_can( 'manage_options' ) ) {
+		wp_send_json_error( array( 'status' => 'forbidden', 'message' => yespo_get_security_check_message() ), 403 );
+	}
+
+	if ( ! isset( $_POST[ $action . '_nonce' ] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST[ $action . '_nonce' ] ) ), $action ) ) {
+		wp_send_json_error( array( 'status' => 'invalid_nonce', 'message' => yespo_get_security_check_message() ), 403 );
+	}
+
+	if ( ! $sends ) {
+		return;
+	}
+
+	if ( ! class_exists( 'WooCommerce' ) ) {
+		wp_send_json_error( array( 'status' => 'no_woocommerce', 'message' => __( 'WooCommerce is not active.', 'yespo-cdp' ) ), 400 );
+	}
+
+	yespo_refuse_when_idle( $action );
+}
+
+/**
+ * Answer an AJAX action of the product sync with its status, or with the error of what it did.
+ *
+ * @param true|WP_Error $result Outcome of the action.
+ */
+function yespo_send_product_sync_status( $result = true ) {
+	if ( is_wp_error( $result ) ) {
+		$code = 'no_account' === $result->get_error_code() ? 409 : 500;
+
+		wp_send_json_error( array( 'status' => $result->get_error_code(), 'message' => $result->get_error_message() ), $code );
+	}
+
+	wp_send_json_success( \Yespo\Integrations\Products\Yespo_Products_Pass::get_status() );
+}
+
+/***
+ * Product sync: turn it on and start the pass over the catalog.
+ */
+function yespo_product_sync_enable_function() {
+	yespo_check_product_sync_request( 'yespo_product_sync_enable' );
+	yespo_send_product_sync_status( \Yespo\Integrations\Products\Yespo_Products_Pass::enable() );
+}
+add_action('wp_ajax_yespo_product_sync_enable', 'yespo_product_sync_enable_function');
+
+/***
+ * Product sync: turn it off.
+ */
+function yespo_product_sync_disable_function() {
+	yespo_check_product_sync_request( 'yespo_product_sync_disable', false );
+	yespo_send_product_sync_status( \Yespo\Integrations\Products\Yespo_Products_Pass::disable() );
+}
+add_action('wp_ajax_yespo_product_sync_disable', 'yespo_product_sync_disable_function');
+
+/***
+ * Product sync: try again after an error of the pass.
+ */
+function yespo_product_sync_retry_function() {
+	yespo_check_product_sync_request( 'yespo_product_sync_retry' );
+	yespo_send_product_sync_status( \Yespo\Integrations\Products\Yespo_Products_Pass::retry() );
+}
+add_action('wp_ajax_yespo_product_sync_retry', 'yespo_product_sync_retry_function');
+
+/***
+ * Product sync: the status and the counters.
+ */
+function yespo_product_sync_status_function() {
+	yespo_check_product_sync_request( 'yespo_product_sync_status', false );
+	yespo_send_product_sync_status();
+}
+add_action('wp_ajax_yespo_product_sync_status', 'yespo_product_sync_status_function');
+
+/***
  * CRON
  */
 /*** CHANGE PERIOD UPDATING CRON TASKS ***/
@@ -930,16 +1091,13 @@ function yespo_export_data_cron_function(){
 	// Orders first (the common, time-sensitive send): the window ends at least 20 s before the end of the run, which is the time the
 	// pending deletes that follow are given (they are rare and wait in the table until a run has time).
 	(new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->schedule_export_orders($limit_ends);
-	(new \Yespo\Integrations\Esputnik\Yespo_Contact())->send_pending_deletes($limit_ends); //deletes and erasures recorded for the account
-	\Yespo\Integrations\Esputnik\Yespo_Pending_Deletes::send_in_cron($limit_ends); //order deletions recorded for the account
-	//(new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->check_script_code_cron();
+	\Yespo\Integrations\Esputnik\Yespo_Pending_Deletes::send_in_cron($limit_ends); //deletions recorded for the account: contacts, orders, products
 	(new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->check_exist_label_500();
 	(new \Yespo\Integrations\Webpush\Yespo_Web_Push())->check_exist_label_500();
 }
 add_action('yespo_export_data_cron', 'yespo_export_data_cron_function');
 
 function yespo_script_cron_event_function(){
-	//(new Yespo\Integrations\Webtracking\Yespo_Web_Tracking_Script())->check_script_code_cron();
 	(new \Yespo\Integrations\Esputnik\Yespo_Export_Orders())->remove_old_json_log_entries();
 	// The site address against the one the tracking domain and web push were registered for (gated: an idle site does nothing).
 	\Yespo\Integrations\Webtracking\Yespo_Site_Url::watch();
@@ -954,6 +1112,27 @@ add_action('yespo_remove_old_logs', 'yespo_remove_old_logs_function');
 /*** One batch of the migration of the order marks after an update (Action Scheduler) ***/
 add_action( 'yespo_migration_batch', array( '\Yespo\Integrations\Esputnik\Yespo_Migration', 'run_batch' ) );
 
+/*** Action Scheduler action: send the queued product changes of the site ***/
+function yespo_products_process_queue_function() {
+	\Yespo\Integrations\Products\Yespo_Products_Queue_Runner::run();
+}
+add_action( \Yespo\Integrations\Products\Yespo_Products_Queue::HOOK, 'yespo_products_process_queue_function' );
+
+/*** Queued products without a waiting action (the site was idle, a run died) get one from the minute cron ***/
+function yespo_products_queue_watch_function() {
+	\Yespo\Integrations\Products\Yespo_Products_Queue::watch();
+}
+add_action( 'yespo_export_data_cron', 'yespo_products_queue_watch_function', 20 );
+
+/*** The nightly pass over the catalog of the product sync of the current site ***/
+function yespo_products_nightly_pass_function() {
+	\Yespo\Integrations\Products\Yespo_Products_Night_Pass::start();
+}
+add_action( \Yespo\Integrations\Products\Yespo_Products_Night_Pass::HOOK, 'yespo_products_nightly_pass_function' );
+
+/*** Changes of products, variations and their terms are put into the queue of the product sync ***/
+\Yespo\Integrations\Products\Yespo_Product_Hooks::register();
+
 /***
  * SITE DELETION (Multisite)
  */
@@ -961,7 +1140,7 @@ add_action( 'yespo_migration_batch', array( '\Yespo\Integrations\Esputnik\Yespo_
 function yespo_drop_site_tables_function( $tables, $site_id ) {
 	global $wpdb;
 
-	foreach ( \Yespo\Integrations\Esputnik\Yespo_Act_Deact_Export::TABLES as $table ) {
+	foreach ( array_merge( \Yespo\Integrations\Esputnik\Yespo_Act_Deact_Export::TABLES, \Yespo\Integrations\Esputnik\Yespo_Act_Deact_Export::LEGACY_TABLES ) as $table ) {
 		$tables[] = $wpdb->get_blog_prefix( (int) $site_id ) . $table;
 	}
 
@@ -969,7 +1148,7 @@ function yespo_drop_site_tables_function( $tables, $site_id ) {
 }
 add_filter( 'wpmu_drop_tables', 'yespo_drop_site_tables_function', 10, 2 );
 
-/*** The marks and flags of the deleted site are deleted from the shared user meta, and its Yespo account is released ***/
+/*** The marks, flags and closed notices of the deleted site are deleted from the shared user meta, and its Yespo account is released ***/
 function yespo_delete_site_data_function( $old_site ) {
 	global $wpdb;
 
@@ -978,9 +1157,10 @@ function yespo_delete_site_data_function( $old_site ) {
 	// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	$wpdb->query(
 		$wpdb->prepare(
-			"DELETE FROM {$wpdb->usermeta} WHERE meta_key IN (%s, %s)",
+			"DELETE FROM {$wpdb->usermeta} WHERE meta_key IN (%s, %s, %s)",
 			\Yespo\Integrations\Esputnik\Yespo_Marks::get_contact_key( $blog_id ),
-			\Yespo\Integrations\Esputnik\Yespo_Change_Flags::get_key( \Yespo\Integrations\Esputnik\Yespo_Send_Queue::TYPE_CONTACT, $blog_id )
+			\Yespo\Integrations\Esputnik\Yespo_Change_Flags::get_key( \Yespo\Integrations\Esputnik\Yespo_Send_Queue::TYPE_CONTACT, $blog_id ),
+			yespo_get_product_sync_notice_meta_key( $blog_id )
 		)
 	);
 

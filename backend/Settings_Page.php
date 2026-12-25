@@ -14,7 +14,6 @@ namespace Yespo\Backend;
 
 use Yespo\Engine\Base;
 use Yespo\Integrations\Esputnik\Yespo_Admin_State;
-use Yespo\Integrations\Esputnik\Yespo_Site_State;
 
 /**
  * Create the settings page in the backend
@@ -85,10 +84,6 @@ class Settings_Page extends Base {
 		include_once YESPO_PLUGIN_ROOT . 'backend/views/settings.php';
 	}
 
-	public function display_plugin_settings_page() {
-		include_once YESPO_PLUGIN_ROOT . 'backend/views/settings.php';
-	}
-
 	/**
 	 * Add settings action link to the plugins page.
 	 *
@@ -115,35 +110,11 @@ class Settings_Page extends Base {
 	 */
 	public function get_status_lines() {
 		$state = Yespo_Admin_State::get( true );
-		$lines = array();
+		$lines = Yespo_Admin_State::get_sending_lines( $state );
 
+		// An idle site has the line with the reason only.
 		if ( '' !== $state['reason'] ) {
-			$lines[] = array(
-				'type' => Yespo_Site_State::REASON_NO_KEY === $state['reason'] ? 'info' : 'warning',
-				'text' => Yespo_Admin_State::get_idle_text( $state['reason'] ),
-			);
-
 			return $lines;
-		}
-
-		$lines[] = array(
-			'type' => 'success',
-			'text' => Yespo_Admin_State::get_connected_text(),
-		);
-
-		if ( $state['pause_until'] > 0 ) {
-			$lines[] = array(
-				'type' => 'warning',
-				/* translators: %s: date and time the sending resumes at. */
-				'text' => \sprintf( \__( 'Yespo is unavailable. Sending data to Yespo is paused until %s and resumes by itself.', 'yespo-cdp' ), \wp_date( \get_option( 'date_format' ) . ' ' . \get_option( 'time_format' ), $state['pause_until'] ) ),
-			);
-		}
-
-		if ( $state['migrating'] ) {
-			$lines[] = array(
-				'type' => 'info',
-				'text' => \__( 'The plugin data is being updated after the plugin update. The data export starts when it is done.', 'yespo-cdp' ),
-			);
 		}
 
 		if ( $state['catch_up'] ) {

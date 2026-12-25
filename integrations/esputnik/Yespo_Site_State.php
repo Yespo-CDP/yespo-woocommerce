@@ -442,6 +442,34 @@ class Yespo_Site_State
 	}
 
 	/**
+	 * Has the current site stopped being one that sends while this process was working: the plugin was deactivated on it, or
+	 * another site took its account over? Both are read from the database, for a long process right before a request.
+	 *
+	 * @return bool
+	 */
+	public static function has_stopped_sending() {
+		global $wpdb;
+
+		if ( Yespo_Account_Registry::is_taken_now() ) {
+			return true;
+		}
+
+		// Not get_option(): the list the process read at its start is still in its cache.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$active = maybe_unserialize( $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1", 'active_plugins' ) ) );
+		$plugin = plugin_basename( YESPO_PLUGIN_ABSOLUTE );
+
+		if ( is_array( $active ) && in_array( $plugin, $active, true ) ) {
+			return false;
+		}
+
+		// Network-activated: installations from before network activation was refused.
+		$network = is_multisite() ? get_network_option( get_current_network_id(), 'active_sitewide_plugins', array() ) : array();
+
+		return ! isset( $network[ $plugin ] );
+	}
+
+	/**
 	 * @param array $state   Reason => time.
 	 * @param int   $blog_id Blog id.
 	 * @return void

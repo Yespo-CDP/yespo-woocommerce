@@ -415,3 +415,294 @@ msgstr ""
 #: templates/content-demo.php:4
 msgid "Data synchronization has started"
 msgstr ""
+
+#: backend/views/product-sync.php:13
+msgid "Product sync"
+msgstr ""
+
+#: backend/views/product-sync.php:18
+msgid "Products and their variants are synchronized with Yespo. Each sellable item is sent as a separate product."
+msgstr ""
+
+#: backend/views/product-sync.php:20
+msgid "The Yespo account has changed. Enable Product sync to send the catalog."
+msgstr ""
+
+#: backend/views/product-sync.php:27
+#: backend/views/product-sync.php:38
+msgid "Brand source"
+msgstr ""
+
+#: backend/views/product-sync.php:31
+msgid "Attribute name"
+msgstr ""
+
+#: backend/views/product-sync.php:34
+msgid "Save"
+msgstr ""
+
+#: backend/views/product-sync.php:36
+msgid "The brand source cannot be changed after the product sync is enabled for the first time."
+msgstr ""
+
+#: backend/views/product-sync.php:39
+msgid "The selected brand source is not available, so the product brand is not sent to Yespo."
+msgstr ""
+
+#: backend/views/product-sync.php:45
+#: backend/views/export-sync.php:37
+msgid "Total"
+msgstr ""
+
+#: backend/views/product-sync.php:49
+msgid "Synchronized"
+msgstr ""
+
+#: backend/views/product-sync.php:53
+msgid "Failed"
+msgstr ""
+
+#: backend/views/product-sync.php:65
+#: backend/views/export-sync.php:69
+msgid "Contact Support"
+msgstr ""
+
+#: backend/views/product-sync.php:69
+#: integrations/esputnik/Yespo_Localization.php:34
+msgid "Try again"
+msgstr ""
+
+#: backend/views/product-sync.php:75
+msgid "Disable Products synchronization?"
+msgstr ""
+
+#: backend/views/product-sync.php:76
+msgid "Ongoing Products synchronization will stop immediately. The current export will be paused after the active batch finishes. When you enable synchronization again, only new and updated data will be transferred. Data already transferred to Yespo will not be deleted."
+msgstr ""
+
+#: backend/views/product-sync.php:78
+msgid "Cancel"
+msgstr ""
+
+#: backend/views/product-sync.php:79
+#: integrations/esputnik/Yespo_Localization.php:44
+#: integrations/esputnik/Yespo_Localization.php:84
+msgid "Disable"
+msgstr ""
+
+#: integrations/esputnik/Yespo_Localization.php:87
+#: integrations/esputnik/Yespo_Localization.php:109
+msgid "Invalid API key."
+msgstr ""
+
+#: integrations/esputnik/Yespo_Localization.php:43
+#: integrations/esputnik/Yespo_Localization.php:83
+msgid "Enable"
+msgstr ""
+
+#: integrations/esputnik/Yespo_Localization.php:81
+msgid "Enabled"
+msgstr ""
+
+#: integrations/esputnik/Yespo_Localization.php:82
+msgid "Disabled"
+msgstr ""
+
+#: integrations/esputnik/Yespo_Localization.php:85
+#: integrations/esputnik/Yespo_Localization.php:106
+msgid "In progress"
+msgstr ""
+
+#: integrations/esputnik/Yespo_Localization.php:86
+#: integrations/esputnik/Yespo_Localization.php:108
+msgid "Complete"
+msgstr ""
+
+#: integrations/esputnik/Yespo_Localization.php:88
+msgid "Choose a brand source"
+msgstr ""
+
+#: integrations/esputnik/Yespo_Localization.php:89
+msgid "The brand source was saved."
+msgstr ""
+
+#: integrations/esputnik/Yespo_Localization.php:90
+#: integrations/esputnik/Yespo_Localization.php:112
+msgid "The request failed. Reload the page and try again."
+msgstr ""
+
+#: integrations/products/Yespo_Products_Pass.php:48
+msgid "The Yespo account of this site is not identified yet. Try again in a few minutes."
+msgstr ""
+
+#: integrations/products/Yespo_Products_Pass.php:78
+msgid "The product sync was not enabled. Try again."
+msgstr ""
+
+#: integrations/products/Yespo_Products_Pass.php:108
+msgid "The product sync was not disabled. Try again."
+msgstr ""
+
+#: integrations/products/Yespo_Products_Pass.php:140
+msgid "The product sync was not resumed. Try again."
+msgstr ""
+
+#: integrations/products/Yespo_Products_Pass.php:174
+msgid "Unable to load products. Try again. If the problem persists, contact support"
+msgstr ""
+
+#. translators: %s: number of catalog items.
+#: integrations/products/Yespo_Products_Pass.php:182
+#, php-format
+msgid "These products were synchronized with Yespo as %s catalog item."
+msgid_plural "These products were synchronized with Yespo as %s catalog items."
+msgstr[0] ""
+msgstr[1] ""
+
+#: integrations/products/Yespo_Product_Brand_Source.php:99
+msgid "Product attribute by name"
+msgstr ""
+
+#: integrations/products/Yespo_Product_Brand_Source.php:103
+msgid "Do not send"
+msgstr ""
+
+#: integrations/products/Yespo_Product_Brand_Source.php:140
+msgid "Unknown brand source."
+msgstr ""
+
+#. translators: %d: the largest number of characters of the name.
+#: integrations/products/Yespo_Product_Brand_Source.php:149
+#, php-format
+msgid "Enter the name of the product attribute, %d characters at most."
+msgstr ""
+
+#: integrations/products/Yespo_Product_Brand_Source.php:156
+msgid "The brand source was not saved. Try again."
+msgstr ""
+
+#: integrations/products/Yespo_Product_Brand_Source.php:189
+msgid "The brand source cannot be changed after the product sync was enabled."
+msgstr ""
+
+#: integrations/products/Yespo_Product_Brand_Source.php:197
+msgid "WooCommerce Brands"
+msgstr ""
+
+#: integrations/products/Yespo_Product_Brand_Source.php:198
+msgid "Perfect Brands"
+msgstr ""
+
+#: integrations/products/Yespo_Product_Brand_Source.php:199
+msgid "YITH Brands"
+msgstr ""
+
+#: functions/functions.php:559
+msgid "The security check failed. Reload the page and try again."
+msgstr ""
+
+#: functions/functions.php:999
+msgid "WooCommerce is not active."
+msgstr ""
+
+#: integrations/esputnik/Yespo_Admin_State.php:114
+msgid "Yespo rejected the API key of this site, so no data is sent. Enter a valid API key with Full access permissions to resume synchronization."
+msgstr ""
+
+#: integrations/esputnik/Yespo_Admin_State.php:116
+msgid "The Yespo account of this site may already be in use on another site (for example, if this site is a copy of another one), so no data is sent. Enter an API key for this site to connect it."
+msgstr ""
+
+#: integrations/esputnik/Yespo_Admin_State.php:118
+msgid "There is no API key yet. Enter it to connect the site to Yespo."
+msgstr ""
+
+#: integrations/esputnik/Yespo_Admin_State.php:120
+msgid "The site is archived, marked as spam or deactivated, so no data is sent."
+msgstr ""
+
+#: integrations/esputnik/Yespo_Admin_State.php:122
+msgid "The plugin is not active on this site, so no data is sent."
+msgstr ""
+
+#: backend/views/export-sync.php:12
+msgid "Contacts"
+msgstr ""
+
+#: backend/views/export-sync.php:13
+msgid "Orders"
+msgstr ""
+
+#: backend/views/export-sync.php:30
+msgid "The export of orders can continue when WooCommerce is active again."
+msgstr ""
+
+#: backend/views/export-sync.php:22
+msgid "Pause"
+msgstr ""
+
+#: backend/views/export-sync.php:34
+msgid "The first data export will take some time; it will happen in the background, and it is not necessary to stay on the page"
+msgstr ""
+
+#: backend/views/export-sync.php:41
+msgid "Processed"
+msgstr ""
+
+#. translators: counter label: how many items are still to be processed.
+#: backend/views/export-sync.php:46
+msgid "Left"
+msgstr ""
+
+#: backend/views/export-sync.php:50
+msgid "These numbers are of the last export."
+msgstr ""
+
+#: backend/views/export-sync.php:54
+msgid "The synchronization process has been paused; you can resume it from the moment of pausing without losing the previous progress"
+msgstr ""
+
+#: backend/views/export-sync.php:58
+#: backend/views/export-sync.php:73
+msgid "Resume"
+msgstr ""
+
+#: integrations/esputnik/Yespo_Localization.php:9
+#: integrations/esputnik/Yespo_Localization.php:110
+msgid "Some error have occurred. Try to resume synchronization. If it doesn’t help, contact Support"
+msgstr ""
+
+#: integrations/esputnik/Yespo_Localization.php:105
+msgid "Not started"
+msgstr ""
+
+#: integrations/esputnik/Yespo_Localization.php:107
+msgid "Paused"
+msgstr ""
+
+#: integrations/esputnik/Yespo_Localization.php:111
+msgid "Outgoing activity on the server is blocked. Please contact your provider to resolve this issue. Data synchronization will automatically be resumed without any data loss once the issue is resolved."
+msgstr ""
+
+#. translators: %s: date and time the sending resumes at.
+#: integrations/esputnik/Yespo_Admin_State.php:182
+msgid "Yespo is unavailable. Sending data to Yespo is paused until %s and resumes by itself."
+msgstr ""
+
+#: integrations/esputnik/Yespo_Admin_State.php:191
+msgid "The plugin data is being updated after the plugin update. The data export starts when it is done."
+msgstr ""
+
+#: integrations/esputnik/Yespo_Admin_State.php:244
+msgid "Invalid API key. Please enter a valid API key with Full access permissions. No data will be lost."
+msgstr ""
+
+#: functions/functions.php:129
+msgid "Product sync with Yespo is off. Choose the brand source and enable it to send your products."
+msgstr ""
+
+#: functions/functions.php:85
+#: functions/functions.php:92
+#: functions/functions.php:131
+msgid "Open the Yespo settings"
+msgstr ""

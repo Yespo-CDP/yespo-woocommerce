@@ -24,7 +24,6 @@ class Yespo_Export_Orders
 	private $shop_order_placehold = 'shop_order_placehold';
 
 	private $table_yespo_curl_json;
-	private $table_yespo_removed;
 	private $id_more_then;
 	// API key the cursor was read with: a key saved in the meantime keeps the cursor of the old account out.
 	private $started_with_key;
@@ -36,7 +35,6 @@ class Yespo_Export_Orders
 		$this->table_yespo_queue_orders = $this->wpdb->prefix . 'yespo_queue_orders';
 
 		$this->table_yespo_curl_json = $wpdb->prefix . 'yespo_curl_json';
-		$this->table_yespo_removed = $this->wpdb->prefix . 'yespo_removed_users';
 		$this->id_more_then = $this->get_exported_order_id();
 		$options = get_option('yespo_options', array());
 		$this->started_with_key = (is_array($options) && isset($options['yespo_api_key'])) ? (string) $options['yespo_api_key'] : '';
@@ -106,8 +104,8 @@ class Yespo_Export_Orders
 			$outcome = Yespo_Send_Queue::MISSING;
 			$item = wc_get_order((int) $row->ID);
 
-			// An order that is gone, and the order of a customer who has just been removed, are passed by.
-			if ($item instanceof \WC_Order && !$this->is_email_in_removed_users($item->get_billing_email())) {
+			// An order that is gone is passed by (an order of a removed customer is answered by the builder as "nothing to send").
+			if ($item instanceof \WC_Order) {
 				$outcome = (new Yespo_Order())->create_order_on_yespo($item, 'update');
 			}
 
@@ -228,10 +226,6 @@ class Yespo_Export_Orders
 		}
 	}
 
-	public function get_process_orders_exported(){
-		return $this->get_order_export_status();
-	}
-
 	public function stop_export_orders(){
 		global $wpdb;
 
@@ -256,32 +250,12 @@ class Yespo_Export_Orders
 		}
 	}
 
-	public function check_orders_for_stopped(){
-		$status = $this->get_order_export_status_processed('stopped');
-		if($status) return true;
-		return false;
-	}
-
 	public function resume_export_orders(){
 		$status = $this->get_order_export_status_processed('stopped');
 		if(!empty($status) && $status->status == 'stopped'){
 			$this->update_table_data($status->id, intval($status->exported), 'active', '200');
 			return $status;
 		}
-	}
-
-	public function get_order_export_status(){
-		global $wpdb;
-		$table_name = esc_sql($this->table_name);
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		return $wpdb->get_row(
-			$wpdb->prepare(
-				"SELECT * FROM %i WHERE export_type = %s ORDER BY id DESC LIMIT 1",
-				$table_name,
-				'orders'
-			)
-		);
 	}
 
 	public function get_order_export_status_processed($action){
@@ -324,14 +298,6 @@ class Yespo_Export_Orders
 		);
 	}
 
-	public function get_total_orders(){
-		global $wpdb;
-		$query = Yespo_Marks::order_query('SELECT COUNT(*) FROM {from} WHERE {eligible}');
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- placeholders and values are built together from fixed pieces
-		return $wpdb->get_var($wpdb->prepare($query['sql'], $query['args']));
-	}
-
 	/**
 	 * Number of the orders the export sends from the cursor on: shop orders without a valid mark, older than the selection
 	 * period, with someone to attach them to (see get_export_where()).
@@ -349,14 +315,14 @@ class Yespo_Export_Orders
 
 	/**
 	 * The one condition of the orders the export sends (an alias o as in Yespo_Marks::get_order_sql()): eligible, reachable
-	 * (a customer, an email or a phone), without a valid mark, created before the selection period and, with the cursor,
-	 * after the last exported order.
+	 * (a customer, an email or a phone), without a valid mark, not flagged as the order of a removed customer and not
+	 * anonymized by WooCommerce, created before the selection period and, with the cursor, after the last exported order.
 	 *
 	 * @param bool $with_cursor Only the orders after the cursor.
 	 * @return array array( 'template' => condition with {pieces} and placeholders, 'args' => values ), for Yespo_Marks::order_query().
 	 */
 	private function get_export_where($with_cursor){
-		$template = '{eligible} AND {reachable} AND {unmarked} AND {created} < %s';
+		$template = '{eligible} AND {reachable} AND {unmarked} AND {created} < %s AND {not_removed}';
 		$args = array(gmdate('Y-m-d H:i:s', time() - absint($this->period_selection)));
 
 		if ($with_cursor) {
@@ -394,24 +360,6 @@ class Yespo_Export_Orders
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- placeholders and values are built together from fixed pieces
 		return $wpdb->get_results($wpdb->prepare($query['sql'], $query['args']), OBJECT);
-	}
-
-	public function is_email_in_removed_users($email) {
-		global $wpdb;
-		$current_timestamp = strtotime(current_time('mysql'));
-		$searched_time = gmdate('Y-m-d H:i:s', $current_timestamp - 360);
-		$table_yespo_removed = esc_sql($this->table_yespo_removed);
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		$count = $wpdb->get_var(
-			$wpdb->prepare(
-			"SELECT COUNT(*) FROM %i WHERE email = %s AND time >= %s",
-				$table_yespo_removed,
-				$email,
-				$searched_time
-			)
-		);
-		return $count > 0;
 	}
 
 	//add json of exported orders

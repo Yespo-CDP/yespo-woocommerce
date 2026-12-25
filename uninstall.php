@@ -95,6 +95,8 @@ function yespo_uninstall() { // phpcs:ignore
 		'yespo_removed_users',
 		'yespo_errors',
 		'yespo_pending_deletes',
+		'yespo_products_sync',
+		'yespo_products_queue',
 	);
 
 	foreach ( $tables as $table ) {
@@ -102,7 +104,8 @@ function yespo_uninstall() { // phpcs:ignore
 		$wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i', $prefix . $table ) );
 	}
 
-	// Order meta of both order storages (the posts and the orders table), in chunks.
+	// Order meta of both order storages (the posts and the orders table), in chunks. The flag of the orders of a deleted or erased
+	// customer (yespo_removed_customer) is not listed on purpose: it is a privacy marker and stays after the plugin is removed.
 	$order_meta_keys = array(
 		'sent_order_to_yespo',
 		'yespo_order_time',
@@ -136,20 +139,26 @@ function yespo_uninstall() { // phpcs:ignore
 		'yespo_migration_state',
 		'yespo_migration_lock',
 		'yespo_network_migration_lock',
+		'yespo_product_sync',
+		'yespo_products_rate_window',
+		'yespo_products_queue_lock',
+		'yespo_products_queue_state',
 	);
 
 	foreach ( $options as $option ) {
 		delete_option( $option );
 	}
 
-	// Options with a variable part: the attempt counters of the retry jobs and the transients of the plugin.
+	// Options with a variable part: the attempt counters of the retry jobs, the transients of the plugin and the translation notice
+	// options that versions up to 1.3.1 stored (the hidden flag and one per locale).
 	// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	$names = $wpdb->get_col(
 		$wpdb->prepare(
-			"SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s OR option_name LIKE %s OR option_name LIKE %s",
+			"SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s OR option_name LIKE %s OR option_name LIKE %s OR option_name LIKE %s",
 			$wpdb->esc_like( 'yespo_send_attempt_' ) . '%',
 			$wpdb->esc_like( '_transient_yespo_' ) . '%',
-			$wpdb->esc_like( '_transient_timeout_yespo_' ) . '%'
+			$wpdb->esc_like( '_transient_timeout_yespo_' ) . '%',
+			$wpdb->esc_like( 'i18n_notice_yespo-cdp_' ) . '%'
 		)
 	);
 
@@ -200,8 +209,8 @@ function yespo_uninstall() { // phpcs:ignore
 
 /**
  * User meta of the plugin. The user tables are shared by the network, so this runs once, after the loop over the sites:
- * the 1.2.2 keys and the per-site keys "{prefix}yespo_contact" and "{prefix}yespo_change_pending" of every site, also of
- * sites that no longer exist.
+ * the 1.2.2 keys and the per-site keys "{prefix}yespo_contact", "{prefix}yespo_change_pending" and
+ * "{prefix}yespo_product_sync_notice" of every site, also of sites that no longer exist.
  *
  * @global wpdb $wpdb
  * @return void
@@ -222,10 +231,11 @@ function yespo_uninstall_users() {
 	// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	$wpdb->query(
 		$wpdb->prepare(
-			"DELETE FROM {$wpdb->usermeta} WHERE ( meta_key LIKE %s OR meta_key LIKE %s ) AND meta_key REGEXP %s",
+			"DELETE FROM {$wpdb->usermeta} WHERE ( meta_key LIKE %s OR meta_key LIKE %s OR meta_key LIKE %s ) AND meta_key REGEXP %s",
 			'%' . $wpdb->esc_like( 'yespo_contact' ),
 			'%' . $wpdb->esc_like( 'yespo_change_pending' ),
-			'^' . preg_quote( $wpdb->base_prefix, '/' ) . '([0-9]+_)?yespo_(contact|change_pending)$'
+			'%' . $wpdb->esc_like( 'yespo_product_sync_notice' ),
+			'^' . preg_quote( $wpdb->base_prefix, '/' ) . '([0-9]+_)?yespo_(contact|change_pending|product_sync_notice)$'
 		)
 	);
 
@@ -274,6 +284,8 @@ function yespo_uninstall_network() {
 		'yespo_removed_users',
 		'yespo_errors',
 		'yespo_pending_deletes',
+		'yespo_products_sync',
+		'yespo_products_queue',
 	);
 
 	// phpcs:ignore WordPress.DB.DirectDatabaseQuery
@@ -323,10 +335,10 @@ function yespo_uninstall_action_scheduler( $prefix ) {
 	// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	$wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE hook LIKE %s', $actions, $hook ) );
 
-	// The group of the plugin goes when no job uses it any more.
+	// A group of the plugin goes when no job uses it any more.
 	if ( yespo_uninstall_table_exists( $prefix . 'actionscheduler_groups' ) ) {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		$wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE slug = %s AND group_id NOT IN ( SELECT group_id FROM %i )', $prefix . 'actionscheduler_groups', 'yespo', $actions ) );
+		$wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE slug IN ( %s, %s ) AND group_id NOT IN ( SELECT group_id FROM %i )', $prefix . 'actionscheduler_groups', 'yespo', 'yespo-products', $actions ) );
 	}
 }
 

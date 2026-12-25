@@ -275,8 +275,6 @@ class Yespo_Order
 		$order = wc_get_order($order_id);
 		if (empty($order) || !is_a($order, 'WC_Order')) return ['status' => Yespo_Send_Queue::MISSING];
 
-		if ((new Yespo_Export_Orders())->is_email_in_removed_users($order->get_billing_email())) return ['status' => Yespo_Send_Queue::MISSING];
-
 		$data = Yespo_Order_Mapping::order_woo_to_yes($order);
 		if (!$data) {
 			// Nothing to attach the order to: it is not marked (the data may be added later) and a flag would only ask again.

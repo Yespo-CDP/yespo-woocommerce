@@ -2,6 +2,8 @@
 
 namespace Yespo\Integrations\Esputnik;
 
+use Yespo\Integrations\Products\Yespo_Translations;
+
 class Yespo_Contact_Mapping
 {
 	public static function woo_to_yes($user_data){
@@ -102,13 +104,36 @@ class Yespo_Contact_Mapping
 	}
 
 	/**
-	 * Language of the site a contact is sent for: the language of the site it is sent to (the locale is switched to that
-	 * site for the time of a cross-site send). The one place to extend for multilingual plugins.
+	 * Main language of the current site, for contacts and for the product catalog: the one of the translation provider
+	 * (Yespo_Translations), otherwise the locale of the site. The locale of the user of the request does not count.
+	 *
+	 * @return string Language tag: language and, when the locale has one, region ("en-US", "uk").
 	 */
 	public static function get_site_language(){
-		$language = get_bloginfo('language');
+		$language = Yespo_Translations::get_provider()->get_default_language();
+		$parts = preg_split('/[_-]/', '' === $language ? self::get_site_locale() : $language);
+		$tag = strtolower($parts[0]);
 
-		return $language ? $language : '';
+		// The rest of a locale may be a variant, which is no region ("de_DE_formal").
+		if (isset($parts[1]) && preg_match('/^([A-Za-z]{2}|[0-9]{3})$/', $parts[1])) {
+			$tag .= '-' . strtoupper($parts[1]);
+		}
+
+		return $tag;
+	}
+
+	/**
+	 * Locale of the current site. get_locale() keeps the one of the site the request started on, so after a switch of the
+	 * site the option of the current one is read.
+	 */
+	private static function get_site_locale(){
+		if (!is_multisite() || !ms_is_switched()) return get_locale();
+
+		$locale = get_option('WPLANG');
+
+		if (false === $locale) $locale = get_site_option('WPLANG');
+
+		return empty($locale) ? 'en_US' : (string) $locale;
 	}
 
 	//remove user phone

@@ -1,6 +1,6 @@
 {
   "name": "yespo/yespo",
-  "license": "1.0.0",
+  "license": "GPL-2.0-or-later",
   "description": "Yespo Woocomerce Integration",
   "keywords": [
     "wordpress",
@@ -8,7 +8,7 @@
     "yespo"
   ],
   "homepage": "https://yespo.io/",
-  "minimum-stability": "dev",
+  "minimum-stability": "stable",
   "authors": [
     {
       "name": "Yespo Omnichannel CDP",
@@ -16,23 +16,15 @@
     }
   ],
   "require": {
-    "php": ">=7.2",
+    "php": ">=7.4",
     "ext-json": "*",
-    "micropackage/requirements": "*",
-    "inpsyde/wp-context": "*",
-    "inpsyde/assets": "*",
-
-    "wpbp/debug": "*",
-    "wpbp/i18n-notice": "*",
-    "wpdesk/wp-notice": "*"
+    "micropackage/requirements": "^1.2",
+    "inpsyde/wp-context": "~1.5.1",
+    "inpsyde/assets": "^2.13"
   },
-  "bin": [
-    "bin/wpbp-generator"
-  ],
   "config": {
-    "allow-plugins": {
-      "composer/installers": true,
-      "automattic/jetpack-autoloader": true
+    "platform": {
+      "php": "7.4"
     }
   },
   "autoload": {
@@ -41,7 +33,8 @@
       "Yespo\\Engine\\": "engine/",
       "Yespo\\Integrations\\Esputnik\\": "integrations/esputnik/",
 	  "Yespo\\Integrations\\Webtracking\\": "integrations/webtracking/",
-      "Yespo\\Integrations\\Webpush\\": "integrations/webpush/"
+      "Yespo\\Integrations\\Webpush\\": "integrations/webpush/",
+      "Yespo\\Integrations\\Products\\": "integrations/products/"
     }
   }
 }

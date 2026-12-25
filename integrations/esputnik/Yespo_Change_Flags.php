@@ -288,7 +288,7 @@ class Yespo_Change_Flags
 	 *
 	 * @param array $values Id => flag value.
 	 * @return array payload, items (id => value of the orders in the payload), gone (orders that do not exist any more, belong
-	 *               to a customer that was just removed or have nothing to send) and later (always empty).
+	 *               to a removed customer or have nothing to send) and later (always empty).
 	 */
 	private static function build_orders( $values ) {
 		$batch = array(
@@ -298,12 +298,11 @@ class Yespo_Change_Flags
 			'later'   => array(),
 		);
 
-		$export = new Yespo_Export_Orders();
 		$orders = array();
 
 		foreach ( $values as $order_id => $value ) {
-			$order = wc_get_order( $order_id );
-			$item  = ( $order instanceof \WC_Order && ! $export->is_email_in_removed_users( $order->get_billing_email() ) ) ? Yespo_Order_Mapping::order_bulk_woo_to_yes( $order ) : false;
+			// The builder answers false for an order of a removed customer too: such a flag is cleared.
+			$item = Yespo_Order_Mapping::order_bulk_woo_to_yes( wc_get_order( $order_id ) );
 
 			if ( false === $item ) {
 				$batch['gone'][ $order_id ] = $value;

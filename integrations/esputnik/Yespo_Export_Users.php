@@ -4,7 +4,6 @@ namespace Yespo\Integrations\Esputnik;
 
 class Yespo_Export_Users
 {
-	const SUBSCRIBER = 'subscriber';
 	private $number_for_export = 2000;
 	private $export_time = 7.5;
 	private $table_name;
@@ -163,20 +162,6 @@ class Yespo_Export_Users
 				$table_name,
 				'users',
 				$action
-			)
-		);
-	}
-
-	public function get_users_total_count(){
-		global $wpdb;
-		$capabilities_meta_key = esc_sql($wpdb->prefix . 'capabilities');
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		return $wpdb->get_var(
-			$wpdb->prepare(
-				"SELECT COUNT(*) FROM %i WHERE meta_key = %s",
-				$wpdb->usermeta,
-				$capabilities_meta_key
 			)
 		);
 	}
@@ -391,7 +376,7 @@ class Yespo_Export_Users
 	 * In a network a member is exported when the customer has an order on the site, or has no valid mark of any other site and
 	 * the site is the customer's owner: the only connected site the customer is a member of, or the one with a trace of the
 	 * customer (an order, or the persistent cart row of the site). Only the sites of the connected accounts are looked at
-	 * for membership; every existing site that has an orgId counts for marks (as Yespo_Marks::has_valid_mark_anywhere()).
+	 * for membership; every existing site that has an orgId counts for marks (as Yespo_Marks::get_valid_mark_sites()).
 	 * A single site exports every member without its own mark.
 	 *
 	 * Every test is a lookup of one meta key of the customer (a key at a time, so the index on the user id is used and not a

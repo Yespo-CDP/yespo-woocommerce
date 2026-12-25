@@ -28,9 +28,16 @@ class Yespo_Act_Deact_Export
 		'yespo_queue_orders',
 		'yespo_curl_json',
 		'yespo_auth_log',
-		'yespo_removed_users',
 		'yespo_errors',
 		'yespo_pending_deletes',
+		'yespo_products_sync',
+		'yespo_products_queue',
+	);
+
+	// Tables of earlier versions that nothing creates, reads or writes any more: dropped by the step that retires them, and
+	// with the tables of a deleted site (a site that was never updated still has them).
+	const LEGACY_TABLES = array(
+		'yespo_removed_users',
 	);
 
 	// Cron events of a site that has a key: hook => recurrence.
@@ -69,6 +76,9 @@ class Yespo_Act_Deact_Export
 
 		// The pending deletes stay in their table; the export cron sends them once the plugin is active again.
 		Yespo_Pending_Deletes::unschedule();
+
+		// The queued products stay in their table; the activation queues them and the catalog again.
+		\Yespo\Integrations\Products\Yespo_Products_Queue::unschedule();
 	}
 
 	/**

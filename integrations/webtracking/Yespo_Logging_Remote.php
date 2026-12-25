@@ -3,6 +3,8 @@
 namespace Yespo\Integrations\Webtracking;
 
 use Exception;
+use Yespo\Integrations\Esputnik\Yespo_Send_Queue;
+use Yespo\Integrations\Products\Yespo_Products_Result;
 
 class Yespo_Logging_Remote
 {
@@ -197,7 +199,7 @@ class Yespo_Logging_Remote
 	//added in add_script_to_options($script) of Yespo_Web_Push class
 	public static function add_swjs_site_root_error($errorMessage, $responseBody, $statusCode)
 	{
-		$message = "INSERT_WEB_PUSH_SCRIPT_FAILED";
+		$message = "ADD_SERVICE_WORKER_FAILED";
 		$log_level = "ERROR";
 		$data = self::get_data(null, $responseBody, $statusCode);
 
@@ -281,6 +283,28 @@ class Yespo_Logging_Remote
 		$data = self::get_data(['externalOrderId' => (string) $external_id], $response_body, (int) $code);
 		$reason = (int) $code > 0 ? (string) (int) $code : 'no response' . ('' !== $error ? ': ' . $error : '');
 		$errorMessage = 'Error deleting order ' . $external_id . ': ' . $reason;
+
+		return self::send_curl_request(self::generate_json($message, $log_level, $data, $errorMessage));
+	}
+
+	/**
+	 * A failed delete or erasure of a contact in Yespo (a temporary error or a final answer), as the Shopify integration names
+	 * it. Added in the sender of the pending deletes.
+	 *
+	 * @param string $external_id   User id (externalCustomerId).
+	 * @param bool   $erase         A GDPR erasure.
+	 * @param string $response_body Response body, empty without a response.
+	 * @param int    $code          HTTP status, 0 without a response.
+	 * @param string $error         Error message of a request that got no response.
+	 * @return mixed
+	 */
+	public static function delete_contact_error($external_id, $erase, $response_body, $code, $error = '')
+	{
+		$message = "CUSTOM_LOG_DELETE_YESPO_CONTACTS_ERROR";
+		$log_level = "ERROR";
+		$data = self::get_data(['externalCustomerId' => (string) $external_id, 'erase' => (bool) $erase], $response_body, (int) $code);
+		$reason = (int) $code > 0 ? (string) (int) $code : 'no response' . ('' !== $error ? ': ' . $error : '');
+		$errorMessage = 'Error deleting contact ' . $external_id . ': ' . $reason;
 
 		return self::send_curl_request(self::generate_json($message, $log_level, $data, $errorMessage));
 	}
@@ -372,10 +396,11 @@ class Yespo_Logging_Remote
 	 * added in request() of Yespo_Api_Client (calls with remote_log) and in after_request() of Yespo_Send_Queue */
 	public static function export_data_dealing($response_body, $code, $type_response, $offset){
 		if($response_body && $code > 199 && $code < 300 && $type_response === 'users' && $offset > 0) self::add_contacts_bulk_success($response_body, $code, $offset);
-		else if($response_body && $code < 199 || $code > 299 && $type_response === 'users' && $offset > 0) self::add_contacts_bulk_error($code, $response_body, $code, $offset);
+		// A code below 199 with a body is reported as a failed contacts batch, whatever the type of the request.
+		else if(($response_body && $code < 199) || ($code > 299 && $type_response === 'users' && $offset > 0)) self::add_contacts_bulk_error($code, $response_body, $code, $offset);
 		else if($response_body && $code > 199 && $code < 300 && $type_response === 'orders' && $offset > 0) self::add_orders_bulk_success($response_body, $code, $offset);
-		else if($response_body && $code < 199 || $code > 299 && $type_response === 'orders' && $offset > 0) self::add_orders_bulk_error($code, $response_body, $code, $offset);
-		else if($response_body && $code < 199 || $code > 299) self::data_sync_error($code);
+		else if($code > 299 && $type_response === 'orders' && $offset > 0) self::add_orders_bulk_error($code, $response_body, $code, $offset);
+		else if($code > 299) self::data_sync_error($code);
 	}
 
 	//added in enable_app_inbox() of Yespo_Web_Tracking_Script_Configuration class
@@ -419,6 +444,76 @@ class Yespo_Logging_Remote
 	 */
 	public static function limit_time($seconds){
 		self::$time_limit = null === $seconds ? null : (float) $seconds;
+	}
+
+	//added in enable() of Yespo_Products_Pass class
+	public static function product_sync_enabled()
+	{
+		return self::send_curl_request(self::generate_json("PRODUCT_SYNC_ENABLED", "INFO", self::get_data()));
+	}
+
+	//added in disable() of Yespo_Products_Pass class
+	public static function product_sync_disabled()
+	{
+		return self::send_curl_request(self::generate_json("PRODUCT_SYNC_DISABLED", "INFO", self::get_data()));
+	}
+
+	//added in fail() of Yespo_Products_Pass class
+	public static function product_sync_failed($errorMessage)
+	{
+		return self::send_curl_request(self::generate_json("PRODUCT_SYNC_FAILED", "ERROR", self::get_data(), 'Error ' . $errorMessage));
+	}
+
+	/**
+	 * The entry of one request of the Products API: SEND_ or DELETE_PRODUCTS_BULK_SUCCESS when Yespo answered about the
+	 * products (some of them may be rejected), _FAILED otherwise. Nothing is written without a request (a wait for the limit
+	 * of requests per minute, a refusal), for a rejected key (401) and when the run has no time left; the request of the log
+	 * gets the time that is left at most. Added in the runner of the product queue and in the sender of the pending deletes.
+	 *
+	 * @param Yespo_Products_Result $result   Result of the request.
+	 * @param array                 $ids      Ids of the sent products.
+	 * @param bool                  $deletion The request deletes the products.
+	 * @param float                 $deadline Time (microtime) the run has to be over at.
+	 * @return void
+	 */
+	public static function products_bulk(Yespo_Products_Result $result, array $ids, $deletion, $deadline)
+	{
+		if (in_array($result->status, array(Yespo_Products_Result::WAIT, Yespo_Products_Result::REFUSED, Yespo_Products_Result::UNAUTHORIZED), true) || empty($ids)) return;
+
+		$left = $deadline - microtime(true);
+
+		if ($left <= 0) return;
+
+		// Logging must not change what the caller does with the answer.
+		try {
+			$success = $result->is_success();
+
+			if ($deletion) $message = $success ? 'DELETE_PRODUCTS_BULK_SUCCESS' : 'DELETE_PRODUCTS_BULK_FAILED';
+			else $message = $success ? 'SEND_PRODUCTS_BULK_SUCCESS' : 'SEND_PRODUCTS_BULK_FAILED';
+
+			$errorMessage = '';
+
+			if (!$success) {
+				if ($result->code === 0) $errorMessage = 'Error no response: ' . $result->error;
+				else if ($result->code >= 200 && $result->code < 300) $errorMessage = 'Error ' . $result->code . ': the answer has no results of the products';
+				else $errorMessage = 'Error ' . $result->code;
+			}
+
+			// The offset is the id of the last product of the request, as for the batches of contacts and orders.
+			$fields = $deletion
+				? array('productsCount' => count($ids), 'productIds' => array_map('strval', array_values($ids)))
+				: array('offset' => max(array_map('intval', $ids)));
+
+			$fields['responseBody'] = self::get_products_response_body($result->body);
+			$fields['statusCode'] = self::get_status_text($result->code);
+
+			self::limit_time($left);
+			self::send_curl_request(self::generate_json($message, $success ? 'INFO' : 'ERROR', self::get_products_data($fields), $errorMessage));
+		} catch (\Throwable $e) {
+			unset($e);
+		} finally {
+			self::limit_time(null);
+		}
 	}
 
 	/***
@@ -503,6 +598,74 @@ class Yespo_Logging_Remote
 			return 'Error: ' . $e->getMessage();
 		}
 
+	}
+
+	/**
+	 * The data of an entry about a request of the Products API. Unlike get_data() it keeps empty values.
+	 *
+	 * @param array $fields Fields after the domain.
+	 * @return string JSON.
+	 */
+	private static function get_products_data(array $fields)
+	{
+		return wp_json_encode(array('domain' => home_url()) + $fields, JSON_UNESCAPED_SLASHES);
+	}
+
+	/**
+	 * The answer of the Products API as it goes to the log: of an answer about the products only the summary and the rejected
+	 * ones, and never more than the size of the other logged bodies.
+	 *
+	 * @param array|string $body Body of the answer, empty without one.
+	 * @return array|string|\stdClass An empty object without a body; a cut string when it is too long.
+	 */
+	private static function get_products_response_body($body)
+	{
+		if (is_array($body) && isset($body['items']) && is_array($body['items'])) {
+			// One product gives an object, several a list.
+			$items = isset($body['items']['status']) || isset($body['items']['productId']) ? array($body['items']) : $body['items'];
+			$rejected = array();
+
+			foreach ($items as $item) {
+				if (!is_array($item) || !isset($item['status']) || $item['status'] !== Yespo_Products_Result::ITEM_ACCEPTED) $rejected[] = $item;
+			}
+
+			$body = isset($body['summary']) ? array('summary' => $body['summary']) : array();
+
+			if (!empty($rejected)) $body['items'] = $rejected;
+		}
+
+		if (empty($body)) return new \stdClass();
+
+		$text = is_string($body) ? $body : (string) wp_json_encode($body);
+
+		// A decoded answer that fits goes as it is; its text is valid UTF-8.
+		if (!is_string($body) && strlen($text) <= Yespo_Send_Queue::MAX_LOGGED_BODY) return $body;
+
+		return self::get_utf8_characters(substr($text, 0, Yespo_Send_Queue::MAX_LOGGED_BODY));
+	}
+
+	/**
+	 * The whole UTF-8 characters of a text. A character cut in half, or bytes that are not UTF-8 at all, would make the entry
+	 * impossible to encode. Matched byte by byte: mbstring and iconv may be missing, and wp_check_invalid_utf8() of older
+	 * WordPress raises a notice and returns false for a half character.
+	 *
+	 * @param string $text Any bytes, not longer than a logged body.
+	 * @return string
+	 */
+	private static function get_utf8_characters($text)
+	{
+		preg_match_all('/(?:[\x00-\x7F]++|[\xC2-\xDF][\x80-\xBF]|\xE0[\xA0-\xBF][\x80-\xBF]|[\xE1-\xEC\xEE\xEF][\x80-\xBF]{2}|\xED[\x80-\x9F][\x80-\xBF]|\xF0[\x90-\xBF][\x80-\xBF]{2}|[\xF1-\xF3][\x80-\xBF]{3}|\xF4[\x80-\x8F][\x80-\xBF]{2})++/', $text, $characters);
+
+		return implode('', $characters[0]);
+	}
+
+	/**
+	 * @param int $code HTTP status, 0 without a response.
+	 * @return string The status with its reason, "200 OK".
+	 */
+	private static function get_status_text($code)
+	{
+		return $code > 0 ? rtrim($code . ' ' . get_status_header_desc($code), ' ') : '0 No response';
 	}
 
 }

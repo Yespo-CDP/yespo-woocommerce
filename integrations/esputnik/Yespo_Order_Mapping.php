@@ -34,12 +34,17 @@ class Yespo_Order_Mapping
 	 *
 	 * An order is not sent when it has no customer (a guest), no email and no phone: Yespo has nobody to attach it to.
 	 * An order of a registered customer is sent even without email and phone.
+	 * An order of a customer who was deleted or erased (flagged by Yespo_Order_Guard) and an order WooCommerce anonymized is never
+	 * sent: this is the one check of every send path (runtime, export, retry jobs, "change not sent" flags); the callers treat
+	 * false as "nothing to send" (nothing is marked, the flag of the order is cleared, no error is logged).
 	 *
 	 * @param \WC_Order|false|null $order Order.
 	 * @return array|false False when the order is missing or has nothing to send.
 	 */
 	public static function order_bulk_woo_to_yes($order){
 		if(!$order instanceof WC_Order) return false;
+
+		if(Yespo_Order_Guard::is_blocked($order)) return false;
 
 		$orderArray = self::order_transformation_to_array($order);
 		if (isset($orderArray['phone']) && !empty($orderArray['phone'])) {

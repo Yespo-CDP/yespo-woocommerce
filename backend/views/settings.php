@@ -34,6 +34,13 @@ if ( get_option( 'yespo_options' ) !== false ){
 			<?php endforeach; ?>
 			<div class="settingsSection">
 			</div>
+			<?php
+			// Outside of the area above, which the page script empties and draws anew.
+			include YESPO_PLUGIN_ROOT . 'backend/views/export-sync.php';
+			if ( class_exists( 'WooCommerce' ) ) {
+				include YESPO_PLUGIN_ROOT . 'backend/views/product-sync.php';
+			}
+			?>
 		</div>
 	</section>
 </div>

@@ -111,7 +111,7 @@ class Yespo_Admin_State
 	public static function get_idle_text( $reason ) {
 		switch ( $reason ) {
 			case Yespo_Site_State::REASON_UNAUTHORIZED:
-				return __( 'Yespo rejected the API key of this site, so no data is sent. Enter a valid API key to resume synchronization.', 'yespo-cdp' );
+				return __( 'Yespo rejected the API key of this site, so no data is sent. Enter a valid API key with Full access permissions to resume synchronization.', 'yespo-cdp' );
 			case Yespo_Site_State::REASON_ACCOUNT_TAKEN:
 				return __( 'The Yespo account of this site may already be in use on another site (for example, if this site is a copy of another one), so no data is sent. Enter an API key for this site to connect it.', 'yespo-cdp' );
 			case Yespo_Site_State::REASON_NO_KEY:
@@ -169,5 +169,78 @@ class Yespo_Admin_State
 		}
 
 		return array();
+	}
+
+	/**
+	 * The account waits after a temporary error: the text of the status line and of the export block of the plugin page.
+	 *
+	 * @param int $pause_until Time the sending resumes at.
+	 * @return string
+	 */
+	public static function get_pause_text( $pause_until ) {
+		/* translators: %s: date and time the sending resumes at. */
+		return sprintf( __( 'Yespo is unavailable. Sending data to Yespo is paused until %s and resumes by itself.', 'yespo-cdp' ), wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), $pause_until ) );
+	}
+
+	/**
+	 * The data is being updated after a plugin update: the text of the status line and of the export block of the plugin page.
+	 *
+	 * @return string
+	 */
+	public static function get_migrating_text() {
+		return __( 'The plugin data is being updated after the plugin update. The data export starts when it is done.', 'yespo-cdp' );
+	}
+
+	/**
+	 * The lines of the status panel of the plugin page that follow the sending: the connection of the site or why it sends
+	 * nothing, then the account pause and the pending data update. The page is printed with them and its script repeats
+	 * them from the answers about the export progress.
+	 *
+	 * @param array $state reason, pause_until and migrating, as get() reports them.
+	 * @return array[] Each: type and text; the lines after the first one have a class as well.
+	 */
+	public static function get_sending_lines( $state ) {
+		if ( '' !== $state['reason'] ) {
+			return array(
+				array(
+					'type' => Yespo_Site_State::REASON_NO_KEY === $state['reason'] ? 'info' : 'warning',
+					'text' => self::get_idle_text( $state['reason'] ),
+				),
+			);
+		}
+
+		$lines = array(
+			array(
+				'type' => 'success',
+				'text' => self::get_connected_text(),
+			),
+		);
+
+		if ( $state['pause_until'] > 0 ) {
+			$lines[] = array(
+				'type'  => 'warning',
+				'text'  => self::get_pause_text( $state['pause_until'] ),
+				'class' => 'yespoStatusPause',
+			);
+		}
+
+		if ( $state['migrating'] ) {
+			$lines[] = array(
+				'type'  => 'info',
+				'text'  => self::get_migrating_text(),
+				'class' => 'yespoStatusMigrating',
+			);
+		}
+
+		return $lines;
+	}
+
+	/**
+	 * The error of a key that Yespo does not accept: under the field of the key form, after the key check and after a key save.
+	 *
+	 * @return string
+	 */
+	public static function get_invalid_key_text() {
+		return __( 'Invalid API key. Please enter a valid API key with Full access permissions. No data will be lost.', 'yespo-cdp' );
 	}
 }

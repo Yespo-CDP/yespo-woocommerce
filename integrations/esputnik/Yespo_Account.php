@@ -93,7 +93,8 @@ class Yespo_Account
 	 * the cron step and the pending state are dropped (the key save sets the pending state for the new account) and the deletes
 	 * of contacts and orders that waited to be sent to the old account (with the lock of the order sender); the real-time orders
 	 * window starts again from now; the send pause of the old account is dropped; the pending retry jobs of the site are
-	 * cancelled (jobs aimed at other sites flag their items there).
+	 * cancelled (jobs aimed at other sites flag their items there); the product sync goes back to Disabled and its rows and
+	 * actions are removed (the lock of the brand source stays).
 	 * The one place for what has to be forgotten about the old account.
 	 *
 	 * @return void
@@ -101,11 +102,11 @@ class Yespo_Account
 	public static function reset_run_state() {
 		self::close_run_rows();
 		Yespo_Export_Run::reset();
-		Yespo_Contact::drop_pending_deletes();
 		Yespo_Pending_Deletes::reset();
 		Yespo_Export_Orders::reset_window_cursor();
 		Yespo_Send_Queue::clear_pause();
 		( new Yespo_Send_Queue() )->cancel_jobs_for_new_account();
+		\Yespo\Integrations\Products\Yespo_Product_Sync_State::reset_for_account();
 	}
 
 	/**

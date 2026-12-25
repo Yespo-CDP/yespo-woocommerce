@@ -3,7 +3,7 @@ Contributors: yespo
 Tags: marketing automation, personalization, customer segmentation, omnichannel, CDP
 Requires at least: 6.5.5
 Tested up to: 7.2
-Stable tag: 1.3.1
+Stable tag: 1.4.0
 Requires PHP: 7.4
 WC requires at least: 8.2
 License: GPLv2 or later
@@ -22,9 +22,10 @@ We have developed a connection for WooCommerce store owners to integrate with Ye
 
 1. contact information: after registering a customer on the site or creating a user in the WooCommerce admin, from orders, historical data;  
 2. order data: upon creation and status updates, historical order data;  
-3. website events: user activity on the website, including visited pages, contents of the cart, and orders.
+3. website events: user activity on the website, including visited pages, contents of the cart, and orders;  
+4. product catalog, after you enable Product Sync on the plugin page: product names, prices, availability, categories, brands, images and other product data, including later changes.
 
-When changes are made in WooCommerce (contacts: creation, update, and deletion; orders: creation and status update), this data is also updated in the system. This enables you to target valuable contact segments and build stronger customer relationships effortlessly.
+When changes are made in WooCommerce (contacts: creation, update, and deletion; orders: creation, status update, and permanent deletion; products, while Product Sync is on: creation, update, and deletion), this data is also updated in the system. This enables you to target valuable contact segments and build stronger customer relationships effortlessly.
 
 We strive to empower companies [to use data](https://yespo.io/data-processing-agreement?utm_source=wordpress&utm_medium=referral&utm_campaign=woocommerce) to engage with customers, making marketing automation strategies more effective. Since the Yespo database integrates seamlessly with your WooCommerce store, you can get complete information about every customer who interacts with your business. Then, you are able to use this data for personalized marketing automation across 9 channels, including push notifications, SMS, and email campaigns.
 
@@ -151,7 +152,7 @@ Integration of Yespo with your WooCommerce store can be done in a few clicks:
 
 3. Enter the Full access API key and click the **Synchronize** button. You can copy the API key from your [Yespo account](https://my.yespo.io/settings-ui/#/api-keys-list). 
 
-4. After clicking the **Synchronize** button, the new contacts’ and orders’ data that appear in WooCommerce will be automatically transferred to Yespo. The on-site event tracking configuration will also be completed. To ensure proper operation, make sure to [add the product feed](https://docs.yespo.io/docs/importing-product-feed) to Yespo.
+4. After clicking the **Synchronize** button, the new contacts’ and orders’ data that appear in WooCommerce will be automatically transferred to Yespo. The on-site event tracking configuration will also be completed. To send your product catalog to Yespo, choose the brand source and enable Product Sync on the plugin page. If you prefer a product feed, [add it](https://docs.yespo.io/docs/importing-product-feed) in Yespo instead. Use only one of the two: a feed overwrites the products sent by Product Sync.
 
 **NOTE:** 
 
@@ -183,11 +184,19 @@ Our plugin requires a set of standard WordPress hooks and some specific WooComme
   * `wp_footer` (Allows to add necessary tracking or functionality to the front-end of your site)  
   * `wp_login` (Helps performing actions during user login)  
   * `cron_schedules` (Allows to schedule background tasks for optimal performance)  
+  * `before_delete_post` (Allows to react when an order or a product is permanently deleted)  
+  * `transition_post_status` (Informs Product Sync when a product is published, unpublished, trashed or restored)  
+  * `deleted_post` (Informs Product Sync when a product has been permanently deleted)  
+  * `added_term_relationship`, `deleted_term_relationships`, `edited_term`, `delete_term` (Keep product data up to date when categories, brands, attribute values and other terms change)  
 * **WooCommerce hooks needed:**  
   * `woocommerce_add_to_cart` (Essential to know when a product is added to the cart)  
   * `woocommerce_after_cart_item_quantity_update` (Provides information when item quantities in the cart change)  
   * `woocommerce_cart_item_removed` (Informs the system when an item is removed from the cart)  
-  * `woocommerce_thankyou` (Crucial for tracking of successful orders and provides post-purchase experiences)
+  * `woocommerce_thankyou` (Crucial for tracking of successful orders and provides post-purchase experiences)  
+  * `woocommerce_before_delete_order` (Allows to delete a permanently deleted order from Yespo)  
+  * `woocommerce_new_product`, `woocommerce_update_product`, `woocommerce_new_product_variation`, `woocommerce_update_product_variation` (Inform Product Sync when a product or variation is created or saved)  
+  * `woocommerce_product_set_stock`, `woocommerce_variation_set_stock`, `woocommerce_product_set_stock_status`, `woocommerce_variation_set_stock_status` (Inform Product Sync when stock changes)  
+  * `woocommerce_attribute_updated`, `wc_product_start_scheduled_sale`, `wc_product_end_scheduled_sale` (Keep product data up to date when attributes change and scheduled sales start or end)
 
 You can learn more about these hooks [here](https://docs.yespo.io/docs/installing-plugin-woocommerce-sites#wordpress--woocommerce-hooks).
 
@@ -222,6 +231,17 @@ If you suspect a theme or another plugin is causing the issue, we recommend reac
 If you've tried these steps and are still having trouble, please contact our Yespo support team, and we'll do our best to assist you\!
 
 == Changelog ==
+
+= 1.4.0 =
+* Added product sync: the plugin sends your product catalog to Yespo, with names, prices, availability, categories, brands, images, descriptions and attributes (the visible ones and, for variations, the options that define them). An attribute is sent only if its name has only Latin letters, digits, "_", "." and "-" (no spaces). Product sync is off until you enable it on the plugin page.
+* While product sync is on, product changes are sent in the background, and the whole catalog is checked again once a day. A product that is trashed, unpublished, hidden or left without a price is marked as out of stock in Yespo; a permanently deleted product is deleted from Yespo.
+* Added a choice of the brand source: WooCommerce brands, Perfect Brands, YITH Brands, a product attribute, or no brand. It cannot be changed after product sync was enabled for the first time.
+* The plugin page shows the export of contacts and the export of orders as two separate blocks, and until you enable product sync for the first time, an admin notice reminds you that it is off.
+* From this version on, the orders that a customer has when the customer is deleted or erased are not sent to Yespo again; an order placed later with the same email is sent. The update removes the plugin table that stored the emails of deleted users.
+* Fixed: the plugin page never shows more processed items than the total of an export.
+* Fixed: an error during the data update that follows a plugin update no longer takes the site down.
+* Removed the notice that asked to help translate the plugin, and other unused code.
+* If the plugin page is open during the update, reload it.
 
 = 1.3.1 =
 * Added deletion of orders in Yespo: an order that is permanently deleted in WooCommerce is also deleted from Yespo, and a deletion Yespo cannot take now is retried later.
@@ -294,6 +314,9 @@ If you've tried these steps and are still having trouble, please contact our Yes
 * Initial version
 
 == Upgrade Notice ==
+
+= 1.4.0 =
+Adds product sync. Product Sync is off after the update: choose the brand source and enable it on the plugin page. Reload an open plugin page after the update.
 
 = 1.3.1 =
 Adds order deletion and WordPress Multisite support. After the update the plugin runs a short data update; exports resume automatically.
